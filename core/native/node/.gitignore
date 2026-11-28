@@ -1,0 +1,8 @@
+# The tarballs are release assets pinned by SHA256SUMS, fetched by the build
+# (../../tools/native-assets.mjs); the extracted runtimes and node headers are
+# produced at core-build time.
+/*.tar.gz
+/linux-*/
+/win-*/
+/darwin-*/
+/headers/

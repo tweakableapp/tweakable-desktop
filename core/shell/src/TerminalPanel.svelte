@@ -1,0 +1,951 @@
+<!-- SPDX-License-Identifier: LicenseRef-Tweakable -->
+<!-- Copyright (c) Tweakable - https://tweakable.app/license -->
+
+<script lang="ts">
+  //============================================================================
+  // The embedded agent terminal: an xterm.js view of a pty the core hosts
+  // (terminal-preview.ts), in the app's work tree - how the user's own Claude
+  // or ChatGPT plan drives the assistant. It runs a coding-agent CLI and
+  // nothing else (never a plain shell): Anthropic's unmodified Claude Code or
+  // OpenAI's unmodified Codex (`agent` - a private copy the core installs on
+  // first use, after the consent card below - claude-code.ts, codex.ts). Caged;
+  // the Unconfined level (or a dev launch on a platform without a cage) runs it
+  // uncaged, which the panel then warns about.
+  // Only bytes cross the shell bridge; the renderer stays caged.
+  //
+  // Shown while Settings > AI has "Claude Code terminal" or "Codex terminal"
+  // selected (ai.svelte.ts terminalMode) - it replaces the chat until the user
+  // picks another option there; unmounting it stops the agent (App.svelte
+  // remounts it when the agent changes).
+  // Exit: the panel stays, with the last output and a Start button over it (a
+  // clean `/exit` too - the user leaves this mode in Settings, not by quitting
+  // the agent), so a crash or a failed start stays readable. No Restart button:
+  // the toolbar's New chat restarts it (newSession below).
+  //
+  // Rendering: the WebGL renderer, not xterm's default DOM renderer - the DOM
+  // renderer injects "style" elements, which the assistant's `style-src 'self'`
+  // CSP (rightly) refuses. xterm's other injected style element only colors the
+  // scrollbar slider; that rule lives in this component instead.
+  //============================================================================
+
+  import { onMount } from 'svelte';
+  import { Terminal } from '@xterm/xterm';
+  import { FitAddon } from '@xterm/addon-fit';
+  import { WebglAddon } from '@xterm/addon-webgl';
+  import '@xterm/xterm/css/xterm.css';
+  import { getAssistantContext } from './context.svelte';
+  import { ai } from './ai.svelte';
+  import { claudeAdminExplanation, claudeAdminFailure } from './claudeAdmin';
+  import { panel } from './panel.svelte';
+  import type { TerminalAgent, TerminalAttachResult } from '../../src/shell-bridge';
+
+  /**
+   * `active` = nothing covers the panel (Settings closed): it then re-measures
+   * and takes the focus. `agent` = which coding-agent CLI it runs (fixed for
+   * the panel's life).
+   */
+  let { active, agent }: { active: boolean; agent: TerminalAgent } = $props();
+
+  const context = getAssistantContext();
+  /**
+   * The agent's name in the panel's messages (a product name: the same in every
+   * language).
+   */
+  const agentName = $derived(agent === 'codex' ? 'Codex' : 'Claude Code');
+  /**
+   * Its install state + install, through the core (the Claude Code / Codex
+   * bridges answer alike).
+   */
+  const agentStatus = (): Promise<{ supported: boolean; installed: boolean; version: string }> =>
+    agent === 'codex' ? window.shell.codex.status() : window.shell.claudeCode.status();
+  const agentInstall = () =>
+    agent === 'codex' ? window.shell.codex.install() : window.shell.claudeCode.install();
+  const onAgentInstallOutput = (cb: (text: string) => void) =>
+    agent === 'codex'
+      ? window.shell.codex.onInstallOutput(cb)
+      : window.shell.claudeCode.onInstallOutput(cb);
+  let hostEl: HTMLDivElement;
+  let term: Terminal | null = null;
+  let fit: FitAddon | null = null;
+  let running = $state(false);
+  /**
+   * The agent stopped (exit, or a failed start): the Start button shows over
+   * the terminal.
+   */
+  let stopped = $state(false);
+  /**
+   * Whether the running agent is inside the sandbox (the core says so at
+   * start); null = not started.
+   */
+  let caged = $state<boolean | null>(null);
+  /**
+   * The live session's id (from the core); events from any other (replaced)
+   * session are ignored.
+   */
+  let sessionId = 0;
+  /**
+   * Output of a NEWER session that arrived before its start() reply told us its
+   * id (the agent's first screen can race the reply); flushed once the id is
+   * known.
+   */
+  let early: { id: number; data: string }[] = [];
+  let renderError = $state('');
+  /**
+   * The agent's install state, for the consent / install card shown over the
+   * terminal. ('admin': Windows - the one-time admin permission the caged
+   * terminal needs, claudeAdmin.ts.)
+   */
+  type InstallPhase =
+    | 'none'
+    | 'checking'
+    | 'needed'
+    | 'installing'
+    | 'failed'
+    | 'unsupported'
+    | 'admin';
+  let installPhase = $state<InstallPhase>('none');
+  let installLog = $state('');
+  let installError = $state('');
+  let agentVersion = $state('');
+  let adminFolders = $state<string[]>([]);
+  let adminBusy = $state(false);
+  let adminError = $state('');
+  /**
+   * The largest OSC 52 clipboard write accepted (base64 chars, ~1 MB of text).
+   */
+  const OSC52_MAX = 1_400_000;
+  /**
+   * A short note under the terminal (files a paste / drop could not take),
+   * cleared after a while.
+   */
+  let notice = $state('');
+  let noticeTimer: ReturnType<typeof setTimeout> | null = null;
+  /**
+   * When the last key-driven paste ran: the paste EVENT the same key may also
+   * raise is then skipped.
+   */
+  let lastKeyPaste = 0;
+  /**
+   * A request from the rest of the assistant (an app's "Ask the Assistant…")
+   * that could not go into the agent's prompt yet: the agent is not installed /
+   * not running / not past its first-run screens, or the assistant's Settings
+   * was in front (App.svelte applyAppDraft). Held in a bar under the terminal -
+   * never lost - and pasted by the user's click once the agent runs.
+   */
+  let heldRequest = $state('');
+  /**
+   * Whether the live session's agent can take a pasted request: the core says
+   * so once it is past its first-run screens (trust this folder, sign-in,
+   * theme), whose menus swallow a paste - main.ts `setReady`. Until then
+   * requests are held, never auto-pasted.
+   */
+  let ready = $state(false);
+  /**
+   * A "ready" for a NEWER session that came before its start() reply told us
+   * its id.
+   */
+  let earlyReady = 0;
+  /**
+   * The live session opened on the agent's picker of its past sessions
+   * (History) and has not reached its prompt yet: ending now means the user
+   * closed the picker (Esc), so a fresh session starts instead of "exited".
+   */
+  let inResumePicker = false;
+
+  /**
+   * Fit the grid to the panel and tell the pty, skipping while hidden (a
+   * display:none host measures 0x0, which would shrink the pty to its minimum
+   * and garble the agent's screen).
+   */
+  function refit(): void {
+    if (!term || !fit || !hostEl || hostEl.clientWidth === 0 || hostEl.clientHeight === 0) return;
+    fit.fit();
+    if (running) window.shell.terminal.resize(term.cols, term.rows);
+  }
+
+  /**
+   * Start the agent. Check the private install first: if it is missing, show
+   * the consent card instead (nothing is downloaded without the user's click).
+   */
+  async function start(resume = false): Promise<void> {
+    if (!term) return;
+    term.reset();
+    stopped = false;
+    installPhase = 'checking';
+    const st = await agentStatus();
+    // The panel may have closed meanwhile (the choice left, or the Claude Code
+    // trial ended as the session stopped): nothing to start into.
+    if (!term) return;
+    agentVersion = st.version;
+    if (!st.supported) {
+      installPhase = 'unsupported';
+      return;
+    }
+    if (!st.installed) {
+      installPhase = 'needed';
+      return;
+    }
+    installPhase = 'none';
+    const res = await window.shell.terminal.start(term.cols, term.rows, agent, { resume });
+    if (!res.ok && res.error === 'not-installed') {
+      installPhase = 'needed';
+      return;
+    }
+    if (agent === 'claude-code') void refreshClaudeAccess();
+    // Closed while the core started it: the cleanup's stop already ended that
+    // session (main.ts shell:terminal-stop supersedes a start in flight).
+    if (!term) return;
+    if (!res.ok && res.error === 'pro-required') {
+      // The Claude Code trial ended since the panel last read it: the fresh
+      // state (above) locks the choice, and the panel shows why instead.
+      stopped = true;
+      return;
+    }
+    if (!res.ok && res.error === 'needs-admin') {
+      adminFolders = (await window.shell.claudeCode.adminStatus()).folders;
+      installPhase = 'admin';
+      return;
+    }
+    if (res.ok) {
+      sessionId = res.id ?? 0;
+      running = true;
+      ready = earlyReady === sessionId;
+      earlyReady = 0;
+      inResumePicker = resume && !ready;
+      caged = res.caged === true;
+      for (const chunk of early) if (chunk.id === sessionId) term.write(chunk.data);
+      early = [];
+    } else {
+      stopped = true;
+      term.writeln(
+        `\x1b[31m${context.t('Could not start the terminal:', 'Impossible de démarrer le terminal :')} ${res.error ?? ''}\x1b[0m`,
+      );
+    }
+  }
+
+  /**
+   * Re-read where the Claude Code trial stands after a start (the first one
+   * starts it; a refused one means it is over), without reloading the whole
+   * config under Settings' drafts.
+   */
+  async function refreshClaudeAccess(): Promise<void> {
+    const fresh = await window.assistant.getConfig();
+    if (panel.config) panel.config.claudeCode = fresh.claudeCode;
+  }
+
+  // A running Claude Code session keeps the panel in terminal mode even once
+  // its trial ends meanwhile (ai.svelte.ts aiLocked).
+  $effect(() => {
+    ai.terminalSessionLive = agent === 'claude-code' && running;
+  });
+
+  function restart(resume = false): void {
+    // Our own stop, not a picker closed by the user.
+    inResumePicker = false;
+    void window.shell.terminal.stop().then(() => {
+      running = false;
+      sessionId = 0;
+      void start(resume).then(() => term?.focus());
+    });
+  }
+
+  /**
+   * The assistant toolbar's New chat / History in this mode: a fresh agent
+   * session, or the agent's own picker of its past sessions here (Claude Code's
+   * `--resume`, `codex resume`). Both restart the agent (the current session
+   * stays in its history, so History brings it back).
+   */
+  export function newSession(): void {
+    restart(false);
+  }
+
+  export function resumePicker(): void {
+    restart(true);
+  }
+
+  /**
+   * The user's consent click: the core downloads the agent's pinned version
+   * with its bundled npm, its output shown live in the card, then the terminal
+   * starts it.
+   */
+  async function installAgent(): Promise<void> {
+    installPhase = 'installing';
+    installLog = '';
+    installError = '';
+    const off = onAgentInstallOutput((text) => (installLog += text));
+    try {
+      const res = await agentInstall();
+      if (!res.ok) {
+        installPhase = 'failed';
+        installError = res.error ?? '';
+        return;
+      }
+    } finally {
+      off();
+    }
+    await start();
+    term?.focus();
+  }
+
+  /**
+   * Windows: the user allows the one-time admin permission (one UAC prompt),
+   * then the terminal starts.
+   * Declined: the card stays, with why and a Try again - the terminal never
+   * runs without it.
+   */
+  async function allowAdmin(): Promise<void> {
+    adminBusy = true;
+    adminError = '';
+    try {
+      const res = await window.shell.claudeCode.adminGrant();
+      if (!res.ok) {
+        adminError = claudeAdminFailure(context, res);
+        return;
+      }
+    } finally {
+      adminBusy = false;
+    }
+    await start();
+    term?.focus();
+  }
+
+  /**
+   * Copy / paste keys. Ctrl+C must stay SIGINT for the agent, so: Ctrl+Shift+C
+   * always copies (the Linux terminal convention), and a plain Ctrl+C copies
+   * only while text is selected (then clears the selection, so the next Ctrl+C
+   * interrupts again). Ctrl+V, Ctrl+Shift+V and Cmd+V all paste through the
+   * core (pasteFromClipboard) - Claude Code's own Ctrl+V image paste cannot
+   * reach the clipboard from the sandbox, and the core also takes files and
+   * images.
+   */
+  function keyHandler(e: KeyboardEvent): boolean {
+    if (e.type !== 'keydown' || !term) return true;
+    const mod = e.ctrlKey || e.metaKey;
+    const key = e.key.toLowerCase();
+    if (mod && key === 'c' && (e.shiftKey || term.hasSelection())) {
+      if (term.hasSelection()) void window.shell.copyText(term.getSelection());
+      term.clearSelection();
+      e.preventDefault();
+      return false;
+    }
+    if (mod && !e.altKey && key === 'v') {
+      e.preventDefault();
+      lastKeyPaste = Date.now();
+      void pasteFromClipboard();
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * Put what the core answered for a paste / a drop into the agent's prompt (a
+   * bracketed paste, not submitted), and say which files it did not take.
+   */
+  function pasteResult(res: TerminalAttachResult): void {
+    if (!term || !running) return;
+    if (res.kind === 'none') return;
+    if (res.text) term.paste(res.text);
+    if (res.kind === 'files' && res.skipped.length) {
+      const names = res.skipped.map((s) => s.name).join(', ');
+      const big = res.skipped.some((s) => s.reason === 'too-large');
+      showNotice(
+        big
+          ? context.t(
+              `Not attached: ${names} (files are limited to ${res.maxMB} MB, folders are not taken).`,
+              `Non joint : ${names} (les fichiers sont limités à ${res.maxMB} Mo, les dossiers ne sont pas pris).`,
+            )
+          : context.t(
+              `Not attached: ${names} (only files are taken, up to 20 at a time).`,
+              `Non joint : ${names} (seuls les fichiers sont pris, 20 au plus à la fois).`,
+            ),
+      );
+    }
+    term.focus();
+  }
+
+  function showNotice(text: string): void {
+    notice = text;
+    if (noticeTimer) clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => (notice = ''), 8000);
+  }
+
+  async function pasteFromClipboard(): Promise<void> {
+    if (!running) return;
+    pasteResult(await window.shell.terminal.paste());
+  }
+
+  /**
+   * The paste EVENT (the Edit menu's / context menu's Paste, Cmd+V through the
+   * menu): handled here in the capture phase, before xterm's own text-only
+   * paste.
+   */
+  function onPaste(e: ClipboardEvent): void {
+    e.preventDefault();
+    e.stopPropagation();
+    if (Date.now() - lastKeyPaste < 500) return;
+    void pasteFromClipboard();
+  }
+
+  /**
+   * Files dragged onto the terminal: the core copies them for the agent (like a
+   * terminal pasting a dropped file's path - but a copy the sandbox can read).
+   */
+  function onDragOver(e: DragEvent): void {
+    if (!e.dataTransfer || !Array.from(e.dataTransfer.types).includes('Files')) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = running ? 'copy' : 'none';
+  }
+
+  async function onDrop(e: DragEvent): Promise<void> {
+    const files = Array.from(e.dataTransfer?.files ?? []);
+    if (!files.length) return;
+    e.preventDefault();
+    if (!running) return;
+    pasteResult(await window.shell.terminal.attachFiles(files));
+  }
+
+  onMount(() => {
+    const t = new Terminal({
+      fontFamily: 'ui-monospace, "Cascadia Mono", "DejaVu Sans Mono", Menlo, Consolas, monospace',
+      fontSize: 13,
+      lineHeight: 1.15,
+      cursorBlink: true,
+      scrollback: 5000,
+      theme: {
+        background: '#141a1a',
+        foreground: '#e4e7e6',
+        cursor: '#e4e7e6',
+        selectionBackground: '#3b5552',
+      },
+    });
+    const f = new FitAddon();
+    t.loadAddon(f);
+    t.open(hostEl);
+    try {
+      const webgl = new WebglAddon();
+      // A lost GPU context (driver reset, sleep) leaves a blank canvas; there
+      // is no DOM-renderer fallback under our CSP, so say so instead of showing
+      // a dead panel.
+      webgl.onContextLoss(() => {
+        webgl.dispose();
+        renderError = context.t(
+          'The terminal lost its graphics context. Close and reopen it.',
+          'Le terminal a perdu son contexte graphique. Fermez-le et rouvrez-le.',
+        );
+      });
+      t.loadAddon(webgl);
+    } catch (err) {
+      renderError = `${context.t('WebGL is unavailable:', 'WebGL est indisponible :')} ${String(err)}`;
+    }
+    t.attachCustomKeyEventHandler(keyHandler);
+    // OSC 52 clipboard WRITES from the agent ("c to copy" on Claude Code's
+    // sign-in URL, its /copy): "<selection>;<base64>". Reads ("?") are
+    // ignored - the agent never sees the user's clipboard.
+    const osc52 = t.parser.registerOscHandler(52, (data) => {
+      const b64 = data.slice(data.indexOf(';') + 1);
+      if (!b64 || b64 === '?' || b64.length > OSC52_MAX) return true;
+      try {
+        const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+        void window.shell.copyText(new TextDecoder().decode(bytes));
+      } catch {
+        /* not base64: ignore */
+      }
+      return true;
+    });
+    term = t;
+    fit = f;
+
+    const offData = window.shell.terminal.onData((id, data) => {
+      if (id === sessionId) t.write(data);
+      else if (id > sessionId) early.push({ id, data });
+    });
+    const offReady = window.shell.terminal.onReady((id, r) => {
+      if (id === sessionId) {
+        ready = r;
+        if (r) inResumePicker = false;
+      } else if (id > sessionId) earlyReady = r ? id : 0;
+    });
+    const offExit = window.shell.terminal.onExit((id, code, error) => {
+      if (id !== sessionId) return;
+      const closedPicker = inResumePicker && !error;
+      inResumePicker = false;
+      running = false;
+      ready = false;
+      stopped = true;
+      sessionId = 0;
+
+      // History's picker closed without a pick (Esc ends Claude Code there):
+      // back to a prompt, a fresh session - the last one stays in History.
+      if (closedPicker) {
+        void start(false).then(() => term?.focus());
+        return;
+      }
+      t.writeln('');
+      if (code === 0 && !error) {
+        t.writeln(
+          `\x1b[2m[${context.t(`${agentName} exited - Start to run it again`, `${agentName} s'est arrêté - Démarrer pour le relancer`)}]\x1b[0m`,
+        );
+        return;
+      }
+      // The terminal's own process (the pty host) died, not the agent: say so
+      // (the core survived).
+      if (error) {
+        t.writeln(
+          `\x1b[31m[${context.t('The terminal stopped unexpectedly. Start it again to continue.', "Le terminal s'est arrêté de façon inattendue. Démarrez-le à nouveau pour continuer.")}]\x1b[0m`,
+        );
+        return;
+      }
+      t.writeln(
+        `\x1b[2m[${context.t('Process exited with code', 'Processus terminé avec le code')} ${code} - ${context.t('Start to run it again', 'Démarrer pour le relancer')}]\x1b[0m`,
+      );
+    });
+    const inputSub = t.onData((data) => {
+      if (running) window.shell.terminal.input(data);
+    });
+    const ro = new ResizeObserver(() => refit());
+    ro.observe(hostEl);
+    hostEl.addEventListener('paste', onPaste, true);
+
+    refit();
+    void start().then(() => t.focus());
+
+    return () => {
+      ai.terminalSessionLive = false;
+      hostEl.removeEventListener('paste', onPaste, true);
+      if (noticeTimer) clearTimeout(noticeTimer);
+      osc52.dispose();
+      ro.disconnect();
+      inputSub.dispose();
+      offData();
+      offExit();
+      offReady();
+      void window.shell.terminal.stop();
+      t.dispose();
+      term = null;
+      fit = null;
+    };
+  });
+
+  /**
+   * Put a request from the rest of the assistant (fix the build, clean up, fix
+   * the tests) into the agent's prompt, the way a user paste arrives: xterm's
+   * paste() wraps it in bracketed-paste markers (Claude Code enables that mode,
+   * so a multi-line text stays one prompt) and normalizes newlines. It is NOT
+   * submitted - the user reads it and presses Enter themselves (the core never
+   * drives the agent's session). With the agent not running or not past its
+   * first-run screens, the request is held instead (heldRequest, `ready`).
+   */
+  export function paste(text: string): void {
+    if (term && running && ready) {
+      term.paste(text);
+      queueMicrotask(() => term?.focus());
+    } else {
+      heldRequest = text;
+    }
+  }
+
+  /**
+   * The screenshot of the app the user accepted (App's ScreenshotDialog): the
+   * core stages its file, whose path goes into the agent's prompt like a pasted
+   * image (sent when the user presses Enter). With the agent not ready, the
+   * path waits in the held-request bar.
+   */
+  export async function attachScreenshot(): Promise<void> {
+    const res = await window.shell.terminal.attachScreenshot();
+    if (res.kind !== 'files' || !res.text) {
+      if (res.kind === 'files') pasteResult(res); // its "not attached" note
+      return;
+    }
+    if (term && running && ready) {
+      pasteResult(res);
+      queueMicrotask(() => term?.focus());
+    } else heldRequest = res.text;
+  }
+
+  /**
+   * Hold a request without pasting it (the assistant's Settings is in front -
+   * App.svelte), the latest wins.
+   */
+  export function hold(text: string): void {
+    heldRequest = text;
+  }
+
+  /**
+   * Paste the held request now, when the agent runs (the bar's button: the user
+   * sees its screen).
+   */
+  export function pasteHeld(): void {
+    if (!heldRequest || !term || !running) return;
+    term.paste(heldRequest);
+    heldRequest = '';
+    queueMicrotask(() => term?.focus());
+  }
+
+  /**
+   * Paste the held request only if the agent is past its first-run screens
+   * (App.svelte once Settings closed).
+   */
+  export function pasteHeldIfReady(): void {
+    if (ready) pasteHeld();
+  }
+
+  /**
+   * The assistant was shown (App.svelte focusComposer): the keys go to the
+   * agent.
+   */
+  export function focus(): void {
+    term?.focus();
+  }
+
+  // Back from Settings: re-measure (the window may have been resized meanwhile)
+  // and take the focus.
+  $effect(() => {
+    if (active) {
+      queueMicrotask(() => {
+        refit();
+        term?.focus();
+      });
+    }
+  });
+</script>
+
+<section
+  class="a-term"
+  data-running={running}
+  data-ready={ready}
+  aria-label={context.t('Terminal', 'Terminal')}>
+  <!-- No bar while sandboxed (the normal state); an uncaged agent (the
+       Unconfined containment level, or a dev launch on a platform without a
+       cage) gets a warning strip. -->
+  {#if caged === false}
+    <p class="a-term-warn" role="status">
+      {context.t(
+        `Not sandboxed: ${agentName} can read and change any of your files and reach any host.`,
+        `Non isolé : ${agentName} peut lire et modifier tous vos fichiers et joindre n'importe quel hôte.`,
+      )}
+    </p>
+  {/if}
+  {#if renderError}
+    <p class="a-term-error">{renderError}</p>
+  {/if}
+  <div
+    class="a-term-wrap"
+    role="presentation"
+    ondragover={onDragOver}
+    ondrop={(e) => void onDrop(e)}>
+    <div class="a-term-host" bind:this={hostEl}></div>
+    {#if stopped && installPhase === 'none'}
+      <button class="a-term-start" type="button" onclick={() => restart()}>
+        {context.t(`Start ${agentName}`, `Démarrer ${agentName}`)}
+      </button>
+    {/if}
+    {#if installPhase !== 'none' && installPhase !== 'checking'}
+      <!-- The agent is not installed yet (or cannot run here, or needs the
+           Windows permission): the consent card over the terminal. Nothing is
+           downloaded before the user clicks Install. -->
+      <div class="a-term-card">
+        {#if installPhase === 'unsupported'}
+          <p>
+            {agent === 'codex'
+              ? context.t(
+                  'Codex is not available on this system yet.',
+                  "Codex n'est pas encore disponible sur ce système.",
+                )
+              : context.t(
+                  'Claude Code is not available on this platform.',
+                  "Claude Code n'est pas disponible sur cette plateforme.",
+                )}
+          </p>
+        {:else if installPhase === 'admin'}
+          <h3>{context.t('One-time Windows permission', 'Permission Windows unique')}</h3>
+          <p>{claudeAdminExplanation(context, adminFolders)}</p>
+          {#if adminError}
+            <p class="a-term-card-error">{adminError}</p>
+          {/if}
+          <button class="a-term-install" type="button" disabled={adminBusy} onclick={allowAdmin}>
+            {adminBusy
+              ? context.t('Waiting for Windows...', 'En attente de Windows...')
+              : adminError
+                ? context.t('Try again', 'Réessayer')
+                : context.t('Allow and start', 'Autoriser et démarrer')}
+          </button>
+        {:else if agent === 'codex'}
+          <h3>
+            {context.t('Use your ChatGPT plan', 'Utiliser votre forfait ChatGPT')}
+          </h3>
+          <p>
+            {context.t(
+              `This runs Codex, OpenAI's own program. Tweakable will download Codex ${agentVersion} from OpenAI (npm, a few hundred MB) into its own folder: it is not added to your PATH and does not touch your own Codex settings.`,
+              `Ceci exécute Codex, le programme d'OpenAI. Tweakable va télécharger Codex ${agentVersion} depuis OpenAI (npm, quelques centaines de Mo) dans son propre dossier : il n'est pas ajouté à votre PATH et ne touche pas à vos propres réglages Codex.`,
+            )}
+          </p>
+          <p>
+            {context.t(
+              "You then sign in with your own ChatGPT account (or an OpenAI API key) inside Codex. OpenAI's terms apply.",
+              "Vous vous connectez ensuite avec votre propre compte ChatGPT (ou une clé API OpenAI) dans Codex. Les conditions d'OpenAI s'appliquent.",
+            )}
+          </p>
+        {:else}
+          <h3>
+            {context.t('Use your Claude subscription', 'Utiliser votre abonnement Claude')}
+          </h3>
+          <p>
+            {context.t(
+              `This runs Claude Code, Anthropic's own program. Tweakable will download Claude Code ${agentVersion} from Anthropic (npm, about 240 MB) into its own folder: it is not added to your PATH and does not touch your own Claude Code settings. Tweakable then keeps it on Anthropic's stable version, testing each new version before using it.`,
+              `Ceci exécute Claude Code, le programme d'Anthropic. Tweakable va télécharger Claude Code ${agentVersion} depuis Anthropic (npm, environ 240 Mo) dans son propre dossier : il n'est pas ajouté à votre PATH et ne touche pas à vos propres réglages Claude Code. Tweakable le garde ensuite sur la version stable d'Anthropic, en testant chaque nouvelle version avant de l'utiliser.`,
+            )}
+          </p>
+          <p>
+            {context.t(
+              'You then sign in with your own Claude account (Pro or Max) inside Claude Code. Anthropic\'s terms apply.',
+              "Vous vous connectez ensuite avec votre propre compte Claude (Pro ou Max) dans Claude Code. Les conditions d'Anthropic s'appliquent.",
+            )}
+          </p>
+        {/if}
+        {#if installPhase !== 'unsupported' && installPhase !== 'admin'}
+          {#if installPhase === 'failed'}
+            <p class="a-term-card-error">
+              {context.t('The installation failed:', "L'installation a échoué :")}
+              {installError}
+            </p>
+          {/if}
+          <button
+            class="a-term-install"
+            type="button"
+            disabled={installPhase === 'installing'}
+            onclick={installAgent}>
+            {installPhase === 'installing'
+              ? context.t(`Installing ${agentName}...`, `Installation de ${agentName}...`)
+              : installPhase === 'failed'
+                ? context.t('Try again', 'Réessayer')
+                : context.t(`Download and install ${agentName}`, `Télécharger et installer ${agentName}`)}
+          </button>
+          {#if installLog}
+            <pre class="a-term-log">{installLog}</pre>
+          {/if}
+        {/if}
+      </div>
+    {/if}
+  </div>
+  {#if heldRequest}
+    <div class="a-term-held" role="status">
+      <p class="a-term-held-text">
+        {running
+          ? context.t(
+              `Your request, to paste once ${agentName} shows its prompt:`,
+              `Votre demande, à coller quand ${agentName} affiche son invite :`,
+            )
+          : context.t(
+              `Your request waits until ${agentName} runs:`,
+              `Votre demande attend que ${agentName} soit lancé :`,
+            )}
+        <span class="a-term-held-quote">{heldRequest}</span>
+      </p>
+      <button class="a-term-held-paste" type="button" disabled={!running} onclick={pasteHeld}>
+        {context.t(`Paste into ${agentName}`, `Coller dans ${agentName}`)}
+      </button>
+      <button
+        class="a-term-held-x"
+        type="button"
+        title={context.t('Forget this request', 'Oublier cette demande')}
+        aria-label={context.t('Forget this request', 'Oublier cette demande')}
+        onclick={() => (heldRequest = '')}>×</button>
+    </div>
+  {/if}
+  {#if notice}
+    <p class="a-term-warn a-term-notice" role="status">{notice}</p>
+  {/if}
+</section>
+
+<style>
+  .a-term {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    background: #141a1a;
+  }
+  .a-term-warn {
+    flex: 0 0 auto;
+    margin: 0;
+    padding: 5px 10px;
+    font-size: 11.5px;
+    line-height: 1.35;
+    color: #e8b04a;
+    background: #2a2416;
+    border-bottom: 1px solid #4a3d1e;
+  }
+  .a-term-notice {
+    border-top: 1px solid #4a3d1e;
+    border-bottom: 0;
+  }
+  /*
+   * The held request (an app's "Ask the Assistant…" that could not be pasted
+   * yet), under the terminal.
+   */
+  .a-term-held {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px;
+    font-size: 12px;
+    color: #e6ecec;
+    background: #1f2a2a;
+    border-top: 1px solid #34494a;
+  }
+  .a-term-held-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    margin: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .a-term-held-quote {
+    font-style: italic;
+    color: #b9c7c7;
+  }
+  .a-term-held-paste {
+    flex: 0 0 auto;
+    padding: 4px 10px;
+    font: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    color: #fff;
+    background: var(--accent);
+    border: 1px solid var(--accent);
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  .a-term-held-paste:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+  .a-term-held-x {
+    flex: 0 0 auto;
+    padding: 0 4px;
+    font: inherit;
+    font-size: 16px;
+    line-height: 1;
+    color: #b9c7c7;
+    background: none;
+    border: 0;
+    cursor: pointer;
+  }
+  /*
+   * Over the stopped agent's last output, bottom-right; above xterm's stacked
+   * layers (see the card).
+   */
+  .a-term-start {
+    position: absolute;
+    right: 16px;
+    bottom: 14px;
+    z-index: 10;
+    padding: 6px 14px;
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: #fff;
+    background: var(--accent);
+    border: 1px solid var(--accent);
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  .a-term-start:hover {
+    background: #a8461f;
+  }
+  .a-term-error {
+    margin: 0;
+    padding: 6px 10px;
+    font-size: 12px;
+    color: #ffb4a8;
+  }
+  /*
+   * The xterm viewport fills the rest. The host is absolutely positioned inside
+   * the flex wrapper so its size never depends on its content: FitAddon sizes
+   * the grid from the host (no padding on it, the inset is the margin), and an
+   * in-flow host that the grid can push would loop resize -> fit -> resize.
+   */
+  .a-term-wrap {
+    position: relative;
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+  .a-term-host {
+    position: absolute;
+    inset: 6px 4px 4px 10px;
+    overflow: hidden;
+  }
+  /* The agent's consent / install card, laid over the (empty) terminal. */
+  .a-term-card {
+    position: absolute;
+    inset: 0;
+    /*
+     * Above xterm's own stacked layers (its link / helper layers carry a
+     * z-index and would otherwise take the clicks meant for the Install
+     * button).
+     */
+    z-index: 10;
+    overflow: auto;
+    padding: 18px 20px;
+    font-size: 13px;
+    line-height: 1.45;
+    color: #dfe4e3;
+    background: #141a1a;
+  }
+  .a-term-card h3 {
+    margin: 0 0 8px;
+    font-size: 15px;
+    color: #fff;
+  }
+  .a-term-card p {
+    margin: 0 0 10px;
+    max-width: 60ch;
+  }
+  .a-term-card-error {
+    color: #ffb4a8;
+  }
+  .a-term-install {
+    margin-top: 4px;
+    padding: 6px 14px;
+    font: inherit;
+    font-weight: 600;
+    color: #fff;
+    background: var(--accent);
+    border: 1px solid var(--accent);
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  .a-term-install:hover:not(:disabled) {
+    background: #a8461f;
+  }
+  .a-term-install:disabled {
+    opacity: 0.6;
+    cursor: progress;
+  }
+  .a-term-log {
+    margin: 12px 0 0;
+    max-height: 40%;
+    overflow: auto;
+    padding: 8px 10px;
+    font: 11.5px/1.4 ui-monospace, 'DejaVu Sans Mono', Menlo, Consolas, monospace;
+    white-space: pre-wrap;
+    color: #b9c2c0;
+    background: #0e1313;
+    border-radius: 5px;
+  }
+  /*
+   * xterm normally injects these scrollbar-slider colors in a <style> element
+   * our CSP refuses.
+   */
+  .a-term-host :global(.xterm .xterm-scrollable-element > .scrollbar > .slider) {
+    background: rgba(228, 231, 230, 0.22);
+  }
+  .a-term-host :global(.xterm .xterm-scrollable-element > .scrollbar > .slider:hover) {
+    background: rgba(228, 231, 230, 0.36);
+  }
+  .a-term-host :global(.xterm .xterm-scrollable-element > .scrollbar > .slider.active) {
+    background: rgba(228, 231, 230, 0.48);
+  }
+</style>

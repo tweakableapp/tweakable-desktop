@@ -1,0 +1,789 @@
+/* SPDX-License-Identifier: LicenseRef-Tweakable */
+/* Copyright (c) Tweakable - https://tweakable.app/license */
+
+/*
+ * The assistant panel's shared styles: the colour palette, then the classes
+ * several components use. Global (not scoped to a component); a component's own
+ * classes stay in its <style>.
+ */
+
+/*
+ * The palette: the colour roles several components share, each with its light
+ * and dark value. light-dark() follows color-scheme, which assistant.css sets
+ * from the panel's own theme (data-theme, set by App.svelte), so no rule needs
+ * a dark-theme copy. A colour only one component uses is written in place the
+ * same way.
+ */
+:root {
+  /*
+   * Surfaces: the window, a card or field, a row or chip inside a card, the
+   * Settings pane behind the cards.
+   */
+  --bg: light-dark(#fff, #1e1e20);
+  --surface: light-dark(#fff, #2a2a2e);
+  --surface-alt: light-dark(#f6f6f6, #2a2a2e);
+  --surface-sunken: light-dark(#f4f4f5, #232327);
+  --hover-bg: light-dark(rgba(0, 0, 0, 0.05), rgba(255, 255, 255, 0.08));
+  --row-hover: light-dark(rgba(0, 0, 0, 0.05), rgba(255, 255, 255, 0.06));
+  /* Lines, from a panel border to the palest divider. */
+  --border: light-dark(#d4d4d8, #3a3a40);
+  --border-subtle: light-dark(#e2e2e2, #3a3a40);
+  --border-faint: light-dark(#e4e4e7, #3a3a40);
+  --border-pale: light-dark(#ececec, #3a3a40);
+  /*
+   * Form fields: their outline (background and text: the dark-only block
+   * below).
+   */
+  --input-border: light-dark(#cfcfcf, #45454d);
+  /* Text, from the strongest to the faintest. */
+  --text-strong: light-dark(#000, #f0f0f2);
+  --text: light-dark(#1a1a1a, #f0f0f2);
+  --text-soft: light-dark(#1a1a1a, #e8e8ea);
+  --text-dim: light-dark(#555, #a8a8b0);
+  --text-muted: light-dark(#6b6b73, #a0a0a8);
+  --text-label: light-dark(#666, #a0a0a8);
+  --text-faint: light-dark(#9a9fa8, #7e838c);
+  --error-text: light-dark(#b00, #ff8a8a);
+  --confirm-text: light-dark(#a01824, #ff8a8a);
+  /*
+   * The orange accent: a fill (the same in both themes), as text, and as a
+   * chip's tint (fill + outline, then the stronger hover / focus pair).
+   */
+  --accent: #c2542c;
+  --accent-text: light-dark(#c2542c, #e79b78);
+  --accent-ink: light-dark(#c2542c, #e8835a);
+  --accent-tint: light-dark(rgba(194, 84, 44, 0.1), rgba(232, 131, 90, 0.14));
+  --accent-tint-border: light-dark(rgba(194, 84, 44, 0.35), rgba(232, 131, 90, 0.4));
+  --accent-tint-strong: light-dark(rgba(194, 84, 44, 0.18), rgba(232, 131, 90, 0.24));
+  --accent-tint-border-strong: light-dark(rgba(194, 84, 44, 0.55), rgba(232, 131, 90, 0.6));
+  /* Status boxes: neutral, then tinted (ok / info / danger / warn). */
+  --status-bg: light-dark(#ececed, #2a2a2e);
+  --status-text: light-dark(#43434e, #cfd2d8);
+  --ok-bg: light-dark(#eaf7ee, #222a25);
+  --ok-border: light-dark(#b7e0c1, #34433a);
+  --ok-text: light-dark(#1a6b33, #a9cbb3);
+  --info-bg: light-dark(#eef4fb, #21272f);
+  --info-border: light-dark(#cddcef, #344255);
+  --info-text: light-dark(#2b5a86, #abc1db);
+  --danger-bg: light-dark(#fbeeee, #2d2323);
+  --danger-border: light-dark(#eec2c2, #4d3434);
+  --danger-text: light-dark(#9a2020, #dcadad);
+  --warn-bg: light-dark(#fdf3ea, #2c2721);
+  --warn-border: light-dark(#eec2a0, #4a3f30);
+  --warn-text: light-dark(#8a4b18, #d8bf98);
+  --warn-icon: light-dark(#b5651d, #e2bd85);
+  /*
+   * The secondary (ghost) button's face, also the outlined destructive
+   * button's.
+   */
+  --btn-ghost-top: light-dark(#fff, #46464e);
+  --btn-ghost-bottom: light-dark(#f1f1f4, #393940);
+  --btn-ghost-shadow:
+    inset 0 1px 0 light-dark(transparent, rgba(255, 255, 255, 0.06)),
+    0 1px 2px light-dark(rgba(0, 0, 0, 0.08), rgba(0, 0, 0, 0.45));
+  /*
+   * An attached file's text, an image's frame, a code / output block's outline
+   * and text.
+   */
+  --file-text: light-dark(#43434e, #c9c9d0);
+  --image-border: light-dark(#d9d9d9, #45454d);
+  --code-border: light-dark(#e2e2e2, #45454d);
+  --code-text: light-dark(#1a1a1a, #dcdce0);
+}
+/*
+ * Form fields: background + text for the dark theme only. In light a field
+ * keeps the browser's own look (a select, a disabled field), so the rules use
+ * them as var(--input-bg, revert). "inset" = a field inside a Settings card,
+ * "deep" / "soft" = the in-place rename field (InlineRename.svelte).
+ */
+html[data-theme='dark'] {
+  --input-bg: #2a2a2e;
+  --input-bg-inset: #232327;
+  --input-text: #f0f0f2;
+  --input-bg-deep: #1c1c20;
+  --input-text-soft: #e8e8ea;
+}
+
+/*
+ * The toggle switch (ToggleRow.svelte and the other on/off settings), matching
+ * the app window's.
+ */
+.switch {
+  position: relative;
+  display: inline-flex;
+  flex: 0 0 auto;
+  width: 40px;
+  height: 22px;
+  cursor: pointer;
+}
+.switch input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.switch-track {
+  flex: 1;
+  border-radius: 999px;
+  background: light-dark(#c4c4cc, #4a4a52);
+  transition: background 0.15s;
+}
+.switch-track::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
+  transition: transform 0.15s;
+}
+.switch input:checked + .switch-track {
+  background: light-dark(#4f9d69, #5aa878);
+}
+.switch input:checked + .switch-track::after {
+  transform: translateX(18px);
+}
+@media (prefers-reduced-motion: reduce) {
+  .switch-track,
+  .switch-track::after {
+    transition: none;
+  }
+}
+.a-help {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+/*
+ * A dialog's body under its header (Modal.svelte): Settings, the history, the
+ * change review, a version.
+ */
+.a-set-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+/*
+ * A heading in a dialog (Modal.svelte): Settings' groups, the small dialogs'
+ * title.
+ */
+.a-settings h2 {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-strong);
+}
+/*
+ * The change review and a version's changes: the intro line, then the files
+ * beside their diff - which restack when the panel is too narrow for both side
+ * by side (FileDiffs.svelte, container a-rv).
+ */
+.a-rv-body {
+  flex-direction: column;
+  padding: 0;
+  container-type: inline-size;
+  container-name: a-rv;
+}
+.a-rv-intro {
+  flex: 0 0 auto;
+  margin: 0;
+  padding: 10px 14px;
+  line-height: 1.5;
+  border-bottom: 1px solid var(--border);
+}
+
+/*
+ * Buttons, button rows, the "Pro" pill, an error line, and the small dialogs'
+ * body (Modal.svelte `small`).
+ */
+.a-btn.a-btn-danger {
+  background: linear-gradient(#d83341, #c21f2d);
+  color: #fff;
+  border-color: #a91c28;
+}
+.a-btn.a-btn-danger:hover:not(:disabled) {
+  background: linear-gradient(#c92b38, #ab1b27);
+}
+
+/* The small dialogs' body (Modal.svelte `small`). */
+.a-leave-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 18px;
+  overflow: auto;
+}
+.a-leave-body h2 {
+  margin: 0;
+}
+/*
+ * A dialog's text is what the user reads to decide: body size, not the small
+ * help style. The body's gap spaces the paragraphs.
+ */
+.a-leave-body > p {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+.a-leave-body > p.a-help {
+  color: light-dark(#3f3f46, #c8c8ce);
+}
+.a-leave-list {
+  margin: 0;
+  padding-left: 20px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.a-leave-actions {
+  margin-top: 4px;
+}
+
+.a-btn-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+/*
+ * The "Pro" pill: an option that needs Tweakable Pro (src/ai-pro.ts). The
+ * website's deep teal.
+ */
+.a-pro-pill {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: light-dark(#143b37, #3aa89c);
+  color: light-dark(#faf8f4, #1e1e22);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  line-height: 1.5;
+  vertical-align: 1px;
+}
+
+/*
+ * Beside a "Pro" pill: the free trial of that Pro option (ai-text.ts
+ * claudeTrialNote).
+ */
+.a-trial-note {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.a-btn {
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  padding: 7px 12px;
+  border: 1px solid #a8481f;
+  border-radius: 6px;
+  background: linear-gradient(#d0623a, #bb4f28);
+  color: #fff;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 1px 2px rgba(0, 0, 0, 0.22);
+  cursor: pointer;
+}
+.a-btn:hover:not(:disabled) {
+  background: linear-gradient(#c2552e, #ab4521);
+}
+.a-btn:focus-visible {
+  outline: 2px solid light-dark(#c2542c, #e8794f);
+  outline-offset: 2px;
+}
+.a-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+/*
+ * Secondary variant of .a-btn (e.g. Test connection next to the primary Save
+ * model): the same raised shape in a near-white face. Qualified with .a-btn so
+ * it outranks the base fill and its hover.
+ */
+.a-btn.a-btn-ghost {
+  background: linear-gradient(var(--btn-ghost-top), var(--btn-ghost-bottom));
+  color: light-dark(#1f1f26, #ededf1);
+  font-weight: 400;
+  border-color: light-dark(#c6c6ce, #55555e);
+  box-shadow: var(--btn-ghost-shadow);
+}
+.a-btn.a-btn-ghost:hover:not(:disabled) {
+  background: linear-gradient(light-dark(#fafafb, #4f4f58), light-dark(#e8e8ec, #424249));
+  border-color: light-dark(#b4b4bd, #66666f);
+}
+
+.a-error {
+  color: var(--error-text);
+  font-size: 12px;
+  margin: 0;
+}
+
+/* A field's small caption. */
+.a-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-label);
+}
+/* A spinning mark (a running tool, a check, Apply in progress). */
+.a-spin {
+  animation: a-spin 0.9s linear infinite;
+}
+@keyframes a-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .a-spin {
+    animation-duration: 2.4s;
+  }
+}
+
+/* An inline "Delete?"-style confirm question beside its Yes / No buttons. */
+.a-hist-confirm {
+  font-size: 12px;
+  color: var(--error-text);
+  white-space: nowrap;
+}
+
+/*
+ * Links, inputs, rows, the path / host lists and the status boxes (Settings,
+ * the Git dialog and the pieces they share).
+ */
+.a-check-link {
+  border: none;
+  background: none;
+  padding: 0;
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 1.2;
+  color: var(--text-faint); /* muted grey - present but not loud */
+  cursor: pointer;
+  text-decoration: none;
+}
+.a-check-link:hover,
+.a-check-link:focus-visible {
+  color: var(--accent-text); /* only reaches for the brand colour on hover/focus */
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+/*
+ * A failure line in red (Settings > Version control's link choice, the Git
+ * dialog's "Open in terminal").
+ */
+.a-error-line {
+  color: var(--error-text);
+}
+/*
+ * A small icon-only button on a list row (Rename / Delete in the conversation
+ * history, Rename in Settings > Changes history): no frame, a soft square on
+ * hover. Its icon is a 24 x 24 stroked <svg> (icons.svelte).
+ */
+.a-row-act {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.a-row-act:hover {
+  background: light-dark(rgba(0, 0, 0, 0.08), rgba(255, 255, 255, 0.08));
+  color: var(--text);
+}
+.a-row-act svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+/*
+ * A button that pairs a leading icon with its label (e.g. the magnifier on List
+ * models).
+ */
+.a-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.a-icon-btn svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+.a-input {
+  font: inherit;
+  font-size: 13px;
+  padding: 7px 9px;
+  border: 1px solid var(--input-border);
+  border-radius: 6px;
+  background: var(--input-bg, revert);
+  color: var(--input-text, revert);
+}
+.a-grow {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.a-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+/*
+ * Action buttons under the text of a status box (Version control's link
+ * choice + conflict).
+ */
+.a-status .a-row {
+  margin-top: 8px;
+}
+/*
+ * A path / host list (the "Allowed hosts" editor, the shared folders, a linked
+ * folder's file lists).
+ */
+.a-hostlist {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.a-host {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 6px 4px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--surface-alt);
+  font-size: 12px;
+}
+.a-host-name {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  word-break: break-all;
+}
+.a-host-err {
+  color: var(--error-text);
+}
+/*
+ * Status lines: neutral by default, tinted by data-kind (ok / info / danger).
+ */
+.a-status {
+  font-size: 12px;
+  line-height: 1.5;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--status-bg);
+  color: var(--status-text);
+}
+.a-status[data-kind='ok'] {
+  border-color: var(--ok-border);
+  background: var(--ok-bg);
+  color: var(--ok-text);
+}
+.a-status[data-kind='info'] {
+  border-color: var(--info-border);
+  background: var(--info-bg);
+  color: var(--info-text);
+}
+.a-status[data-kind='danger'] {
+  border-color: var(--danger-border);
+  background: var(--danger-bg);
+  color: var(--danger-text);
+}
+
+/*
+ * Settings (Settings.svelte and its sections): the section list + its resize
+ * handle, the pane, the section column with its h2 groups and .a-field cards.
+ */
+.a-set-nav {
+  flex: 0 0 180px;
+  min-width: 0;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  padding: 8px;
+  gap: 2px;
+  border-right: 1px solid var(--border);
+  overflow: auto;
+}
+/*
+ * Divider in the settings nav: Kit-wide (global) sections sit below it, after
+ * the per-app ones.
+ */
+.a-set-nav-sep {
+  margin: 6px 4px;
+  border: none;
+  border-top: 1px solid var(--border);
+}
+.a-set-nav-item {
+  width: 100%;
+  text-align: left;
+  padding: 7px 10px;
+  background: transparent;
+  color: var(--text-muted);
+  border: 0;
+  border-radius: 6px;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.a-set-nav-item:hover:not(:disabled) {
+  background: var(--hover-bg);
+  color: var(--text);
+}
+.a-set-nav-item.active {
+  background: light-dark(#e8e8ea, #33333a);
+  color: var(--text);
+  font-weight: 600;
+}
+/*
+ * The AI entry while no AI is usable: a normal entry with a warning icon at its
+ * right, in the amber "action needed" tone of the Configure-the-AI banner
+ * (.a-setup) - the first thing to fix.
+ */
+.a-set-nav-item.needs-setup {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.a-set-nav-warn {
+  flex: 0 0 auto;
+  width: 15px;
+  height: 15px;
+  color: var(--warn-icon);
+}
+/*
+ * Disabled while the license gate locks Settings to its License section (trial
+ * expired).
+ */
+.a-set-nav-item:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.a-set-pane {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 16px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  background: var(--surface-sunken);
+}
+.a-set-note {
+  margin: 0;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+/*
+ * Drag handle between the Settings section list and the content
+ * (onResizeSetNav): a 1px divider (it replaces the list's own right border)
+ * with a wider invisible hit strip, accented on hover / drag / keyboard focus
+ * like the composer's divider.
+ */
+.a-set-full .a-set-nav {
+  border-right: 0;
+}
+.a-set-nav-resize {
+  position: relative;
+  flex: 0 0 1px;
+  z-index: 1;
+  background: var(--border);
+  cursor: col-resize;
+  touch-action: none;
+  outline: none;
+  transition: box-shadow 0.12s ease;
+}
+.a-set-nav-resize::before {
+  content: '';
+  position: absolute;
+  inset: 0 -4px;
+}
+.a-set-nav-resize:hover,
+.a-set-nav-resize:active,
+.a-set-nav-resize:focus-visible {
+  background: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.a-set-full .a-set-nav-item {
+  overflow-wrap: anywhere;
+}
+/*
+ * --- The Settings sections' layout (the Settings modal only). Each section is
+ *     a page: a title (the sidebar label), then groups - an h2 heading, an
+ *     optional description (.a-help) and the group's settings in ONE card, its
+ *     fields separated by hairlines. Svelte blocks add no DOM wrappers, so
+ *     every heading / help / field is a direct child of .a-set-col and a run of
+ *     ADJACENT .a-field siblings forms one card. Anything between two fields (a
+ *     help paragraph, a status, an <hr class="a-set-div"> - which is invisible
+ *     here) starts a new card. The column is capped and centered so lines stay
+ *     readable in the full-size modal.
+ */
+.a-set-full .a-set-pane {
+  display: block;
+  padding: 22px 28px 36px;
+}
+.a-set-col {
+  --set-gap: 10px;
+  max-width: 860px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--set-gap);
+}
+.a-set-col > p {
+  margin: 0;
+}
+.a-set-page-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: light-dark(#111114, #f0f0f2);
+}
+.a-set-col > .a-set-note {
+  margin-top: -4px;
+  font-size: 12px;
+}
+.a-set-full .a-set-col > h2 {
+  margin: 20px 0 0;
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--text);
+}
+.a-set-col > .a-set-page-title + h2,
+.a-set-col > .a-set-note + h2 {
+  margin-top: 10px;
+}
+.a-set-col > .a-set-div {
+  display: none;
+}
+.a-set-col > .a-help {
+  font-size: 13px;
+  line-height: 1.5;
+}
+.a-set-col > h2 + .a-help {
+  margin-top: -4px;
+}
+.a-set-col > .a-field:not(.a-pending) {
+  padding: 12px 14px;
+  background: var(--surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+}
+.a-set-col > .a-field:not(.a-pending):has(+ .a-field:not(.a-pending)) {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.a-set-col > .a-field:not(.a-pending) + .a-field:not(.a-pending) {
+  margin-top: calc(-1 * var(--set-gap) - 1px);
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+/*
+ * Inside a card the field's own label reads as the setting's name, not as a
+ * small caption.
+ */
+.a-set-col > .a-field > .a-label {
+  font-size: 13px;
+  color: var(--text);
+}
+/*
+ * Controls keep their natural size instead of stretching across the card:
+ * buttons fit their label, a select or a number field gets a sensible width
+ * (text fields and textareas still fill the row).
+ */
+.a-set-col > .a-field > .a-btn {
+  align-self: flex-start;
+}
+.a-set-col > .a-field > select.a-input {
+  max-width: 420px;
+}
+.a-set-col > .a-field > input[type='number'].a-input {
+  max-width: 140px;
+}
+.a-set-col .a-app-row {
+  background: var(--surface);
+}
+.a-set-col > .a-field {
+  --input-bg: var(--input-bg-inset);
+}
+/* A subsection heading inside a section (e.g. Instructions under Assistant). */
+.a-subhead {
+  margin-top: 4px;
+}
+/* Divider between a pane's main content and a folded-in subsection. */
+.a-set-div {
+  margin: 22px 0 16px;
+  border: none;
+  border-top: 1px solid var(--border-faint);
+}
+.a-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+}
+
+/*
+ * Shared by several Settings sections: the empty-list box (Containment, Changes
+ * history), the radio choice and the warning box (AI, Containment,
+ * Malleability, Global).
+ */
+.a-empty {
+  margin: 0;
+  padding: 14px;
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted);
+  text-align: center;
+}
+/* A radio choice with its text (Containment's level, Malleability's modes). */
+.a-radio {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  font-size: 13px;
+  line-height: 1.4;
+}
+.a-radio input {
+  flex: 0 0 auto;
+}
+.a-warn {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--warn-border);
+  background: var(--warn-bg);
+  color: var(--warn-text);
+}

@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: LicenseRef-Tweakable
+// Copyright (c) Tweakable - https://tweakable.app/license
+//==============================================================================
+// nsis-running-messages.mjs - the Windows Kit installer's messages about the
+// RUNNING Kit, naming it without the new version.
+//
+// electron-builder's messages name the program `${PRODUCT_NAME}`, and our
+// productName carries the FULL version (`<Kit name> v1.0.463`: the installer
+// title + the Installed apps row). In an update the Kit that is running is the
+// OLD one, so "Tweakable Desktop v1.0.463 is running" named the wrong version.
+// These three messages are defined again (the later LangString wins) with the
+// Kit's name + its major only - what the shortcuts carry, right in the
+// installer and the uninstaller alike, in every language the installer has.
+//==============================================================================
+
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+
+/**
+ * The messages about the running Kit (electron-builder's
+ * templates/nsis/messages.yml ids).
+ */
+export const RUNNING_MESSAGE_IDS = ['appRunning', 'appCannotBeClosed', 'appClosing'];
+
+/**
+ * NSIS's warning for a LangString defined twice, disabled around ours.
+ */
+const LANGSTRING_SET_TWICE = 6030;
+
+/**
+ * `text` as the inside of an NSIS "..." string: `$` doubled, `"` and line
+ * breaks escaped.
+ */
+export function nsisQuoted(text) {
+  return text.replace(/\$/g, '$$$$').replace(/"/g, '$\\"').replace(/\r?\n/g, '$\\r$\\n');
+}
+
+/**
+ * The LangString lines redefining RUNNING_MESSAGE_IDS with `name` in place of
+ * `${PRODUCT_NAME}`, for every language in `langs` (as `xx_YY`): its own
+ * translation, else the English one - as electron-builder builds them.
+ * `messages` = the parsed messages.yml, `lcid` = language -> Windows LANGID,
+ * `toLangWithRegion` = a messages.yml key (`fr`, `zh_CN`) -> `xx_YY`. Throws
+ * when a message is gone from `messages` (electron-builder renamed it).
+ */
+export function runningMessageLangStrings({ messages, langs, lcid, toLangWithRegion, name }) {
+  const lines = [];
+  for (const id of RUNNING_MESSAGE_IDS) {
+    const byKey = messages[id];
+    if (!byKey || typeof byKey.en !== 'string' || !byKey.en.includes('${PRODUCT_NAME}')) {
+      throw new Error(`electron-builder's messages.yml has no "${id}" naming \${PRODUCT_NAME}`);
+    }
+    const byLang = new Map(Object.entries(byKey).map(([k, v]) => [toLangWithRegion(k), v]));
+    for (const lang of langs) {
+      if (lcid[lang] === undefined) throw new Error(`no Windows LANGID for ${lang}`);
+      const text = String(byLang.get(lang) ?? byKey.en);
+      const quoted = text.split('${PRODUCT_NAME}').map(nsisQuoted).join(nsisQuoted(name));
+      lines.push(`LangString ${id} ${lcid[lang]} "${quoted}"`);
+    }
+  }
+  return lines;
+}
+
+/**
+ * The NSIS block for the installer's customHeader macro: the LangStrings from
+ * the installed electron-builder's own messages.yml and language list (all its
+ * bundled languages: the Kit's win config sets no installerLanguages).
+ */
+export function runningMessagesNsh(name) {
+  const require = createRequire(import.meta.url);
+  const libRoot = path.dirname(require.resolve('app-builder-lib/package.json'));
+  const libRequire = createRequire(path.join(libRoot, 'package.json'));
+  const yaml = libRequire('js-yaml');
+  const { bundledLanguages, lcid, toLangWithRegion } = libRequire('./out/util/langs.js');
+  const messages = yaml.load(
+    fs.readFileSync(path.join(libRoot, 'templates', 'nsis', 'messages.yml'), 'utf8'),
+  );
+  const lines = runningMessageLangStrings({
+    messages,
+    langs: bundledLanguages,
+    lcid,
+    toLangWithRegion,
+    name,
+  });
+  return [
+    '  !pragma warning push',
+    `  !pragma warning disable ${LANGSTRING_SET_TWICE}`,
+    ...lines.map((l) => `  ${l}`),
+    '  !pragma warning pop',
+  ].join('\n');
+}

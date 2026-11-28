@@ -1,0 +1,324 @@
+Licence Tweakable 1.0.0
+
+https://tweakable.app/license/LICENSE.fr
+
+Logiciel Tweakable : Copyright (c) 2026 Tweakable. Tous les droits qui ne sont
+pas accordés par ces conditions sont réservés.
+
+Cette licence est à source disponible (source-available), et non open source.
+Vous recevez toute la source du logiciel et de larges droits pour l'utiliser,
+le modifier et le partager, avec quelques limites qui protègent Tweakable Pro,
+les applications payantes et le droit de vendre des applications bâties sur
+Tweakable.
+
+## Acceptation
+
+Pour obtenir une licence selon ces conditions, vous devez les accepter à la
+fois comme des obligations strictes et comme des conditions de toutes vos
+licences.
+
+## Définitions
+
+« Tweakable » désigne l'éditeur du logiciel Tweakable et l'exploitant de
+https://tweakable.app (ou de toute adresse qui lui succède et qu'il annonce), y
+compris tout successeur qui reprend le logiciel Tweakable.
+
+Le « logiciel Tweakable » est le logiciel que Tweakable rend disponible selon
+ces conditions, y compris son code source : les Kits Tweakable (leur noyau et
+leurs applications de départ), les applications propres à Tweakable et les
+fonctionnalités Pro.
+
+Le « logiciel » est le logiciel que vous avez reçu selon ces conditions : le
+logiciel Tweakable, ou une œuvre dérivée qu'une autre personne distribue selon
+ces conditions.
+
+Le « concédant » du logiciel Tweakable est Tweakable. Pour une œuvre dérivée, le
+concédant est son auteur pour les parties qu'il a écrites, et Tweakable (ou
+l'auteur précédent) pour les parties qui en proviennent.
+
+Une « œuvre dérivée » est toute œuvre fondée sur le logiciel, en tout ou en
+partie : une copie modifiée, une œuvre qui contient une partie du logiciel, et
+toute application démarrée à partir d'une application de départ d'un Kit
+Tweakable, construite à partir du logiciel ou construite pour s'exécuter sur
+lui.
+
+« Vous » désigne la personne ou l'entité qui accepte ces conditions. « Votre
+entreprise » désigne toute personne morale, entreprise individuelle ou autre
+organisation pour laquelle vous travaillez, ainsi que toutes les organisations
+qui la contrôlent, qu'elle contrôle ou qui sont sous contrôle commun avec elle.
+
+« Tweakable Pro » est la licence que vend Tweakable. Chacune est identifiée par
+un numéro de série Pro : une clé de licence que Tweakable émet et signe,
+enregistrée au nom d'une personne ou d'une organisation (le « titulaire »), avec
+une date « mises à jour jusqu'au ».
+
+Une « fonctionnalité Pro » est toute fonctionnalité du logiciel Tweakable qui
+exige Tweakable Pro, par exemple le dossier lié et « Valider et pousser ».
+Certaines fonctionnalités Pro ont une période d'essai gratuite.
+
+Une « application payante Tweakable » est une application du logiciel Tweakable
+qui exige Tweakable Pro pour être utilisée après sa période d'essai.
+
+Une « application payante d'un vendeur » est une application qu'un vendeur Pro
+marque comme payante, comme le décrit la section « Protection des vendeurs ».
+
+Une « application payante » est une application payante Tweakable ou une
+application payante d'un vendeur.
+
+La « barrière de licence » est tout ce qui garde une fonctionnalité Pro ou une
+application payante verrouillée, ou en période d'essai, jusqu'à
+l'enregistrement d'une clé de licence valide : les marqueurs signés qui
+identifient une application payante, les vérifications des clés de licence et
+de leurs signatures, les registres d'essai, et la vérification périodique des
+numéros de série Pro auprès de Tweakable.
+
+« Vendre » signifie distribuer le logiciel ou une œuvre dérivée, ou y donner
+accès, en échange d'un paiement ou de toute autre contrepartie, ou l'offrir à
+ces fins. Cela comprend un prix pour des copies, des téléchargements ou un
+accès, des abonnements, des achats intégrés ou des déblocages payants, de la
+publicité qui y est affichée ou payée en raison de celui-ci, la vente ou la
+concession des données qu'il recueille, et un service payant que quiconque doit
+acheter pour l'obtenir ou l'utiliser. Cela ne comprend pas les dons volontaires,
+tant que tout ce que fait le logiciel est disponible sans payer. Facturer vos
+propres services, comme personnaliser, installer ou soutenir un logiciel pour un
+client, n'est pas vendre, tant que le service est facultatif, que vous ne
+facturez pas les copies elles-mêmes et que le client les reçoit selon ces
+conditions.
+
+## Licence de droit d'auteur
+
+Le concédant vous accorde une licence de droit d'auteur non exclusive et
+mondiale pour utiliser, copier et modifier le logiciel et pour en faire des
+œuvres dérivées, à toute fin, y compris un usage personnel, un usage
+commercial et un usage interne par votre entreprise, sous réserve de ces
+conditions.
+
+## Vos modifications
+
+Vous êtes titulaire du droit d'auteur sur les modifications que vous faites,
+que vous les écriviez vous-même ou qu'un assistant IA les écrive pour vous.
+Une œuvre dérivée dans son ensemble ne peut toutefois être utilisée et
+distribuée que selon ces conditions.
+
+## Licence de distribution
+
+Le concédant vous accorde une licence pour distribuer des copies du logiciel
+et de vos œuvres dérivées, sous réserve de ces conditions :
+
+1. Toute personne qui reçoit une copie de votre part doit aussi recevoir une
+   copie de ces conditions, et vous devez conserver tous les avis de droit
+   d'auteur et de licence du logiciel. Elle obtient ses licences directement
+   du concédant, selon ces conditions.
+
+2. Vous devez rendre la source complète de ce que vous distribuez disponible
+   aux personnes qui le reçoivent, selon ces conditions.
+
+3. Vous pouvez distribuer le logiciel et vos œuvres dérivées gratuitement. Vous
+   ne pouvez vendre que ce que permet la section « Vendre des applications ».
+
+## Vendre des applications
+
+1. Vous pouvez vendre une application que vous avez bâtie sur un Kit Tweakable
+   seulement si la personne ou l'organisation qui la vend, au nom de laquelle
+   elle est vendue et qui reçoit le paiement (le « vendeur »), détient sa propre
+   licence Tweakable Pro valide, enregistrée à son propre nom. Personne ne peut
+   vendre au moyen de la licence Tweakable Pro de quelqu'un d'autre : une
+   organisation qui vend a besoin d'une licence Tweakable Pro enregistrée au nom
+   de cette organisation, et celle d'un employé ou d'un ami ne compte pas. Un
+   vendeur qui détient Tweakable Pro est un « vendeur Pro ».
+
+2. Le droit de vendre dure pour toujours, par version majeure de Kit. Un vendeur
+   Pro peut vendre toute version d'une application qui cible une version majeure
+   d'un Kit Tweakable sortie pour la première fois au plus tard à la date
+   « mises à jour jusqu'au » de sa licence Tweakable Pro. La version majeure
+   ciblée est celle que l'application déclare dans son manifeste (sa version
+   majeure « targetKit »). Vendre une version de l'application qui cible une
+   version majeure ultérieure exige une licence Tweakable Pro dont la date
+   « mises à jour jusqu'au » couvre cette version majeure ; les versions
+   antérieures restent vendables.
+
+3. Le droit de vendre couvre les applications que vous avez bâties. Il ne couvre
+   pas la vente des Kits Tweakable, des applications propres à Tweakable, des
+   fonctionnalités Pro, ni d'une œuvre dérivée d'une application payante
+   Tweakable, quelles que soient les modifications.
+
+4. Les personnes qui obtiennent votre application n'ont besoin d'aucune licence
+   Tweakable Pro pour l'utiliser. Les fonctionnalités Pro du logiciel Tweakable
+   continuent d'exiger la propre licence Tweakable Pro de l'utilisateur : la
+   licence Tweakable Pro d'un vendeur ne les débloque jamais pour quelqu'un
+   d'autre.
+
+5. Si la licence Tweakable Pro d'un vendeur est révoquée, son droit de vendre
+   prend fin ce jour-là. Les copies déjà vendues restent sous licence pour les
+   personnes qui les ont reçues.
+
+## Protection des vendeurs
+
+1. Un vendeur Pro peut marquer une application qu'il vend comme payante, avec
+   sa propre barrière de licence (une période d'essai, des clés de licence, ou
+   les deux). Cette application est alors une application payante d'un vendeur,
+   et la section « Applications payantes et fonctionnalités Pro » la protège
+   comme une application payante Tweakable.
+
+2. Le vendeur fixe les conditions des clés de licence d'une application payante
+   d'un vendeur (par exemple combien de personnes peuvent utiliser une clé),
+   tant que ces conditions ne retirent aucun droit que donnent ces conditions-ci.
+
+3. Sauf accord écrit du vendeur, quiconque reçoit une application payante d'un
+   vendeur peut l'utiliser comme ses clés de licence le permettent et la
+   modifier pour son propre usage et celui de son entreprise, mais ne peut pas
+   la distribuer, ni une œuvre dérivée de celle-ci, à qui que ce soit d'autre.
+
+4. Un vendeur Pro doit tout de même rendre la source complète d'une application
+   payante d'un vendeur disponible aux personnes qui la reçoivent.
+
+## Tweakable Pro
+
+1. Une licence Tweakable Pro est personnelle à son titulaire, qui peut
+   l'enregistrer sur tous les ordinateurs qu'il utilise. Une organisation a
+   besoin d'une licence Tweakable Pro pour chaque personne qui utilise les
+   fonctionnalités Pro ou les applications payantes Tweakable.
+
+2. Une licence Tweakable Pro débloque, pour de bon, chaque fonctionnalité Pro et
+   chaque application payante Tweakable (y compris une nouvelle version majeure
+   d'une application) sortie pour la première fois au plus tard à sa date
+   « mises à jour jusqu'au », avec leurs correctifs et versions mineures
+   ultérieurs. Ce qui sort pour la première fois après cette date exige une
+   licence Tweakable Pro dont la date « mises à jour jusqu'au » le couvre.
+
+3. Utiliser une fonctionnalité Pro ou une application payante Tweakable après
+   sa période d'essai, si elle en a une, exige votre propre licence Tweakable
+   Pro valide. Une licence Tweakable Pro achetée par quelqu'un d'autre ou
+   enregistrée à son nom, ou incluse dans une application que vous avez reçue,
+   ne compte pas.
+
+4. Le logiciel Tweakable vérifie chaque numéro de série Pro enregistré auprès de
+   Tweakable environ une fois par semaine. Si Tweakable est injoignable, la
+   licence Tweakable Pro continue de fonctionner.
+
+5. Tweakable peut révoquer un numéro de série Pro qui a été remboursé ou
+   contesté, émis par erreur ou obtenu par fraude, publié ou partagé, ou utilisé
+   en violation de ces conditions. Un numéro de série Pro révoqué ne débloque
+   rien, et ce qu'il avait débloqué n'est plus conservé. Tweakable peut annuler
+   une révocation faite par erreur.
+
+## Applications payantes et fonctionnalités Pro
+
+1. Vous ne devez pas retirer, désactiver, contourner ni affaiblir la barrière de
+   licence d'une fonctionnalité Pro ou d'une application payante, ou d'une œuvre
+   dérivée de l'une d'elles, bloquer ou falsifier la vérification des numéros de
+   série Pro auprès de Tweakable, le faire faire par qui ou quoi que ce soit (y
+   compris un assistant IA), ni aider quiconque à le faire. Vous ne devez pas
+   publier, partager, vendre ni générer de clés de licence, placer une clé de
+   licence dans un logiciel que d'autres reçoivent, ni enregistrer une clé de
+   licence qui ne vous a pas été émise.
+
+2. Le travail payant reste payant. Toute œuvre dérivée d'une application payante
+   doit continuer d'exiger une clé de licence valide pour cette application
+   payante, par sa barrière de licence, exactement comme l'original. Ainsi, sauf
+   accord écrit de son concédant, vous ne devez pas distribuer une œuvre dérivée
+   d'une application payante d'une façon qui permet de l'utiliser après sa
+   période d'essai sans clé de licence pour cette application payante (par
+   exemple comme application gratuite), ni comme une application distincte qui
+   exige sa propre clé de licence au lieu de celle de l'original.
+
+3. Les fonctionnalités Pro restent Pro. Vous ne devez pas copier, traduire ni
+   adapter le code d'une fonctionnalité Pro dans une œuvre dérivée pour qu'elle
+   fonctionne sans Tweakable Pro. Écrire votre propre mise en œuvre,
+   indépendante, d'une fonctionnalité semblable est permis.
+
+## Si Tweakable ferme
+
+Si Tweakable annonce publiquement sa fermeture définitive, alors à partir de la
+date de fermeture qu'il annonce, le premier point de « Vendre des applications »
+(l'exigence de Tweakable Pro), la section « Tweakable Pro » et la section
+« Applications payantes et fonctionnalités Pro », en ce qu'elle s'applique au
+logiciel Tweakable, cessent de s'appliquer, à quiconque. Les numéros de série
+Pro enregistrés avant ce moment continuent de fonctionner. La protection d'une
+application payante d'un vendeur demeure en vigueur.
+
+## Licence de brevet
+
+Le concédant vous accorde une licence de brevet pour le logiciel qui couvre
+les revendications de brevet que le concédant peut concéder, ou devient en
+mesure de concéder, et que vous contreferiez en utilisant, copiant, modifiant
+ou distribuant le logiciel comme ces conditions le permettent.
+
+## Défense en matière de brevets
+
+Si vous affirmez par écrit que le logiciel contrefait un brevet ou contribue à
+sa contrefaçon, votre licence de brevet pour le logiciel accordée selon ces
+conditions prend fin immédiatement. Si votre entreprise fait une telle
+affirmation, votre licence de brevet prend fin immédiatement pour le travail
+fait pour le compte de votre entreprise.
+
+## Composants tiers
+
+Le logiciel peut contenir des composants faits par d'autres (par exemple des
+bibliothèques, des environnements d'exécution ou des polices) qui ont leur
+propre licence. Ces composants restent soumis à leur propre licence. Ces
+conditions ne couvrent que le travail du concédant lui-même.
+
+## Noms et marques de commerce
+
+Ces conditions ne vous donnent aucun droit d'utiliser les noms, logos ou
+marques de commerce du concédant ou de Tweakable, sauf pour identifier
+fidèlement le logiciel et sa provenance, par exemple « bâti sur Tweakable ».
+Vous ne devez pas présenter une œuvre dérivée comme l'original, ni comme faite
+ou approuvée par son concédant ou par Tweakable.
+
+## Utilisation équitable
+
+La loi peut vous accorder des droits d'utilisation équitable (« fair dealing »
+ou « fair use ») à l'égard du logiciel. Ces conditions ne les limitent pas.
+
+## Aucun autre droit
+
+Ces conditions ne vous permettent pas de sous-licencier ni de transférer vos
+licences à qui que ce soit, et n'empêchent pas le concédant d'accorder des
+licences à d'autres. Ces conditions n'impliquent aucune autre licence.
+
+## Violations
+
+Si vous enfreignez l'une de ces conditions, ou si vous faites avec le logiciel
+quoi que ce soit qui n'est pas couvert par vos licences, toutes vos licences
+prennent fin immédiatement. Toutefois, la première fois que vous recevez un
+avis de violation du concédant ou de Tweakable, si vous cessez la violation et
+la corrigez dans les 30 jours suivant la réception de cet avis, vos licences
+se poursuivent comme si la violation n'avait jamais eu lieu. Enfreindre la
+section « Applications payantes et fonctionnalités Pro », ou vendre sans la
+licence Tweakable Pro qu'exige la section « Vendre des applications », met fin
+à vos licences sans ce délai de grâce.
+
+## Aucune responsabilité
+
+Dans la mesure permise par la loi, le logiciel est fourni tel quel, sans
+aucune garantie ni condition, expresse ou implicite, y compris d'adéquation à
+un usage particulier. Le logiciel est malléable : vous et des assistants IA
+pouvez le modifier, et chaque modification que vous approuvez relève de votre
+propre responsabilité.
+
+Dans la mesure permise par la loi, ni le concédant, ni Tweakable, ni aucun
+contributeur ne sera responsable envers vous de dommages découlant de ces
+conditions ou de l'utilisation ou de la nature du logiciel, quel que soit le
+fondement juridique, y compris les bogues, les fonctionnalités manquantes ou
+défectueuses, les failles de sécurité, les données perdues, les profits
+perdus ou les modifications apportées au logiciel par vous ou par un
+assistant IA.
+
+## Langues
+
+Ces conditions existent en anglais (LICENSE) et en français (LICENSE.fr). Les
+deux versions ont la même valeur.
+
+## Versions de ces conditions
+
+Ces conditions sont la version 1.0.0 de la licence Tweakable. Un logiciel reçu
+selon une version reste soumis à cette version. Les versions ultérieures ne
+s'appliquent qu'aux logiciels que leur concédant distribue selon elles.
+
+## Divisibilité
+
+Si un tribunal juge qu'une partie de ces conditions est inapplicable, le reste
+de ces conditions s'applique toujours, et cette partie s'applique dans la
+mesure permise par la loi.

@@ -1,0 +1,6 @@
+e09e8af3e5c079fb28269537a2d089897e9f89e201fb8397339f8db1eda64a89  linux-x86_64/sandbox-helper
+7f75fecf3214acc333bf02763bd672c36a16c7ef2de935705cf2cac4ed1d5c7b  linux-arm64/sandbox-helper
+4c294d962347aa79954c5648ebdb1805c2eea21360c9b8d38b3271bc4a22475d  win-x64/sandbox-helper.exe
+7e4106abacbf55b5bdcf0caa3cc4e82397c9a8bd7a87469e2b5a9b9304343b09  win-x64/cage-pipe-shim.dll
+8b9aab057347576788579787cf1a665cf53f36f7a4ec0d67ac2bbe106d1fad38  win-arm64/sandbox-helper.exe
+2ac5630a9787b9a8c28d238f7511595847460f9d004fff304595214ee2f978ca  win-arm64/cage-pipe-shim.dll

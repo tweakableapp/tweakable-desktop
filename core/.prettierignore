@@ -1,0 +1,29 @@
+# Package managers
+package-lock.json
+
+# Not formatted here
+*.md
+node_modules
+dist
+
+# tools/verify-win-cage/build.mjs's output (a self-contained copy with its own node).
+tools/verify-win-cage/_bundle/
+
+# No prettier-plugin-svelte here: the .svelte files are left as written
+*.svelte
+
+# The end-to-end suite's fixture apps + Playwright's output
+test/e2e/fixtures/
+test/e2e/artifacts/
+test-results/
+playwright-report/
+
+# The generated assistant window bundle
+shell/assistant.bundle.js
+shell/assistant.bundle.js.map
+shell/assistant.bundle.css
+shell/assistant.bundle.css.map
+
+# The build toolchain + node headers extracted by build-core.mjs (third-party)
+native/toolchain/linux-*/
+native/node/headers/

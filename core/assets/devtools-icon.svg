@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <!-- The DevTools "code" mark (the </> glyph on the assistant's toolbar), alone:
+       transparent, `currentColor` stroke, so the context can tint it. The DevTools
+       window's taskbar icon (devtools-icon.png) is this mark on a dark rounded
+       square. -->
+  <polyline points="16 18 22 12 16 6" />
+  <polyline points="8 6 2 12 8 18" />
+  <line x1="14.5" y1="5" x2="9.5" y2="19" />
+</svg>

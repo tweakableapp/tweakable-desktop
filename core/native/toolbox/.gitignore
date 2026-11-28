@@ -1,0 +1,5 @@
+# The prebuilt programs are release assets pinned by SHA256SUMS, fetched by the
+# build (../../tools/native-assets.mjs).
+/linux-*/
+/win-*/
+/darwin-*/

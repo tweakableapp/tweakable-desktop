@@ -1,0 +1,50 @@
+# The app is a movable payload: only source + package.json / package-lock.json travel.
+# Dependencies are regenerable from the lockfile via `npm install`; the database is a runtime
+# artifact the app creates + migrates on first launch, never committed (a committed data.db
+# would accumulate dev-session state and ship it to users).
+node_modules/
+
+# SvelteKit build artifacts (regenerable via `npm run build`): the adapter-node server
+# output and SvelteKit's generated types/manifest.
+build/
+.svelte-kit/
+
+# npm / node caches never belong in the app: the assistant's npm and node scratch (its HOME and
+# TMPDIR) is a folder the core owns OUTSIDE the app. These entries keep any stray cache that
+# still lands here out of a commit.
+.npm/
+node-compile-cache/
+
+# The SQLite database + its transient journals: a runtime artifact created on the device on first
+# launch (migrations run then), never part of the committed source or the shipped payload.
+data.db
+data.db-journal
+data.db-wal
+data.db-shm
+
+
+# The developer's local state a dev launch writes at the app's top: the window geometry and the app's preferences
+# (theme, zoom, ...). Never source, and never shipped: the core's release builders and Export skip them too, so
+# a fresh install starts from defaults. NOT `tweakable-data/`: every user app is born from this file, and
+# ignoring the data dump would silently turn "Commit the data too" off.
+/window-state.json
+/app-prefs.json
+
+# Test artifacts (all regenerable): Vitest/Playwright run output + Playwright's HTML report.
+# The tests themselves (vitest.config.ts, playwright.config.ts, src/**/*.test.ts, e2e/) ARE
+# committed - only their generated output is ignored.
+test-results/
+playwright-report/
+.playwright/
+
+# Local secrets and per-editor settings: never part of the app (an .env file would reach the assistant
+# and the user's remote repository). An .env.example (the variable names, no values) stays committed.
+.env
+.env.*
+!.env.example
+.vscode/
+.idea/
+
+# A person's own Claude Code grants (it writes them here when someone picks "always allow" in the assistant's
+# terminal): their local settings, never app source. The shared .claude/settings.json stays committed.
+.claude/settings.local.json

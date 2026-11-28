@@ -1,0 +1,13 @@
+# Package managers
+package-lock.json
+
+# Not formatted here
+*.md
+node_modules
+build
+.svelte-kit
+
+# Local runtime state the app writes at run time (NOT code - excluded from the change history
+# too; see the core's NEVER_TRACK). Machine-generated JSON, not source to format.
+app-prefs.json
+window-state.json

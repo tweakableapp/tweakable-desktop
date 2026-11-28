@@ -1,0 +1,620 @@
+<!-- SPDX-License-Identifier: LicenseRef-Tweakable -->
+<!-- Copyright (c) Tweakable - https://tweakable.app/license -->
+
+<!--
+  The strips below the toolbar, in this order: crash recovery (the app is down),
+  "Restart to finish the update" (a newer core was installed over this running
+  one), a new official version of the app waiting for the user's decision (its
+  conflicts with the user's changes; then "Update done" when that decision left
+  nothing to review), the AI is not configured yet, and the first-run
+  technical-level question. Crash recovery and the core update are followed here
+  (seed + the core's pushes); `crashState` is bindable because App keeps the
+  other banners and Connect an AI away while the app is down.
+-->
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import { getAssistantContext } from './context.svelte';
+  import { ai } from './ai.svelte';
+  import { panel, saveConfig } from './panel.svelte';
+  import UpdateChoices from './UpdateChoices.svelte';
+  import { updateFailureText } from './official-update-text';
+  import type {
+    OfficialUpdateBrief,
+    OfficialUpdateState,
+    RecoveryState,
+  } from '../../src/shell-bridge';
+
+  let {
+    crashState = $bindable(null),
+    aiReady,
+    connectShown,
+    onaisettings,
+    onguidedsetup,
+    onassistupdate,
+  }: {
+    /**
+     * The app's crash / failed start; null = the app is fine.
+     */
+    crashState?: RecoveryState | null;
+    /**
+     * Is an AI usable (App's checkAiReady)? null = not checked yet.
+     */
+    aiReady: boolean | null;
+    /**
+     * The "Connect an AI" screen is up: it replaces the setup banner.
+     */
+    connectShown: boolean;
+    onaisettings: () => void;
+    onguidedsetup: () => void;
+    /**
+     * The core laid the update out for the Assistant: send it the request.
+     */
+    onassistupdate: (brief: OfficialUpdateBrief) => void;
+  } = $props();
+
+  const context = getAssistantContext();
+
+  /**
+   * Crash recovery: the banner persists inside the assistant even after the
+   * native recovery dialog is dismissed, keeping the one-click roll back
+   * reachable.
+   */
+  let restoringCrash = $state(false);
+  let restoreCrashError = $state('');
+  /**
+   * A newer core was installed over this running one (install-swap.ts): the
+   * banner asks for a restart, the only way to run the new core (and, on Linux,
+   * to give the terminal agent a working cage again).
+   */
+  let coreUpdated = $state(false);
+  let restartingCore = $state(false);
+
+  /**
+   * A new official version of the app waiting for the user's decision on its
+   * conflicts with their changes (null = none): the Assistant combines them,
+   * the user chooses file by file (UpdateChoices), or the update is dropped.
+   */
+  let officialUpdate = $state<OfficialUpdateState | null>(null);
+  let updateBusy = $state(false);
+  let updateError = $state('');
+  let choosingFiles = $state(false);
+  /**
+   * The words of an update decided with nothing left to review (the choices
+   * kept the app's code as it is - core app-update.ts keptUpdateMilestone):
+   * applied at once, said here until OK ('' = none).
+   */
+  let updateRecorded = $state('');
+
+  async function assistUpdate() {
+    if (updateBusy) return;
+    updateBusy = true;
+    updateError = '';
+    try {
+      const res = await window.shell.assistOfficialUpdate();
+      if (res.ok && res.brief) onassistupdate(res.brief);
+      else updateError = updateFailureText(context, res);
+    } catch {
+      updateError = updateFailureText(context, { ok: false, reason: 'error' });
+    } finally {
+      updateBusy = false;
+    }
+  }
+
+  async function chooseUpdate(choices: Record<string, 'mine' | 'new'>) {
+    if (updateBusy) return;
+    updateBusy = true;
+    updateError = '';
+    try {
+      const res = await window.shell.chooseOfficialUpdate(choices);
+      if (res.ok) {
+        choosingFiles = false;
+        updateRecorded = res.recorded ?? '';
+      } else updateError = updateFailureText(context, res);
+    } catch {
+      updateError = updateFailureText(context, { ok: false, reason: 'error' });
+    } finally {
+      updateBusy = false;
+    }
+  }
+
+  async function cancelUpdate() {
+    if (updateBusy) return;
+    await window.shell.cancelOfficialUpdate();
+  }
+
+  async function restoreLastWorkingVersion() {
+    if (restoringCrash) return;
+    restoringCrash = true;
+    restoreCrashError = '';
+    try {
+      const res = await window.shell.restoreLastGood();
+      // On success the relaunch clears the banner via onAppCrashed(null); on
+      // failure keep the banner up and surface why (the app is still down, so
+      // the message must not vanish silently).
+      if (!res.ok) restoreCrashError = res.error || context.t('Restore failed.', 'La restauration a échoué.');
+    } catch {
+      restoreCrashError = context.t('Restore failed.', 'La restauration a échoué.');
+    } finally {
+      restoringCrash = false;
+    }
+  }
+
+  onMount(() => {
+    // Seed the crash banner (a first-launch crash can precede this listener) +
+    // follow the live pushes. A push clears restoreCrashError so a stale
+    // failure never lingers on a new crash.
+    void window.shell.getRecoveryState().then((s) => (crashState = s));
+    const offCrash = window.shell.onAppCrashed((s) => {
+      crashState = s;
+      restoreCrashError = '';
+    });
+    void window.shell.getCoreUpdated().then((u) => (coreUpdated = u));
+    const offUpdated = window.shell.onCoreUpdated(() => (coreUpdated = true));
+    void window.shell.getOfficialUpdate().then((u) => (officialUpdate = u));
+    const offOfficial = window.shell.onOfficialUpdate((u) => {
+      officialUpdate = u;
+      updateError = '';
+      if (!u) choosingFiles = false;
+      else updateRecorded = '';
+    });
+    return () => {
+      offCrash();
+      offUpdated();
+      offOfficial();
+    };
+  });
+</script>
+
+{#if crashState}
+  <!-- Crash recovery: the app crashed / failed to start. This persists inside
+       the assistant after the native recovery dialog is dismissed, keeping the
+       one-click roll back reachable. Cleared by the core (onAppCrashed null)
+       once a window shows. -->
+  <div class="a-crash" role="alert">
+    <div class="a-crash-head">
+      <span class="a-crash-icon" aria-hidden="true">
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round">
+          <path d="M12 9v4" />
+          <path d="M12 17h.01" />
+          <path
+            d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z" />
+        </svg>
+      </span>
+      <div class="a-crash-text">
+        <strong>{context.t('The app is not running', "L'application ne fonctionne pas")}</strong>
+        <span>{crashState.message}</span>
+        {#if restoreCrashError}<span class="a-crash-err">{restoreCrashError}</span>{/if}
+      </div>
+    </div>
+    <div class="a-crash-actions">
+      {#if crashState.canRestore}
+        <button
+          class="a-btn"
+          type="button"
+          disabled={restoringCrash}
+          onclick={restoreLastWorkingVersion}>
+          {restoringCrash
+            ? context.t('Restoring...', 'Restauration...')
+            : context.t('Restore the last working version', 'Restaurer la dernière version fonctionnelle')}
+        </button>
+      {:else}
+        <span class="a-crash-hint">
+          {context.t(
+            'No earlier working version is available - open the change history to roll back, or ask the assistant to fix it.',
+            "Aucune version fonctionnelle antérieure n'est disponible - ouvrez l'historique des changements pour revenir en arrière, ou demandez à l'assistant de corriger.",
+          )}
+        </span>
+      {/if}
+    </div>
+  </div>
+{/if}
+
+{#if coreUpdated}
+  <!-- A newer core was installed over this running one (install-swap.ts). This
+       one keeps running its old files, but it is stale, and on Linux its
+       terminal agent's cage no longer covers the new core folder (its hooks
+       fail with "Permission denied"): only a restart fixes it. Never cleared -
+       the restart is the way out. -->
+  <div class="a-setup" role="alert">
+    <div class="a-setup-head">
+      <span class="a-setup-icon" aria-hidden="true">
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round">
+          <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+          <path d="M21 3v6h-6" />
+        </svg>
+      </span>
+      <div class="a-setup-text">
+        <strong>{context.t('Restart to finish the update', 'Redémarrez pour terminer la mise à jour')}</strong>
+        <span>
+          {context.t(
+            'A new version of Tweakable was installed while this one was running. Until you restart, the assistant may fail to run some commands.',
+            "Une nouvelle version de Tweakable a été installée pendant que celle-ci était ouverte. Tant que vous ne redémarrez pas, l'assistant risque de ne pas pouvoir exécuter certaines commandes.",
+          )}
+        </span>
+      </div>
+    </div>
+    <div class="a-setup-actions">
+      <button
+        class="a-btn"
+        type="button"
+        disabled={restartingCore}
+        onclick={() => {
+          restartingCore = true;
+          void window.shell.restartAfterCoreUpdate();
+        }}>
+        {restartingCore
+          ? context.t('Restarting...', 'Redémarrage...')
+          : context.t('Restart now', 'Redémarrer maintenant')}
+      </button>
+    </div>
+  </div>
+{/if}
+
+{#if officialUpdate && !crashState}
+  <!-- A new official version of this app and the user's changes touch the
+       same places in some files (app-update.ts updateCopyKeepingChanges):
+       the rest is combined; the user decides how to finish. Each way leaves
+       a pending change for the usual review. Cleared by the core's push. -->
+  <div class="a-setup a-setup-info" role="alert">
+    <div class="a-setup-head">
+      <span class="a-setup-icon" aria-hidden="true">
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round">
+          <path d="M6 3v12" />
+          <circle cx="18" cy="6" r="3" />
+          <circle cx="6" cy="18" r="3" />
+          <path d="M18 9a9 9 0 0 1-9 9" />
+        </svg>
+      </span>
+      <div class="a-setup-text">
+        <strong>
+          {context.t(
+            `Version ${officialUpdate.version ?? '?'}: a decision is needed`,
+            `Version ${officialUpdate.version ?? '?'} : une décision est nécessaire`,
+          )}
+        </strong>
+        <span>
+          {context.t(
+            `The new version and your changes touch the same places in ${officialUpdate.conflicts.length} file(s). Everything else is combined. Choose how to finish - you review the result before it is applied.`,
+            `La nouvelle version et vos modifications touchent les mêmes endroits dans ${officialUpdate.conflicts.length} fichier(s). Tout le reste est combiné. Choisissez comment terminer - vous vérifiez le résultat avant qu'il soit appliqué.`,
+          )}
+        </span>
+        {#if aiReady !== true && !ai.terminalMode}
+          <span>
+            {context.t(
+              'Connect an AI and the assistant can combine them for you.',
+              "Connectez une IA et l'assistant pourra les combiner pour vous.",
+            )}
+          </span>
+        {/if}
+        {#if updateError && !choosingFiles}<span class="a-crash-err">{updateError}</span>{/if}
+      </div>
+    </div>
+    <div class="a-setup-actions">
+      <button
+        class="a-btn"
+        type="button"
+        disabled={updateBusy || (aiReady !== true && !ai.terminalMode)}
+        onclick={assistUpdate}>
+        {context.t('Let the assistant combine them', "Laisser l'assistant les combiner")}
+      </button>
+      <button
+        class="a-btn a-btn-ghost"
+        type="button"
+        disabled={updateBusy}
+        onclick={() => {
+          updateError = '';
+          choosingFiles = true;
+        }}>
+        {context.t('Choose file by file', 'Choisir fichier par fichier')}
+      </button>
+      <button class="a-btn a-btn-ghost" type="button" disabled={updateBusy} onclick={cancelUpdate}>
+        {context.t('Cancel the update', 'Annuler la mise à jour')}
+      </button>
+    </div>
+  </div>
+  {#if choosingFiles}
+    <UpdateChoices
+      update={officialUpdate}
+      busy={updateBusy}
+      error={updateError}
+      onconfirm={chooseUpdate}
+      oncancel={() => (choosingFiles = false)} />
+  {/if}
+{/if}
+
+{#if updateRecorded && !officialUpdate && !crashState}
+  <!-- The update decided above left the app's code as it is: there was
+       nothing to review, so it was recorded and applied at once. Say so
+       (otherwise the banner would just vanish), until OK. -->
+  <div class="a-setup a-setup-info" role="status">
+    <div class="a-setup-head">
+      <span class="a-setup-icon" aria-hidden="true">
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round">
+          <path d="M20 6 9 17l-5-5" />
+        </svg>
+      </span>
+      <div class="a-setup-text">
+        <strong>{context.t('Update done', 'Mise à jour effectuée')}</strong>
+        <span>{updateRecorded}</span>
+      </div>
+    </div>
+    <div class="a-setup-actions">
+      <button class="a-btn a-btn-ghost" type="button" onclick={() => (updateRecorded = '')}>
+        {context.t('OK', 'OK')}
+      </button>
+    </div>
+  </div>
+{/if}
+
+{#if aiReady === false && !crashState && !ai.terminalMode && !connectShown}
+  <!-- AI-not-configured guard: no provider/model has a working key or
+       subscription yet, so the assistant cannot talk to any model. Surface it
+       prominently (a first-run user would otherwise only find out by sending a
+       message and getting an error) with a one-click path into the AI settings.
+       Cleared automatically once a credential is in place (checkAiReady flips
+       ready). -->
+  <div class="a-setup" role="alert">
+    <div class="a-setup-head">
+      <span class="a-setup-icon" aria-hidden="true">
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round">
+          <circle cx="12" cy="12" r="9" />
+          <path d="M12 8h.01" />
+          <path d="M11 12h1v4h1" />
+        </svg>
+      </span>
+      <div class="a-setup-text">
+        {#if ai.claudeTrialEnded}
+          <!-- The Claude Code terminal's free trial is over (core
+               src/ai-pro.ts): say so, and name the free options. -->
+          <strong
+            >{panel.config?.claudeCode.clockBehind
+              ? context.t(
+                  'Your Claude Code trial is on hold',
+                  'Votre essai de Claude Code est en pause',
+                )
+              : context.t(
+                  'Your Claude Code trial has ended',
+                  'Votre essai de Claude Code est terminé',
+                )}</strong>
+          <span>
+            {panel.config?.claudeCode.clockBehind
+              ? context.t(
+                  "This computer's date is set before the last time the Claude Code terminal ran: set the right date to get its remaining days back, or register your Pro serial in the License settings.",
+                  "La date de cet ordinateur est antérieure à la dernière utilisation du terminal Claude Code : remettez la bonne date pour retrouver ses jours restants, ou enregistrez votre numéro de série Pro dans les paramètres de licence.",
+                )
+              : context.t(
+                  'To keep using the Claude Code terminal, register your Pro serial in the License settings. Without Pro, the assistant can use OpenAI, Claude with an API key or Google Gemini: pick one in the AI settings.',
+                  "Pour continuer à utiliser le terminal Claude Code, enregistrez votre numéro de série Pro dans les paramètres de licence. Sans Pro, l'assistant peut utiliser OpenAI, Claude avec une clé API ou Google Gemini : choisissez-en un dans les paramètres de l'IA.",
+                )}
+          </span>
+        {:else if ai.aiLocked}
+          <!-- The chosen AI option needs Tweakable Pro (core src/ai-pro.ts):
+               say so, and name the free ones. -->
+          <strong
+            >{context.t(
+              'This AI option needs Tweakable Pro',
+              "Cette option d'IA demande Tweakable Pro",
+            )}</strong>
+          <span>
+            {context.t(
+              'Without Pro, the assistant can use OpenAI, Claude with an API key or Google Gemini: pick one in the AI settings, or register your Pro serial in the License settings.',
+              "Sans Pro, l'assistant peut utiliser OpenAI, Claude avec une clé API ou Google Gemini : choisissez-en un dans les paramètres de l'IA, ou enregistrez votre numéro de série Pro dans les paramètres de licence.",
+            )}
+          </span>
+        {:else}
+          <strong>{context.t('Configure the AI to get started', "Configurez l'IA pour commencer")}</strong>
+          <span>
+            {context.t(
+              'The selected AI model is not set up yet. Choose a provider and add an API key before you can chat with the assistant.',
+              "Le modèle d'IA sélectionné n'est pas encore configuré. Choisissez un fournisseur et ajoutez une clé API avant de pouvoir discuter avec l'assistant.",
+            )}
+          </span>
+        {/if}
+      </div>
+    </div>
+    <div class="a-setup-actions">
+      <button class="a-btn" type="button" onclick={onaisettings}>
+        {context.t('Configure the AI', "Configurer l'IA")}
+      </button>
+      <button class="a-btn a-btn-ghost" type="button" onclick={onguidedsetup}>
+        {context.t('Guided setup', 'Configuration guidée')}
+      </button>
+    </div>
+  </div>
+{/if}
+
+{#if panel.config && !panel.config.techLevelChosen && aiReady === true && !crashState && !ai.terminalMode}
+  <!-- First-run technical-level question: the users who most need
+       "Non-technical" are the least likely to find it in Settings, so ask ONCE
+       (until a level is picked) as soon as the AI is usable. Same layout as the
+       setup banner, in a calm info tone; any answer saves it and the card goes
+       away. -->
+  <div
+    class="a-setup a-setup-info"
+    role="group"
+    aria-label={context.t('Technical level', 'Niveau technique')}>
+    <div class="a-setup-head">
+      <span class="a-setup-icon" aria-hidden="true">
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round">
+          <path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z" />
+        </svg>
+      </span>
+      <div class="a-setup-text">
+        <strong>{context.t('How comfortable are you with code?', 'Êtes-vous à l’aise avec le code ?')}</strong>
+        <span>
+          {context.t(
+            'So the assistant explains things in words that suit you. You can change it anytime in Settings > Assistant.',
+            "Pour que l'assistant vous explique les choses avec des mots qui vous conviennent. Vous pouvez le changer à tout moment dans Paramètres > Assistant.",
+          )}
+        </span>
+      </div>
+    </div>
+    <div class="a-setup-actions">
+      <button class="a-btn a-btn-ghost" type="button" onclick={() => saveConfig(context, { techLevel: 'beginner' }, false)}>
+        {context.t('Not at all', 'Pas du tout')}
+      </button>
+      <button class="a-btn a-btn-ghost" type="button" onclick={() => saveConfig(context, { techLevel: 'standard' }, false)}>
+        {context.t('A little', 'Un peu')}
+      </button>
+      <button class="a-btn a-btn-ghost" type="button" onclick={() => saveConfig(context, { techLevel: 'developer' }, false)}>
+        {context.t('I write code', 'Je programme')}
+      </button>
+    </div>
+  </div>
+{/if}
+
+<style>
+  /*
+   * Crash-recovery banner: the app is down. A prominent red strip below the
+   * toolbar with the one-click roll back, so recovery stays reachable inside
+   * the assistant after the native dialog is dismissed.
+   */
+  .a-crash {
+    flex: 0 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin: 8px 12px 0;
+    padding: 12px 14px;
+    border-radius: 8px;
+    background: light-dark(#fdecea, #2d2323);
+    border: 1px solid light-dark(#f0b4b4, #4d3434);
+  }
+  .a-crash-head {
+    display: flex;
+    gap: 10px;
+    align-items: flex-start;
+  }
+  .a-crash-icon {
+    flex: 0 0 auto;
+    color: light-dark(#cf2331, #e0a3a3);
+  }
+  .a-crash-icon svg {
+    width: 20px;
+    height: 20px;
+    display: block;
+  }
+  .a-crash-text {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    font-size: 12.5px;
+    line-height: 1.45;
+    color: light-dark(#7a1c1c, #dcb4b4);
+  }
+  .a-crash-text strong {
+    font-size: 13px;
+  }
+  .a-crash-err {
+    color: light-dark(#cf2331, #e0a3a3);
+    font-weight: 600;
+  }
+  .a-crash-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+  }
+  .a-crash-hint {
+    font-size: 12px;
+    color: light-dark(#7a1c1c, #dcb4b4);
+    opacity: 0.85;
+  }
+  /*
+   * The "action needed" banners (the AI is not configured, "Restart to finish
+   * the update"): a prominent amber (attention, not error) strip below the
+   * toolbar, styled like the crash banner.
+   */
+  .a-setup {
+    flex: 0 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin: 8px 12px 0;
+    padding: 12px 14px;
+    border-radius: 8px;
+    background: var(--warn-bg);
+    border: 1px solid var(--warn-border);
+  }
+  .a-setup-head {
+    display: flex;
+    gap: 10px;
+    align-items: flex-start;
+  }
+  .a-setup-icon {
+    flex: 0 0 auto;
+    color: var(--warn-icon);
+  }
+  .a-setup-icon svg {
+    width: 20px;
+    height: 20px;
+    display: block;
+  }
+  .a-setup-text {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    font-size: 12.5px;
+    line-height: 1.45;
+    color: var(--warn-text);
+  }
+  .a-setup-text strong {
+    font-size: 13px;
+  }
+  .a-setup-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+  }
+  /*
+   * The calm info variant of the setup card (a question, not a problem), in the
+   * deep teal brand tone.
+   */
+  .a-setup-info {
+    background: light-dark(#eef5f4, #212a29);
+    border-color: light-dark(#b9d6d1, #344341);
+  }
+  .a-setup-info .a-setup-icon {
+    color: light-dark(#1f6f66, #9fc4be);
+  }
+  .a-setup-info .a-setup-text {
+    color: light-dark(#143b37, #b8cfcb);
+  }
+</style>

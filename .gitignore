@@ -1,0 +1,11 @@
+# Dependencies (each package's node_modules/, restored by `npm install` / `npm ci`).
+node_modules/
+
+# OS clutter.
+.DS_Store
+Thumbs.db
+
+# Local secrets: never committed. An .env.example (the variable names, no values) stays.
+.env
+.env.*
+!.env.example

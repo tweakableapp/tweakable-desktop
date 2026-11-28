@@ -1,0 +1,553 @@
+// SPDX-License-Identifier: LicenseRef-Tweakable
+// Copyright (c) Tweakable - https://tweakable.app/license
+
+// cage-pipe-shim.cpp - AppContainer named-pipe namespace compatibility shim.
+//
+// WHY THIS EXISTS
+// ---------------
+// The Windows cage (native/sandbox-helper/sandbox-helper-win.c) runs a program inside an
+// AppContainer. A process in an AppContainer may create or open named pipes ONLY under its own
+// private object namespace, reachable as the path prefix  \\.\pipe\LOCAL\  (which the kernel maps
+// to \Sessions\<n>\AppContainerNamedObjects\<container SID>\). A pipe named in the GLOBAL namespace
+// (plain  \\.\pipe\<name> ) is refused.
+//
+// A single-process program is fine. But a MULTI-PROCESS GUI program - Electron: a Chromium browser
+// process plus its GPU / renderer / utility children, and the app's Node backend plus the workers
+// Vite / esbuild spawn - talks between its own processes over named pipes:
+//   - Chromium's Mojo IPC uses global pipe names ( \\.\pipe\mojo.* ),
+//   - libuv's child_process stdio pipes use global pipe names ( \\.\pipe\uv\* ).
+// Inside the AppContainer those creates/opens are refused: Chromium cannot connect its processes
+// ("platform_channel.cc ... Access is denied"), and a node spawn with piped stdio hangs forever (libuv
+// retries the refused create). The throwaway app copy the assistant drives needs the shim, and so does
+// any caged node that spawns a child with piped stdio (npm scripts, build tools).
+//
+// WHAT THIS DOES
+// --------------
+// Loaded into every process of the cage, this DLL intercepts the pipe entry points (CreateNamedPipe +
+// CreateFile, both W and A) and, when a name is in the GLOBAL pipe namespace, rewrites it into the
+// LOCAL\ namespace - so the server that creates  \\.\pipe\mojo.X  and the client that opens it BOTH
+// end up at  \\.\pipe\LOCAL\mojo.X , inside the container's own namespace, and find each other. An
+// open that finds no such pipe there falls back to the global name: the core's bridges are made
+// outside the cage, for it (open_pipe). It also intercepts process creation so every child the
+// program spawns is launched with this same DLL loaded, keeping the whole process tree consistent.
+// Two smaller compatibility fixes ride along: a denied read-only look at a folder ABOVE the cage's
+// granted roots is answered from an empty stand-in folder (the "surroundings" section below), and
+// the package-identity APIs report "no package" (so Electron does not take a Store-app path).
+// It is purely a COMPATIBILITY shim: it changes WHERE a pipe lives (the container's own private
+// namespace, which the container is allowed to use) and how a denial looks, never what the cage
+// permits. The pipe redirection is the same brokering Chromium's own sandbox performs for its
+// sandboxed children; here the cage is imposed from the outside, so the shim supplies it.
+//
+// It is injected with Microsoft Detours (native/detours, vendored) at the cage launch (sandbox-helper
+// --shim, detours-launch.cpp) and propagates itself to children through its CreateProcess hooks
+// (finish_child).
+
+#include <windows.h>
+#include <wchar.h>
+#include <detours.h>
+
+// The ANSI path to THIS DLL, captured at load, so the CreateProcess hooks can inject it into children
+// (Detours hands the child an ANSI name). A path the ANSI code page cannot spell goes as its 8.3 short
+// name, as the helper does for --shim; with neither it stays empty and children get no shim.
+static char g_shim_dll[MAX_PATH * 2] = {0};
+static void capture_own_path(HINSTANCE self) {
+    wchar_t full[MAX_PATH * 2];
+    wchar_t shortp[MAX_PATH * 2];
+    DWORD n = GetModuleFileNameW(self, full, MAX_PATH * 2);
+    if (n == 0 || n >= MAX_PATH * 2) return;
+    const wchar_t *tries[2] = {full, NULL};
+    DWORD s = GetShortPathNameW(full, shortp, MAX_PATH * 2);
+    if (s > 0 && s < MAX_PATH * 2) tries[1] = shortp;
+    for (int k = 0; k < 2 && tries[k]; k++) {
+        BOOL lossy = FALSE;
+        int m = WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, tries[k], -1, g_shim_dll,
+                                    (int)sizeof(g_shim_dll), NULL, &lossy);
+        if (m > 0 && !lossy) return;
+    }
+    g_shim_dll[0] = 0;
+}
+
+// Opt-in diagnostics: when the env var CAGE_SHIM_LOG names a (writable) file, every process in the cage
+// appends what it loaded and every pipe name it redirected. Off (zero cost) unless the var is set - it
+// is the only way to see inside the cage, where there is no console. (The log file is opened before the
+// hooks attach.)
+static HANDLE g_log = INVALID_HANDLE_VALUE;
+static void log_raw(const char *s) {
+    if (g_log == INVALID_HANDLE_VALUE) return;
+    DWORD w = 0;
+    WriteFile(g_log, s, (DWORD)lstrlenA(s), &w, NULL);
+}
+static void log_wide(const wchar_t *w) {
+    if (g_log == INVALID_HANDLE_VALUE || !w) return;
+    char b[1200];
+    int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, b, (int)sizeof(b) - 1, NULL, NULL);
+    if (n > 0) {
+        b[n - 1] = '\0';
+        log_raw(b);
+    }
+}
+
+// Real (un-hooked) entry points, bound before the hooks are attached.
+static HANDLE(WINAPI *Real_CreateFileW)(LPCWSTR, DWORD, DWORD, LPSECURITY_ATTRIBUTES, DWORD, DWORD,
+                                        HANDLE) = CreateFileW;
+static HANDLE(WINAPI *Real_CreateNamedPipeW)(LPCWSTR, DWORD, DWORD, DWORD, DWORD, DWORD, DWORD,
+                                             LPSECURITY_ATTRIBUTES) = CreateNamedPipeW;
+static HANDLE(WINAPI *Real_CreateFileA)(LPCSTR, DWORD, DWORD, LPSECURITY_ATTRIBUTES, DWORD, DWORD,
+                                        HANDLE) = CreateFileA;
+static HANDLE(WINAPI *Real_CreateNamedPipeA)(LPCSTR, DWORD, DWORD, DWORD, DWORD, DWORD, DWORD,
+                                             LPSECURITY_ATTRIBUTES) = CreateNamedPipeA;
+static DWORD(WINAPI *Real_GetFileAttributesW)(LPCWSTR) = GetFileAttributesW;
+static BOOL(WINAPI *Real_GetFileAttributesExW)(LPCWSTR, GET_FILEEX_INFO_LEVELS,
+                                               LPVOID) = GetFileAttributesExW;
+static HANDLE(WINAPI *Real_FindFirstFileExW)(LPCWSTR, FINDEX_INFO_LEVELS, LPVOID, FINDEX_SEARCH_OPS,
+                                             LPVOID, DWORD) = FindFirstFileExW;
+static BOOL(WINAPI *Real_CreateProcessW)(LPCWSTR, LPWSTR, LPSECURITY_ATTRIBUTES,
+                                         LPSECURITY_ATTRIBUTES, BOOL, DWORD, LPVOID, LPCWSTR,
+                                         LPSTARTUPINFOW, LPPROCESS_INFORMATION) = CreateProcessW;
+static BOOL(WINAPI *Real_CreateProcessAsUserW)(HANDLE, LPCWSTR, LPWSTR, LPSECURITY_ATTRIBUTES,
+                                               LPSECURITY_ATTRIBUTES, BOOL, DWORD, LPVOID, LPCWSTR,
+                                               LPSTARTUPINFOW,
+                                               LPPROCESS_INFORMATION) = CreateProcessAsUserW;
+// Diagnostic-only (active only with CAGE_SHIM_LOG): trace DLL loads and the process exit, to see where
+// a caged process dies when it fails before running any code of its own.
+static HMODULE(WINAPI *Real_LoadLibraryExW)(LPCWSTR, HANDLE, DWORD) = LoadLibraryExW;
+static void(WINAPI *Real_ExitProcess)(UINT) = ExitProcess;
+
+// Package-identity APIs. In an AppContainer these would otherwise report a package, making Electron /
+// Chromium believe it is a packaged (Windows Store / UWP) app and take a store-install path that bails
+// out of a plain desktop launch. We force "no package" so it runs as the ordinary desktop app it is.
+// Resolved at load (they live in kernelbase / the appmodel apiset), hooked only when present.
+#define APPMODEL_ERROR_NO_PACKAGE_ 15700L
+typedef LONG(WINAPI *GetCurrentPackageId_t)(UINT32 *, BYTE *);
+typedef LONG(WINAPI *GetCurrentPackageFullName_t)(UINT32 *, PWSTR);
+typedef LONG(WINAPI *GetCurrentPackageFamilyName_t)(UINT32 *, PWSTR);
+static GetCurrentPackageId_t Real_GetCurrentPackageId = NULL;
+static GetCurrentPackageFullName_t Real_GetCurrentPackageFullName = NULL;
+static GetCurrentPackageFamilyName_t Real_GetCurrentPackageFamilyName = NULL;
+static LONG WINAPI Hook_GetCurrentPackageId(UINT32 *len, BYTE *buf) {
+    (void)len;
+    (void)buf;
+    return APPMODEL_ERROR_NO_PACKAGE_;
+}
+static LONG WINAPI Hook_GetCurrentPackageFullName(UINT32 *len, PWSTR name) {
+    (void)len;
+    (void)name;
+    return APPMODEL_ERROR_NO_PACKAGE_;
+}
+static LONG WINAPI Hook_GetCurrentPackageFamilyName(UINT32 *len, PWSTR name) {
+    (void)len;
+    (void)name;
+    return APPMODEL_ERROR_NO_PACKAGE_;
+}
+
+// Lower-case an ASCII-range wchar (pipe names are ASCII; the namespace keywords are compared
+// case-insensitively, as Win32 does).
+static wchar_t lc(wchar_t c) { return (c >= L'A' && c <= L'Z') ? (wchar_t)(c + 32) : c; }
+
+// If `in` is a GLOBAL named-pipe path ( \\.\pipe\<rest>  or  \\?\pipe\<rest> ) whose <rest> is not
+// already under LOCAL\, write the LOCAL-namespaced equivalent into `out` and return true. Otherwise
+// return false and leave `out` untouched. The \\.\ vs \\?\ form is preserved; only "LOCAL\" is
+// inserted after the 9-char "\\.\pipe\" prefix.
+static bool rewrite_pipe_name(const wchar_t *in, wchar_t *out, size_t outcap) {
+    if (!in) return false;
+    if (in[0] != L'\\' || in[1] != L'\\') return false;
+    if (in[2] != L'.' && in[2] != L'?') return false;
+    if (in[3] != L'\\') return false;
+    static const wchar_t kw[] = L"pipe\\";
+    for (int i = 0; i < 5; i++) {
+        if (lc(in[4 + i]) != kw[i]) return false;
+    }
+    const wchar_t *rest = in + 9; // past "\\.\pipe\"
+    if (rest[0] == L'\0') return false; // the bare device, nothing to redirect
+    static const wchar_t local[] = L"local\\";
+    bool already = true;
+    for (int i = 0; i < 6; i++) {
+        if (lc(rest[i]) != local[i]) {
+            already = false;
+            break;
+        }
+    }
+    if (already) return false;
+    size_t rest_len = 0;
+    while (rest[rest_len]) rest_len++;
+    size_t need = 9 + 6 + rest_len + 1; // prefix + "LOCAL\" + rest + NUL
+    if (need > outcap) return false;
+    wmemcpy(out, in, 9);              // "\\.\pipe\" (original . or ? kept)
+    wmemcpy(out + 9, L"LOCAL\\", 6);  // "LOCAL\"
+    wmemcpy(out + 15, rest, rest_len + 1);
+    return true;
+}
+
+// ---- The cage's surroundings read as EMPTY folders, not denied -----------------------------------
+// The folders ABOVE the cage's granted roots (C:\, C:\Users, the user's profile...) are denied to it.
+// Tools that walk up from their working folder - esbuild looks for package.json / tsconfig.json in
+// every parent, up to the root - treat an unreadable parent as EMPTY on Linux / macOS (EACCES / EPERM)
+// but ABORT on Windows' ERROR_ACCESS_DENIED, which Go does not map to EACCES ("Cannot read directory
+// "C:/": Access is denied"); "not found" does not do either (esbuild then
+// drops every folder below it too). So a READ-ONLY look at a strict ancestor of a granted root that
+// ALREADY FAILED with access denied is answered from an empty stand-in folder instead - the one the
+// helper makes in the container's own profile folder (CAGE_SHIM_EMPTY): the ancestor looks like an
+// empty folder, as it does to those tools elsewhere. Nothing of the real ancestor is opened or shown,
+// nothing is widened, and a write / delete keeps its access denied. The roots come from the helper too
+// (CAGE_SHIM_ROOTS, '|'-separated full paths), kept normalized here.
+static wchar_t g_roots[32768]; // normalized roots, each NUL-terminated, an empty one at the end
+static bool g_have_roots = false;
+static wchar_t g_empty[MAX_PATH * 4]; // the empty stand-in folder, "" = none (the mapping is off)
+
+// Normalize a path for the ancestor test: full path, no \\?\ prefix, backslashes, ASCII lower case,
+// no trailing backslash ("C:\" -> "c:"). False when it cannot be made full.
+static bool norm_path(const wchar_t *in, wchar_t *out, DWORD cap) {
+    wchar_t full[MAX_PATH * 4];
+    DWORD n = GetFullPathNameW(in, MAX_PATH * 4, full, NULL);
+    if (n == 0 || n >= MAX_PATH * 4) return false;
+    const wchar_t *p = full;
+    if (p[0] == L'\\' && p[1] == L'\\' && p[2] == L'?' && p[3] == L'\\') p += 4;
+    DWORD len = 0;
+    for (; *p && len + 1 < cap; p++) out[len++] = (*p == L'/') ? L'\\' : lc(*p);
+    while (len > 0 && out[len - 1] == L'\\') len--;
+    out[len] = L'\0';
+    return len > 0;
+}
+
+static void load_roots() {
+    wchar_t raw[32768];
+    DWORD n = GetEnvironmentVariableW(L"CAGE_SHIM_ROOTS", raw, 32768);
+    if (n == 0 || n >= 32768) return;
+    size_t at = 0;
+    wchar_t *next = NULL;
+    for (wchar_t *tok = wcstok_s(raw, L"|", &next); tok; tok = wcstok_s(NULL, L"|", &next)) {
+        wchar_t norm[MAX_PATH * 4];
+        if (!norm_path(tok, norm, MAX_PATH * 4)) continue;
+        size_t len = wcslen(norm);
+        if (at + len + 2 >= 32768) break;
+        wmemcpy(g_roots + at, norm, len + 1);
+        at += len + 1;
+    }
+    g_roots[at] = L'\0';
+    DWORD e = GetEnvironmentVariableW(L"CAGE_SHIM_EMPTY", g_empty, MAX_PATH * 4);
+    if (e == 0 || e >= MAX_PATH * 4) g_empty[0] = L'\0';
+    g_have_roots = at > 0 && g_empty[0];
+}
+
+// True when `path` is a strict ancestor of one of the cage's granted roots.
+static bool is_cage_ancestor(const wchar_t *path) {
+    wchar_t p[MAX_PATH * 4];
+    if (!path || !norm_path(path, p, MAX_PATH * 4)) return false;
+    size_t n = wcslen(p);
+    for (const wchar_t *r = g_roots; *r; r += wcslen(r) + 1) {
+        if (wcslen(r) > n && wcsncmp(r, p, n) == 0 && r[n] == L'\\') return true;
+    }
+    return false;
+}
+
+// After a failed call on `path`: was it access denied on an ancestor of the cage? The caller's last
+// error is kept either way.
+static bool surrounding_denied(const wchar_t *path) {
+    DWORD err = GetLastError();
+    bool hit = err == ERROR_ACCESS_DENIED && g_have_roots && is_cage_ancestor(path);
+    if (hit) {
+        log_raw("[shim] empty stand-in for ");
+        log_wide(path);
+        log_raw("\n");
+    }
+    SetLastError(err);
+    return hit;
+}
+
+// No write, delete or security change asked: a look, which the stand-in may answer.
+static bool read_only_access(DWORD access) {
+    const DWORD writes = GENERIC_WRITE | GENERIC_ALL | FILE_WRITE_DATA | FILE_APPEND_DATA |
+                         FILE_WRITE_EA | FILE_WRITE_ATTRIBUTES | FILE_DELETE_CHILD | DELETE |
+                         WRITE_DAC | WRITE_OWNER;
+    return (access & writes) == 0;
+}
+
+// A denied read-only open of an ancestor -> the empty stand-in folder; else INVALID_HANDLE_VALUE with
+// the caller's error kept.
+static HANDLE standin_open(const wchar_t *name, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa,
+                           DWORD disp, DWORD flags) {
+    if (disp != OPEN_EXISTING || !read_only_access(access) || !surrounding_denied(name)) {
+        return INVALID_HANDLE_VALUE;
+    }
+    HANDLE h = Real_CreateFileW(g_empty, access, share, sa, OPEN_EXISTING,
+                                flags | FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (h == INVALID_HANDLE_VALUE) SetLastError(ERROR_ACCESS_DENIED);
+    return h;
+}
+
+// Open a pipe a program of the cage asked for by its GLOBAL name (`name`; `local` = its LOCAL\ form).
+// A pipe the cage's own programs made lives under LOCAL\ (the create hooks put it there), so that is
+// tried first. A pipe made OUTSIDE the cage for it - the core's bridges (sandbox-helper --pipe-bridge:
+// the egress broker, the terminal agent's hook channel), whose DACL admits this container - lives in
+// the global namespace, so when LOCAL\ has no such pipe the name is opened as given: what the cage
+// could open without the shim, the pipe's own DACL still deciding (without this fallback every caged
+// client of a bridge gets "not found"). A miss in both answers LOCAL\'s error.
+static HANDLE open_pipe(const wchar_t *name, const wchar_t *local, DWORD access, DWORD share,
+                        LPSECURITY_ATTRIBUTES sa, DWORD disp, DWORD flags, HANDLE tmpl) {
+    log_raw("[shim] open ");
+    log_wide(name);
+    log_raw(" -> ");
+    log_wide(local);
+    HANDLE h = Real_CreateFileW(local, access, share, sa, disp, flags, tmpl);
+    DWORD err = GetLastError();
+    if (h != INVALID_HANDLE_VALUE || (err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND)) {
+        log_raw("\n");
+        SetLastError(err);
+        return h;
+    }
+    h = Real_CreateFileW(name, access, share, sa, disp, flags, tmpl);
+    DWORD gerr = GetLastError();
+    if (h != INVALID_HANDLE_VALUE) {
+        log_raw(" (absent; the global pipe opened)\n");
+        return h;
+    }
+    log_raw("\n");
+    SetLastError(gerr == ERROR_FILE_NOT_FOUND || gerr == ERROR_PATH_NOT_FOUND ? err : gerr);
+    return h;
+}
+
+static HANDLE WINAPI Hook_CreateFileW(LPCWSTR name, DWORD access, DWORD share,
+                                      LPSECURITY_ATTRIBUTES sa, DWORD disp, DWORD flags,
+                                      HANDLE tmpl) {
+    wchar_t buf[600];
+    if (rewrite_pipe_name(name, buf, 600)) {
+        return open_pipe(name, buf, access, share, sa, disp, flags, tmpl);
+    }
+    HANDLE h = Real_CreateFileW(name, access, share, sa, disp, flags, tmpl);
+    if (h == INVALID_HANDLE_VALUE) return standin_open(name, access, share, sa, disp, flags);
+    return h;
+}
+
+static DWORD WINAPI Hook_GetFileAttributesW(LPCWSTR name) {
+    DWORD a = Real_GetFileAttributesW(name);
+    if (a == INVALID_FILE_ATTRIBUTES && surrounding_denied(name)) return Real_GetFileAttributesW(g_empty);
+    return a;
+}
+
+static BOOL WINAPI Hook_GetFileAttributesExW(LPCWSTR name, GET_FILEEX_INFO_LEVELS level, LPVOID info) {
+    BOOL ok = Real_GetFileAttributesExW(name, level, info);
+    if (!ok && surrounding_denied(name)) return Real_GetFileAttributesExW(g_empty, level, info);
+    return ok;
+}
+
+static HANDLE WINAPI Hook_FindFirstFileExW(LPCWSTR name, FINDEX_INFO_LEVELS level, LPVOID data,
+                                           FINDEX_SEARCH_OPS op, LPVOID filter, DWORD flags) {
+    HANDLE h = Real_FindFirstFileExW(name, level, data, op, filter, flags);
+    if (h != INVALID_HANDLE_VALUE || !name) return h;
+    // The pattern names the folder's contents ("C:\*"): the folder is what was denied, and the same
+    // pattern is then run in the stand-in.
+    wchar_t dir[MAX_PATH * 4];
+    size_t len = wcslen(name);
+    if (len >= MAX_PATH * 4) return h;
+    wmemcpy(dir, name, len + 1);
+    wchar_t *slash = wcsrchr(dir, L'\\');
+    wchar_t *fwd = wcsrchr(dir, L'/');
+    if (fwd > slash) slash = fwd;
+    if (!slash) return h;
+    const wchar_t *pattern = name + (slash - dir) + 1;
+    *(slash + 1) = L'\0';
+    if (!surrounding_denied(dir)) return h;
+    wchar_t alt[MAX_PATH * 4];
+    if (swprintf_s(alt, MAX_PATH * 4, L"%ls\\%ls", g_empty, pattern) < 0) return h;
+    return Real_FindFirstFileExW(alt, level, data, op, filter, flags);
+}
+
+static HANDLE WINAPI Hook_CreateNamedPipeW(LPCWSTR name, DWORD open_mode, DWORD pipe_mode,
+                                           DWORD max_inst, DWORD out_buf, DWORD in_buf,
+                                           DWORD timeout, LPSECURITY_ATTRIBUTES sa) {
+    wchar_t buf[600];
+    if (rewrite_pipe_name(name, buf, 600)) {
+        log_raw("[shim] create ");
+        log_wide(name);
+        log_raw(" -> ");
+        log_wide(buf);
+        log_raw("\n");
+        name = buf;
+    }
+    return Real_CreateNamedPipeW(name, open_mode, pipe_mode, max_inst, out_buf, in_buf, timeout, sa);
+}
+
+// The ANSI pair matters as much: libuv (node's child_process stdio pipes) creates its pipes with
+// CreateNamedPipeA("\\?\pipe\uv\...") and opens the child end with CreateFileA - and the A entry points
+// do not pass through the exported W ones, so the W hooks never see them. Worse, libuv takes the
+// AppContainer's ERROR_ACCESS_DENIED for a name collision and retries forever (uv__pipe_server), so an
+// unhooked A create HANGS the spawning thread (a caged Electron main process freezes at its first
+// piped spawn). A pipe name is widened, rewritten and sent to the real W call; anything else goes to
+// the real A call untouched.
+static bool widen_pipe_name(LPCSTR name, wchar_t *wide, int cap) {
+    if (!name || name[0] != '\\' || name[1] != '\\') return false; // cheap: not a \\.\ or \\?\ path
+    return MultiByteToWideChar(CP_ACP, 0, name, -1, wide, cap) > 0;
+}
+
+static HANDLE WINAPI Hook_CreateFileA(LPCSTR name, DWORD access, DWORD share,
+                                      LPSECURITY_ATTRIBUTES sa, DWORD disp, DWORD flags,
+                                      HANDLE tmpl) {
+    wchar_t wide[600];
+    wchar_t buf[600];
+    if (widen_pipe_name(name, wide, 600) && rewrite_pipe_name(wide, buf, 600)) {
+        return open_pipe(wide, buf, access, share, sa, disp, flags, tmpl);
+    }
+    HANDLE h = Real_CreateFileA(name, access, share, sa, disp, flags, tmpl);
+    if (h == INVALID_HANDLE_VALUE && name && g_have_roots) {
+        DWORD err = GetLastError();
+        int ok = MultiByteToWideChar(CP_ACP, 0, name, -1, wide, 600);
+        SetLastError(err);
+        if (ok > 0) return standin_open(wide, access, share, sa, disp, flags);
+    }
+    return h;
+}
+
+static HANDLE WINAPI Hook_CreateNamedPipeA(LPCSTR name, DWORD open_mode, DWORD pipe_mode,
+                                           DWORD max_inst, DWORD out_buf, DWORD in_buf,
+                                           DWORD timeout, LPSECURITY_ATTRIBUTES sa) {
+    wchar_t wide[600];
+    wchar_t buf[600];
+    if (widen_pipe_name(name, wide, 600) && rewrite_pipe_name(wide, buf, 600)) {
+        log_raw("[shim] create ");
+        log_wide(wide);
+        log_raw(" -> ");
+        log_wide(buf);
+        log_raw("\n");
+        return Real_CreateNamedPipeW(buf, open_mode, pipe_mode, max_inst, out_buf, in_buf, timeout,
+                                     sa);
+    }
+    return Real_CreateNamedPipeA(name, open_mode, pipe_mode, max_inst, out_buf, in_buf, timeout, sa);
+}
+
+// A child inherits the cage (the AppContainer token is inherited), so it hits the SAME pipe
+// restriction - it needs the shim too. It is started suspended, this DLL is added to its import table
+// (DetourUpdateProcessWithDll: the DLL loads before any of the child's own code runs), then it is
+// resumed - unless the caller asked for a suspended child. A child this DLL cannot go into (a 32-bit
+// program, or another architecture's) runs WITHOUT it rather than not at all: Detours' own
+// DetourCreateProcessWithDllEx would kill it and fail the call (its fallback, a rundll32 helper with
+// a DLL of that architecture, is not shipped).
+static void finish_child(LPPROCESS_INFORMATION pi, BOOL want_suspended) {
+    LPCSTR dll = g_shim_dll;
+    if (!DetourUpdateProcessWithDll(pi->hProcess, &dll, 1)) {
+        log_raw("[shim] child left without the shim (another architecture)\n");
+    }
+    if (!want_suspended) ResumeThread(pi->hThread);
+}
+
+static BOOL WINAPI Hook_CreateProcessW(LPCWSTR app, LPWSTR cmd, LPSECURITY_ATTRIBUTES pa,
+                                       LPSECURITY_ATTRIBUTES ta, BOOL inherit, DWORD flags,
+                                       LPVOID env, LPCWSTR cwd, LPSTARTUPINFOW si,
+                                       LPPROCESS_INFORMATION pi) {
+    if (g_log != INVALID_HANDLE_VALUE) {
+        log_raw("[shim] spawn ");
+        log_wide(app ? app : cmd);
+        log_raw("\n");
+    }
+    if (!g_shim_dll[0]) return Real_CreateProcessW(app, cmd, pa, ta, inherit, flags, env, cwd, si, pi);
+    if (!Real_CreateProcessW(app, cmd, pa, ta, inherit, flags | CREATE_SUSPENDED, env, cwd, si, pi)) {
+        return FALSE;
+    }
+    finish_child(pi, (flags & CREATE_SUSPENDED) != 0);
+    return TRUE;
+}
+
+static BOOL WINAPI Hook_CreateProcessAsUserW(HANDLE token, LPCWSTR app, LPWSTR cmd,
+                                             LPSECURITY_ATTRIBUTES pa, LPSECURITY_ATTRIBUTES ta,
+                                             BOOL inherit, DWORD flags, LPVOID env, LPCWSTR cwd,
+                                             LPSTARTUPINFOW si, LPPROCESS_INFORMATION pi) {
+    if (!g_shim_dll[0]) {
+        return Real_CreateProcessAsUserW(token, app, cmd, pa, ta, inherit, flags, env, cwd, si, pi);
+    }
+    if (!Real_CreateProcessAsUserW(token, app, cmd, pa, ta, inherit, flags | CREATE_SUSPENDED, env,
+                                   cwd, si, pi)) {
+        return FALSE;
+    }
+    finish_child(pi, (flags & CREATE_SUSPENDED) != 0);
+    return TRUE;
+}
+
+static HMODULE WINAPI Hook_LoadLibraryExW(LPCWSTR file, HANDLE h, DWORD flags) {
+    if (g_log != INVALID_HANDLE_VALUE && file) {
+        log_raw("[shim] load ");
+        log_wide(file);
+        log_raw("\n");
+    }
+    return Real_LoadLibraryExW(file, h, flags);
+}
+static void WINAPI Hook_ExitProcess(UINT code) {
+    if (g_log != INVALID_HANDLE_VALUE) {
+        char b[96];
+        wsprintfA(b, "[shim] ExitProcess code=%u pid=%lu\n", code, GetCurrentProcessId());
+        log_raw(b);
+    }
+    Real_ExitProcess(code);
+}
+
+// Detours needs the payload DLL to export at least one symbol to bind the injected import.
+extern "C" __declspec(dllexport) void __cdecl CagePipeShim(void) {}
+
+BOOL WINAPI DllMain(HINSTANCE self, DWORD reason, LPVOID) {
+    if (DetourIsHelperProcess()) return TRUE; // the transient rundll helper Detours may spawn
+    if (reason == DLL_PROCESS_ATTACH) {
+        DetourRestoreAfterWith(); // undo the temporary import-table edit the injector made
+        capture_own_path(self);
+        char logpath[MAX_PATH * 2];
+        DWORD lp = GetEnvironmentVariableA("CAGE_SHIM_LOG", logpath, sizeof(logpath));
+        if (lp > 0 && lp < sizeof(logpath)) {
+            g_log = CreateFileA(logpath, FILE_APPEND_DATA,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                                OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+            char head[MAX_PATH * 2 + 64];
+            wsprintfA(head, "[shim] attach pid=%lu dll=%s\n", GetCurrentProcessId(), g_shim_dll);
+            log_raw(head);
+        }
+        DisableThreadLibraryCalls(self);
+        DetourTransactionBegin();
+        DetourUpdateThread(GetCurrentThread());
+        DetourAttach((PVOID *)&Real_CreateFileW, (PVOID)Hook_CreateFileW);
+        DetourAttach((PVOID *)&Real_CreateNamedPipeW, (PVOID)Hook_CreateNamedPipeW);
+        DetourAttach((PVOID *)&Real_CreateFileA, (PVOID)Hook_CreateFileA);
+        DetourAttach((PVOID *)&Real_CreateNamedPipeA, (PVOID)Hook_CreateNamedPipeA);
+        load_roots();
+        if (g_have_roots) {
+            DetourAttach((PVOID *)&Real_GetFileAttributesW, (PVOID)Hook_GetFileAttributesW);
+            DetourAttach((PVOID *)&Real_GetFileAttributesExW, (PVOID)Hook_GetFileAttributesExW);
+            DetourAttach((PVOID *)&Real_FindFirstFileExW, (PVOID)Hook_FindFirstFileExW);
+        }
+        DetourAttach((PVOID *)&Real_CreateProcessW, (PVOID)Hook_CreateProcessW);
+        DetourAttach((PVOID *)&Real_CreateProcessAsUserW, (PVOID)Hook_CreateProcessAsUserW);
+        HMODULE kbase = GetModuleHandleW(L"kernelbase.dll");
+        if (kbase) {
+            Real_GetCurrentPackageId =
+                (GetCurrentPackageId_t)GetProcAddress(kbase, "GetCurrentPackageId");
+            Real_GetCurrentPackageFullName =
+                (GetCurrentPackageFullName_t)GetProcAddress(kbase, "GetCurrentPackageFullName");
+            Real_GetCurrentPackageFamilyName =
+                (GetCurrentPackageFamilyName_t)GetProcAddress(kbase, "GetCurrentPackageFamilyName");
+        }
+        if (Real_GetCurrentPackageId)
+            DetourAttach((PVOID *)&Real_GetCurrentPackageId, (PVOID)Hook_GetCurrentPackageId);
+        if (Real_GetCurrentPackageFullName)
+            DetourAttach((PVOID *)&Real_GetCurrentPackageFullName,
+                         (PVOID)Hook_GetCurrentPackageFullName);
+        if (Real_GetCurrentPackageFamilyName)
+            DetourAttach((PVOID *)&Real_GetCurrentPackageFamilyName,
+                         (PVOID)Hook_GetCurrentPackageFamilyName);
+        if (g_log != INVALID_HANDLE_VALUE) {
+            DetourAttach((PVOID *)&Real_LoadLibraryExW, (PVOID)Hook_LoadLibraryExW);
+            DetourAttach((PVOID *)&Real_ExitProcess, (PVOID)Hook_ExitProcess);
+        }
+        DetourTransactionCommit();
+    } else if (reason == DLL_PROCESS_DETACH) {
+        DetourTransactionBegin();
+        DetourUpdateThread(GetCurrentThread());
+        DetourDetach((PVOID *)&Real_CreateFileW, (PVOID)Hook_CreateFileW);
+        DetourDetach((PVOID *)&Real_CreateNamedPipeW, (PVOID)Hook_CreateNamedPipeW);
+        DetourDetach((PVOID *)&Real_CreateFileA, (PVOID)Hook_CreateFileA);
+        DetourDetach((PVOID *)&Real_CreateNamedPipeA, (PVOID)Hook_CreateNamedPipeA);
+        if (g_have_roots) {
+            DetourDetach((PVOID *)&Real_GetFileAttributesW, (PVOID)Hook_GetFileAttributesW);
+            DetourDetach((PVOID *)&Real_GetFileAttributesExW, (PVOID)Hook_GetFileAttributesExW);
+            DetourDetach((PVOID *)&Real_FindFirstFileExW, (PVOID)Hook_FindFirstFileExW);
+        }
+        DetourDetach((PVOID *)&Real_CreateProcessW, (PVOID)Hook_CreateProcessW);
+        DetourDetach((PVOID *)&Real_CreateProcessAsUserW, (PVOID)Hook_CreateProcessAsUserW);
+        DetourTransactionCommit();
+    }
+    return TRUE;
+}

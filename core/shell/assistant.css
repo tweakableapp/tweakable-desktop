@@ -1,0 +1,90 @@
+/* SPDX-License-Identifier: LicenseRef-Tweakable */
+/* Copyright (c) Tweakable - https://tweakable.app/license */
+
+/*
+ * Base styling for the frameless assistant window. The chat UI itself is styled
+ * by the compiled Svelte panel (assistant.bundle.css); this only sets the
+ * window shell: the reset, the flex column the panel fills, and the drawn edge
+ * so the floating panel reads as distinct over the app window. Its colours are
+ * the palette's (shared.css).
+ */
+* {
+  box-sizing: border-box;
+}
+html,
+body {
+  margin: 0;
+  height: 100%;
+}
+body {
+  font-family: system-ui, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  /*
+   * A soft inner shadow so the floating panel reads as clearly distinct over
+   * the (light) app window behind it. The crisp 1px frame itself is drawn by
+   * body::after below, not by a body border: a body border sits under the
+   * vertical scrollbar, so the right edge disappears whenever the content
+   * scrolls. Drawn as three directional insets (left / right / bottom) rather
+   * than a symmetric one so the TOP edge stays clean - the titlebar reads nicer
+   * running straight to the window's top.
+   */
+  box-shadow:
+    inset 8px 0 8px -8px rgba(0, 0, 0, 0.16),
+    inset -8px 0 8px -8px rgba(0, 0, 0, 0.16),
+    inset 0 -8px 8px -8px rgba(0, 0, 0, 0.16);
+}
+/*
+ * The panel edge, drawn as a fixed overlay ABOVE all content (including the
+ * scrollbar) so it stays visible in every scroll state. Deliberately NOT a
+ * solid 1px border: with a fractional display scale AND the user-adjustable
+ * panel zoom, the page edge can land on a fraction of a pixel and a hairline on
+ * the right or bottom gets clipped entirely (rounding), seemingly at random. A
+ * soft inset shadow reads as a crisp edge, and losing a sub-pixel sliver of a
+ * fade is imperceptible - the edge stays uniform at any zoom/scale combination.
+ * (src/assistant-window.ts snapFloatSizeToScale also keeps the floating window
+ * on a whole-pixel grid, which minimises the clipping in the first place.)
+ */
+body::after {
+  content: '';
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  box-sizing: border-box;
+  pointer-events: none;
+  /*
+   * No 1px ring: a hairline renders visibly crisper on the sides that survive
+   * the sub-pixel rounding than on the ones that don't, so even a partial ring
+   * reads as asymmetric. The pure fade is identical on the sides it covers by
+   * construction.
+   * Left / right / bottom only - the TOP edge is left borderless on purpose.
+   */
+  box-shadow:
+    inset 7px 0 7px -7px light-dark(rgba(0, 0, 0, 0.5), rgba(0, 0, 0, 0.85)),
+    inset -7px 0 7px -7px light-dark(rgba(0, 0, 0, 0.5), rgba(0, 0, 0, 0.85)),
+    inset 0 -7px 7px -7px light-dark(rgba(0, 0, 0, 0.5), rgba(0, 0, 0, 0.85));
+  z-index: 2147483647;
+}
+#assistant {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+/*
+ * The assistant's own theme (data-theme is set by the panel from the
+ * assistant's theme setting, independent of the app). color-scheme picks every
+ * colour of the panel: each one is a light-dark() pair (the palette in
+ * shared.css, and in the components), and Chromium draws the native parts
+ * (scrollbars, select popups, ...) to match - without it they stay light on
+ * Windows. Light is explicit too, so a light assistant stays light under a dark
+ * OS.
+ */
+html[data-theme='light'] {
+  color-scheme: light;
+}
+html[data-theme='dark'] {
+  color-scheme: dark;
+}

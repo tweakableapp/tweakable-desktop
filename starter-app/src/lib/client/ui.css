@@ -1,0 +1,266 @@
+/*
+ * ui.css - the app's shared look: color tokens + the few UI primitives
+ * (buttons, inputs) every screen reuses. Imported once in
+ * src/routes/+layout.svelte, so it applies everywhere. Change a token here and
+ * the whole app follows; add a primitive here rather than restyling the same
+ * button in each component. (The titlebar + the Settings modal keep their own
+ * colors.)
+ */
+
+:root {
+  --bg: #ffffff;
+  --surface: #f4f4f5;
+  --border: #d4d4d8;
+  --border-strong: #c4c4cc;
+  --text: #1a1a1a;
+  --heading: #000000;
+  --muted: #6b6b73;
+  --hover: rgba(0, 0, 0, 0.05);
+  --accent: #2f6feb;
+  --accent-text: #ffffff;
+  /*
+   * The Assistant's brand orange (same as the assistant window + the titlebar's
+   * review pill): use it for anything that opens or points to the Assistant.
+   */
+  --assistant: #c2542c;
+  --assistant-hover: #a8461f;
+  --danger: #c0392b;
+  --ok: #1a7f37;
+  --radius: 6px;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.12), 0 2px 8px rgba(0, 0, 0, 0.08);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1e1e20;
+    --surface: #2a2a2e;
+    --border: #3a3a40;
+    --border-strong: #45454d;
+    --text: #f0f0f2;
+    --heading: #ffffff;
+    --muted: #a0a0a8;
+    --hover: rgba(255, 255, 255, 0.08);
+    --accent: #4b83f0;
+    --danger: #ef6b5b;
+    --ok: #4cc06a;
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 2px 10px rgba(0, 0, 0, 0.35);
+  }
+}
+
+/*
+ * A button. Add `primary` for the main action, `assistant` for one that opens
+ * the Assistant, `danger` for a destructive one.
+ */
+.ui-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font: inherit;
+  font-size: 0.85rem;
+  padding: 5px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ui-btn:hover:not(:disabled) {
+  background: var(--hover);
+}
+.ui-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.ui-btn.primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-text);
+}
+.ui-btn.primary:hover:not(:disabled) {
+  background: var(--accent);
+  filter: brightness(0.92);
+}
+.ui-btn.assistant {
+  border-color: var(--assistant);
+  background: var(--assistant);
+  color: #ffffff;
+}
+.ui-btn.assistant:hover:not(:disabled) {
+  border-color: var(--assistant-hover);
+  background: var(--assistant-hover);
+}
+.ui-btn.danger {
+  border-color: transparent;
+  color: var(--danger);
+}
+
+/* A small square icon-only button (close, remove, ...). */
+.ui-icon-btn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  font-size: 1rem;
+  line-height: 1;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.ui-icon-btn:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+/* A text input / textarea. */
+.ui-input {
+  box-sizing: border-box;
+  min-width: 0;
+  font: inherit;
+  font-size: 0.88rem;
+  padding: 5px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--text);
+}
+.ui-input:focus {
+  outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  outline-offset: -1px;
+  border-color: var(--accent);
+}
+
+/*
+ * A help page: its sections side by side (they wrap on a narrow pane), each a
+ * small heading + a bullet list (the App help tab; reuse it for any other help
+ * page).
+ */
+.ui-help {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 16px 28px;
+  align-items: start;
+}
+.ui-help h3 {
+  margin: 0 0 6px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.ui-help ul {
+  margin: 0 0 10px;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.85rem;
+  line-height: 1.45;
+}
+
+/*
+ * A button that reads as a text link: an action inside a sentence ("Open the AI
+ * settings ➙").
+ * Add `assistant` when it opens the Assistant (the Assistant's orange, like
+ * `.ui-btn.assistant`).
+ */
+.ui-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.ui-link:hover {
+  text-decoration-thickness: 2px;
+}
+.ui-link.assistant {
+  color: var(--assistant);
+}
+
+/*
+ * The Assistant mark (AssistantMark) inside a line of text: "Click the [mark]
+ * Assistant button".
+ * Drawn in the text color, like the titlebar button it stands for.
+ */
+.ui-inline-mark {
+  display: inline-flex;
+  vertical-align: -0.2em;
+  color: inherit;
+}
+.ui-inline-mark svg {
+  width: 1.15em;
+  height: 1.15em;
+}
+
+/*
+ * A search box: a magnifier icon inside the left of a `.ui-input`. Markup: a
+ * `.ui-search` wrapper holding the icon's <svg> (a circle + a line) and the
+ * <input class="ui-input">.
+ */
+.ui-search {
+  position: relative;
+  display: flex;
+}
+.ui-search .ui-input {
+  flex: 1 1 auto;
+  padding-left: 28px;
+}
+.ui-search svg {
+  position: absolute;
+  left: 8px;
+  top: 50%;
+  width: 15px;
+  height: 15px;
+  transform: translateY(-50%);
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  pointer-events: none;
+}
+
+/*
+ * The page fills the window exactly: no browser margin around it (it would show
+ * as a border and add a scrollbar). Here, not in a page, so it holds whatever
+ * the pages become.
+ */
+html,
+body {
+  margin: 0;
+  height: 100%;
+  width: 100%;
+}
+
+/*
+ * The window edge. These windows are frameless (the app draws its own
+ * titlebar), so on Linux and Windows nothing marks where the window ends when
+ * it is not maximized. The Titlebar sets `window-edge` on <html> then (never on
+ * macOS, whose own frame draws one): a crisp 1px line in the border grey, drawn
+ * as an inset ring over everything. The main process keeps the window size on
+ * the physical-pixel grid (snapOnResizeSettled, electron/main.cjs) so a
+ * fractional display scale does not round a side away.
+ */
+html.window-edge::after {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: 2147483647;
+  pointer-events: none;
+  box-shadow: inset 0 0 0 1px #b4b4bc;
+}
+@media (prefers-color-scheme: dark) {
+  html.window-edge::after {
+    box-shadow: inset 0 0 0 1px #4a4a53;
+  }
+}

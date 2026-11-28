@@ -1,0 +1,6 @@
+# The tarballs are release assets pinned by SHA256SUMS, fetched by the build
+# (../../tools/native-assets.mjs); the extracted toolchain is produced at build
+# time. make/ (built from source, see BUILD.md) stays in git.
+/*.tar.gz
+/*.tar.xz
+/linux-*/

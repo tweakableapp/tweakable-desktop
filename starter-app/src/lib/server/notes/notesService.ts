@@ -1,0 +1,315 @@
+//==============================================================================
+// notesService.ts - business logic for the sample `notes` entity.
+//
+// The Service layer: validation + orchestration, NO raw SQL (that's the
+// repository). Writes go through runInTransaction() - the pattern to use
+// whenever a change should be all-or-nothing (e.g. seedSampleNotesOnce below
+// inserts several notes AND a settings flag as one unit).
+//==============================================================================
+
+import { runInTransaction } from '../dbUtils';
+import {
+  countNotes,
+  countNotesPerColor,
+  countNotesSince,
+  deleteNote,
+  getListOrder,
+  getNote,
+  getTopListOrder,
+  insertNote,
+  listNoteIds,
+  listNotes,
+  setListOrder,
+  shiftListOrderAfter,
+  updateNote as updateNoteRow,
+  type NewNote,
+  type NoteFields,
+} from './notesRepository';
+import { getSetting, upsertSetting } from '../settings/settingsRepository';
+import { readNoteFiles } from './noteFiles';
+import {
+  DEFAULT_NOTE_COLOR,
+  isNoteColor,
+  NOTE_CARD,
+  NOTE_COLORS,
+  type Note,
+  type NoteImportResult,
+  type NoteStats,
+} from '../../common/notes';
+import type { ContextServer } from '../context';
+
+const TITLE_MAX = 200;
+const BODY_MAX = 20_000;
+const WEEK_DAYS = 7;
+
+export function getNotes(context: ContextServer): Promise<Note[]> {
+  return listNotes(context);
+}
+
+function parseId(context: ContextServer, id: unknown): number {
+  const n = Number(id);
+  if (!Number.isInteger(n) || n <= 0) {
+    throw new Error(context.t('Invalid id.', 'Identifiant invalide.'));
+  }
+  return n;
+}
+
+function cleanTitle(context: ContextServer, value: unknown): string {
+  const title = String(value ?? '').trim();
+  if (!title) {
+    // Server-side messages localize through the context too (context.t).
+    throw new Error(context.t('A title is required.', 'Un titre est requis.'));
+  }
+  return title.slice(0, TITLE_MAX);
+}
+
+function cleanColor(context: ContextServer, value: unknown) {
+  if (!isNoteColor(value)) {
+    throw new Error(context.t('Unknown color.', 'Couleur inconnue.'));
+  }
+  return value;
+}
+
+/**
+ * A board coordinate: a finite number, rounded, never negative (the board
+ * starts at 0,0).
+ */
+function cleanPosition(context: ContextServer, value: unknown): number {
+  const n = Number(value);
+  if (!Number.isFinite(n)) {
+    throw new Error(context.t('Invalid position.', 'Position invalide.'));
+  }
+  return Math.max(0, Math.round(n));
+}
+
+/**
+ * A card size (width or height): a finite number, rounded, kept between `min`
+ * and NOTE_CARD.maxSize.
+ */
+function cleanSize(context: ContextServer, value: unknown, min: number): number {
+  const n = Number(value);
+  if (!Number.isFinite(n)) {
+    throw new Error(context.t('Invalid size.', 'Taille invalide.'));
+  }
+  return Math.min(NOTE_CARD.maxSize, Math.max(min, Math.round(n)));
+}
+
+/**
+ * Where a new card lands on the board: the next free slot of a 4-column grid.
+ */
+function nextBoardSlot(index: number) {
+  const { width, height, gap } = NOTE_CARD;
+  return {
+    board_x: gap + (index % 4) * (width + gap),
+    board_y: gap + Math.floor(index / 4) * (height + gap),
+    board_w: width,
+  };
+}
+
+/**
+ * The list_order that puts a new note at the top of the list.
+ */
+async function topOfList(context: ContextServer): Promise<number> {
+  return ((await getTopListOrder(context)) ?? 1) - 1;
+}
+
+/**
+ * Create a note. It goes at the top of the list - or, with `after` (a note id,
+ * e.g. when duplicating), right under that note.
+ */
+export async function addNote(context: ContextServer, input: any): Promise<Note> {
+  const title = cleanTitle(context, input?.title);
+  const body = String(input?.body ?? '').slice(0, BODY_MAX);
+  const color = input?.color === undefined ? DEFAULT_NOTE_COLOR : cleanColor(context, input.color);
+  const afterId = input?.after === undefined ? null : parseId(context, input.after);
+  return runInTransaction(context, async (ctx) => {
+    let listOrder = await topOfList(ctx);
+    if (afterId !== null) {
+      const afterOrder = await getListOrder(ctx, afterId);
+      if (afterOrder === null) {
+        throw new Error(context.t('Note not found.', 'Note introuvable.'));
+      }
+      await shiftListOrderAfter(ctx, afterOrder);
+      listOrder = afterOrder + 1;
+    }
+    return insertNote(ctx, {
+      title,
+      body,
+      color,
+      ...nextBoardSlot(await countNotes(ctx)),
+      list_order: listOrder,
+    });
+  });
+}
+
+/**
+ * Turn the files the user opened WITH this app into notes (readNoteFiles:
+ * `.txt` / `.md` only). All of them are added in one transaction, the first
+ * file at the top of the list. Returns the new notes (in list order) and the
+ * files that were skipped, with the reason.
+ */
+export async function importNoteFiles(
+  context: ContextServer,
+  paths: unknown,
+): Promise<NoteImportResult> {
+  const { files, skipped } = readNoteFiles(paths);
+  if (files.length === 0) return { notes: [], skipped };
+  const notes = await runInTransaction(context, async (ctx) => {
+    const first = await countNotes(ctx);
+    // Each new note goes on top, so insert the LAST file first: the first file
+    // ends up on top.
+    const added: Note[] = [];
+    for (const [i, f] of [...files.entries()].reverse()) {
+      added.push(
+        await insertNote(ctx, {
+          title: f.title.slice(0, TITLE_MAX),
+          body: f.body.slice(0, BODY_MAX),
+          color: DEFAULT_NOTE_COLOR,
+          ...nextBoardSlot(first + i),
+          list_order: await topOfList(ctx),
+        }),
+      );
+    }
+    return added.reverse();
+  });
+  return { notes, skipped };
+}
+
+/**
+ * Put the notes of the left list in this order (`ids`, top first - what a drag
+ * and drop gives).
+ * Notes missing from `ids` keep their order, after the listed ones. Their
+ * updated_at is NOT touched: reordering is not editing.
+ */
+export async function reorderNotes(context: ContextServer, ids: unknown): Promise<void> {
+  if (!Array.isArray(ids)) {
+    throw new Error(context.t('Invalid order.', 'Ordre invalide.'));
+  }
+  const order = ids.map((id) => parseId(context, id));
+  if (new Set(order).size !== order.length) {
+    throw new Error(context.t('Invalid order.', 'Ordre invalide.'));
+  }
+  await runInTransaction(context, async (ctx) => {
+    const current = await listNoteIds(ctx);
+    if (order.some((id) => !current.includes(id))) {
+      throw new Error(context.t('Note not found.', 'Note introuvable.'));
+    }
+    const rest = current.filter((id) => !order.includes(id));
+    for (const [i, id] of [...order, ...rest].entries()) await setListOrder(ctx, id, i);
+  });
+}
+
+/**
+ * Change some fields of a note (only the ones present in `patch`) and return
+ * the updated note.
+ */
+export async function updateNote(context: ContextServer, id: unknown, patch: any): Promise<Note> {
+  const noteId = parseId(context, id);
+  const fields: NoteFields = {};
+  if (patch?.title !== undefined) fields.title = cleanTitle(context, patch.title);
+  if (patch?.body !== undefined) fields.body = String(patch.body).slice(0, BODY_MAX);
+  if (patch?.color !== undefined) fields.color = cleanColor(context, patch.color);
+  if (patch?.board_x !== undefined) fields.board_x = cleanPosition(context, patch.board_x);
+  if (patch?.board_y !== undefined) fields.board_y = cleanPosition(context, patch.board_y);
+  if (patch?.board_w !== undefined) {
+    fields.board_w = cleanSize(context, patch.board_w, NOTE_CARD.minWidth);
+  }
+  if (patch?.board_h !== undefined) {
+    // null puts the card back to "its height fits its text".
+    fields.board_h =
+      patch.board_h === null ? null : cleanSize(context, patch.board_h, NOTE_CARD.minHeight);
+  }
+
+  return runInTransaction(context, async (ctx) => {
+    if (!(await getNote(ctx, noteId))) {
+      throw new Error(context.t('Note not found.', 'Note introuvable.'));
+    }
+    await updateNoteRow(ctx, noteId, fields);
+    return (await getNote(ctx, noteId)) as Note;
+  });
+}
+
+export async function removeNote(context: ContextServer, id: unknown): Promise<void> {
+  const noteId = parseId(context, id);
+  await runInTransaction(context, (ctx) => deleteNote(ctx, noteId));
+}
+
+/**
+ * The overview numbers: total notes, notes created in the last 7 days, and
+ * notes per color.
+ */
+export async function getStats(context: ContextServer, now = new Date()): Promise<NoteStats> {
+  // Midnight (local time) six days ago, so "the last 7 days" includes today.
+  const weekStart = new Date(now.getFullYear(), now.getMonth(), now.getDate() - (WEEK_DAYS - 1));
+  const counts = new Map(
+    (await countNotesPerColor(context)).map((r) => [r.color, Number(r.count)]),
+  );
+  return {
+    total: await countNotes(context),
+    lastWeek: await countNotesSince(context, weekStart.getTime()),
+    perColor: NOTE_COLORS.filter((c) => counts.has(c.id)).map((c) => ({
+      color: c.id,
+      count: counts.get(c.id) ?? 0,
+    })),
+  };
+}
+
+const SAMPLES_SEEDED_KEY = 'sampleNotesSeeded';
+
+/**
+ * Give a brand-new app a few sample notes so the board isn't empty on first
+ * launch. Runs on every page load but only acts ONCE: a settings flag records
+ * that it ran, so notes the user deletes never come back. The samples are
+ * written in the app's language at that moment.
+ */
+export async function seedSampleNotesOnce(context: ContextServer): Promise<void> {
+  if (await getSetting(context, SAMPLES_SEEDED_KEY)) return;
+  const samples = [
+    {
+      title: context.t('Welcome!', 'Bienvenue !'),
+      body: context.t(
+        'This app is yours. Ask the Assistant to change anything you see, or to turn it into something else entirely.',
+        "Cette application vous appartient. Demandez à l'Assistant de modifier tout ce que vous voyez, ou d'en faire tout autre chose.",
+      ),
+      color: 'yellow',
+    },
+    {
+      title: context.t('Drag me around', 'Déplacez-moi'),
+      body: context.t(
+        'Notes live on the board. Their positions are saved in the app database.',
+        "Les notes vivent sur le tableau. Leur position est enregistrée dans la base de données de l'application.",
+      ),
+      color: 'blue',
+    },
+    {
+      title: context.t('Click a note to edit it', 'Cliquez sur une note pour la modifier'),
+      body: context.t(
+        'Its title, text and color appear in the panel above. Changes save on their own.',
+        "Son titre, son texte et sa couleur s'affichent dans le panneau du haut. Les modifications s'enregistrent toutes seules.",
+      ),
+      color: 'green',
+    },
+    {
+      title: context.t('Zoom in and out', 'Zoomez'),
+      body: context.t(
+        'The whole app is zoomable (Ctrl/Cmd + mouse wheel, or the zoom buttons at the top), and this board zooms on its own too. A handy default for many apps.',
+        "Toute l'application est zoomable (Ctrl/Cmd + molette, ou les boutons de zoom en haut), et ce tableau a aussi son propre zoom. Un choix par défaut pratique pour bien des applications.",
+      ),
+      color: 'purple',
+    },
+  ];
+  await runInTransaction(context, async (ctx) => {
+    // Re-check inside the transaction so two concurrent first loads can't both
+    // seed.
+    if (await getSetting(ctx, SAMPLES_SEEDED_KEY)) return;
+    // The welcome note takes the first board slot, but is inserted LAST so it
+    // also tops the list (each new note goes on top) and is the most recent
+    // one.
+    const first = await countNotes(ctx);
+    const placed = samples.map((s, i) => ({ ...s, ...nextBoardSlot(first + i) }));
+    for (const sample of placed.reverse()) {
+      await insertNote(ctx, { ...sample, list_order: await topOfList(ctx) } as NewNote);
+    }
+    await upsertSetting(ctx, SAMPLES_SEEDED_KEY, '1');
+  });
+}

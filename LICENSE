@@ -1,0 +1,283 @@
+Tweakable License 1.0.0
+
+https://tweakable.app/license/LICENSE
+
+Tweakable software: Copyright (c) 2026 Tweakable. All rights not granted in
+these terms are reserved.
+
+This license is source-available, not open source. You receive the full source
+of the software and broad rights to use, change and share it, with a few limits
+that protect Tweakable Pro, paid apps, and the right to sell apps built on
+Tweakable.
+
+## Acceptance
+
+To get any license under these terms, you must agree to them as both strict
+obligations and conditions to all your licenses.
+
+## Definitions
+
+"Tweakable" is the publisher of the Tweakable software and the operator of
+https://tweakable.app (or any successor address it announces), including any
+successor that takes over the Tweakable software.
+
+The "Tweakable software" is the software Tweakable makes available under these
+terms, including its source code: the Tweakable Kits (their core and their
+starter apps), Tweakable's own apps, and the Pro features.
+
+The "software" is the software you received under these terms: Tweakable
+software, or a derivative that someone else distributes under these terms.
+
+The "licensor" of the Tweakable software is Tweakable. For a derivative, the
+licensor is its author for the parts they wrote, and Tweakable (or the earlier
+author) for the parts that come from them.
+
+A "derivative" is any work based on the software, in whole or in part: a
+modified copy, a work that includes any part of the software, and any app
+started from a starter app of a Tweakable Kit, built from the software, or built
+to run on it.
+
+"You" refers to the individual or entity agreeing to these terms. "Your
+company" is any legal entity, sole proprietorship or other kind of organization
+that you work for, plus all organizations that control it, are controlled by
+it, or are under common control with it.
+
+"Tweakable Pro" is the license Tweakable sells. Each one is identified by a Pro
+serial: a license key that Tweakable issues and signs, registered to one named
+person or organization (the "holder"), with an "updates until" date.
+
+A "Pro feature" is any feature of the Tweakable software that requires Tweakable
+Pro, for example the linked folder and "Commit and push". Some Pro features have
+a free trial.
+
+A "Tweakable paid app" is an app of the Tweakable software that requires
+Tweakable Pro to be used past its trial.
+
+A "seller's paid app" is an app that a Pro seller marks as paid, as described in
+the "Seller Protection" section.
+
+A "paid app" is a Tweakable paid app or a seller's paid app.
+
+The "license gate" is everything that keeps a Pro feature or a paid app locked,
+or in a trial, until a valid license key is registered: the signed markers that
+identify a paid app, the checks of license keys and of their signatures, the
+trial records, and the periodic check of Pro serials with Tweakable.
+
+To "sell" is to distribute, or give access to, the software or a derivative in
+exchange for payment or any other compensation, or to offer it for that. This
+includes a price for copies, downloads or access, subscriptions, in-app purchases
+or paid unlocks, advertising shown in it or paid for because of it, selling or
+licensing the data it collects, and a paid service that anyone must buy to get
+or use it. It does not include voluntary donations, as long as everything the
+software does is available without paying. Charging for your own services, such
+as customizing, installing or supporting software for a client, is not selling,
+as long as the service is optional, you do not charge for the copies themselves,
+and the client receives them under these terms.
+
+## Copyright License
+
+The licensor grants you a non-exclusive, worldwide copyright license to use,
+copy and modify the software and to make derivatives, for any purpose,
+including personal use, commercial use and internal use by your company,
+subject to these terms.
+
+## Your Changes
+
+You own the copyright in the changes you make, whether you write them yourself
+or an AI assistant writes them for you. A derivative as a whole, however, may
+only be used and distributed under these terms.
+
+## Distribution License
+
+The licensor grants you a license to distribute copies of the software and of
+your derivatives, subject to these terms:
+
+1. Anyone who receives a copy from you must also receive a copy of these terms,
+   and you must keep every copyright and license notice in the software. They
+   get their licenses directly from the licensor, under these terms.
+
+2. You must make the complete source of what you distribute available to its
+   recipients, under these terms.
+
+3. You may distribute the software and your derivatives free of charge. You may
+   sell only what the "Selling Apps" section allows.
+
+## Selling Apps
+
+1. You may sell an app you built on a Tweakable Kit only if the person or
+   organization that sells it, in whose name it is sold and who receives the
+   payment (the "seller"), holds its own valid Tweakable Pro, registered in its
+   own name. Nobody may sell through someone else's Tweakable Pro: an
+   organization that sells needs a Tweakable Pro registered to that
+   organization, and an employee's or a friend's does not count. A seller who
+   holds Tweakable Pro is a "Pro seller".
+
+2. The right to sell lasts forever, per Kit major version. A Pro seller may sell
+   any version of an app that targets a major version of a Tweakable Kit first
+   released on or before the "updates until" date of the seller's Tweakable Pro.
+   The targeted major version is the one the app declares in its manifest (its
+   "targetKit" major version). Selling a version of the app that targets a later
+   major version needs a Tweakable Pro whose "updates until" date covers that
+   major version; the earlier versions stay sellable.
+
+3. The right to sell covers apps you built. It does not cover selling the
+   Tweakable Kits, Tweakable's own apps, the Pro features, or a derivative of a
+   Tweakable paid app, whatever the changes.
+
+4. People who get your app need no Tweakable Pro to use it. The Pro features of
+   the Tweakable software keep requiring the user's own Tweakable Pro: a
+   seller's Tweakable Pro never unlocks them for anyone else.
+
+5. If a seller's Tweakable Pro is revoked, the seller's right to sell ends on
+   that day. Copies already sold stay licensed to the people who received them.
+
+## Seller Protection
+
+1. A Pro seller may mark an app they sell as paid, with a license gate of its
+   own (a trial, license keys, or both). That app is then a seller's paid app,
+   and the "Paid Apps and Pro Features" section protects it like a Tweakable
+   paid app.
+
+2. The seller sets the terms of the license keys for a seller's paid app (for
+   example how many people may use one key), as long as those terms do not take
+   away any right these terms give.
+
+3. Unless the seller agrees in writing, anyone who receives a seller's paid app
+   may use it as its license keys allow and change it for their own use and
+   their company's, but may not distribute it, or a derivative of it, to anyone
+   else.
+
+4. A Pro seller must still make the complete source of a seller's paid app
+   available to the people who receive it.
+
+## Tweakable Pro
+
+1. A Tweakable Pro is personal to its holder, who may register it on any number
+   of computers they use. An organization needs one Tweakable Pro for each
+   person who uses the Pro features or the Tweakable paid apps.
+
+2. A Tweakable Pro unlocks, for good, every Pro feature and every Tweakable paid
+   app (including a new major version of an app) first released on or before
+   its "updates until" date, with their later fixes and minor versions. What is
+   first released after that date needs a Tweakable Pro whose "updates until"
+   date covers it.
+
+3. Using a Pro feature or a Tweakable paid app past its trial, if it has one,
+   requires your own valid Tweakable Pro. A Tweakable Pro bought by or
+   registered to someone else, or included in an app you received, does not
+   count.
+
+4. The Tweakable software checks each registered Pro serial with Tweakable about
+   once a week. If Tweakable cannot be reached, the Tweakable Pro keeps working.
+
+5. Tweakable may revoke a Pro serial that was refunded or charged back, issued
+   by mistake or obtained by fraud, published or shared, or used in breach of
+   these terms. A revoked Pro serial unlocks nothing, and what it had unlocked
+   is no longer kept. Tweakable may undo a revocation made by mistake.
+
+## Paid Apps and Pro Features
+
+1. You must not remove, disable, bypass or weaken the license gate of a Pro
+   feature or of a paid app, or of a derivative of one, block or fake the check
+   of Pro serials with Tweakable, have anyone or anything (including an AI
+   assistant) do it for you, or help anyone do it. You must not publish, share,
+   sell or generate license keys, place a license key in software that others
+   receive, or register a license key that was not issued to you.
+
+2. Paid stays paid. Every derivative of a paid app must keep requiring a valid
+   license key for that paid app, through its license gate, exactly like the
+   original. So, unless its licensor agrees in writing, you must not distribute
+   a derivative of a paid app in a way that lets anyone use it past its trial
+   without a license key for that paid app (for example as a free app), or as a
+   separate app that requires its own license key instead of the original's.
+
+3. Pro features stay Pro. You must not copy, translate or adapt the code of a
+   Pro feature into a derivative so that it works without Tweakable Pro. Writing
+   your own, independent implementation of a similar feature is allowed.
+
+## Sunset
+
+If Tweakable publicly announces that it is closing for good, then from the
+closing date it announces, the first point of "Selling Apps" (the Tweakable Pro
+requirement), the "Tweakable Pro" section, and the "Paid Apps and Pro Features"
+section as it applies to the Tweakable software, no longer apply, to anyone.
+Pro serials registered before then keep working. The protection of a seller's
+paid app stays in force.
+
+## Patent License
+
+The licensor grants you a patent license for the software that covers patent
+claims the licensor can license, or becomes able to license, that you would
+infringe by using, copying, modifying or distributing the software as these
+terms allow.
+
+## Patent Defense
+
+If you make any written claim that the software infringes or contributes to
+infringement of any patent, your patent license for the software granted under
+these terms ends immediately. If your company makes such a claim, your patent
+license ends immediately for work on behalf of your company.
+
+## Third-Party Components
+
+The software may include components made by others (for example libraries,
+runtimes or fonts) that come with their own license. Those components remain
+under their own license. These terms cover only the licensor's own work.
+
+## Names and Trademarks
+
+These terms do not give you any right to use the names, logos or trademarks of
+the licensor or of Tweakable, except to truthfully identify the software and
+where it comes from, for example "built on Tweakable". You must not present a
+derivative as the original, or as made or endorsed by its licensor or by
+Tweakable.
+
+## Fair Use and Fair Dealing
+
+You may have "fair dealing" or "fair use" rights for the software under the
+law. These terms do not limit them.
+
+## No Other Rights
+
+These terms do not allow you to sublicense or transfer any of your licenses to
+anyone else, or prevent the licensor from granting licenses to anyone else.
+These terms do not imply any other licenses.
+
+## Violations
+
+If you violate any of these terms, or do anything with the software not
+covered by your licenses, all your licenses end immediately. However, the first
+time you receive notice of a violation from the licensor or from Tweakable, if
+you stop it and fix it within 30 days of receiving that notice, your licenses
+continue as if the violation never happened. Violating the "Paid Apps and Pro
+Features" section, or selling without the Tweakable Pro the "Selling Apps"
+section requires, ends your licenses without that grace period.
+
+## No Liability
+
+As far as the law allows, the software comes as is, without any warranty or
+condition, express or implied, including fitness for a particular purpose. The
+software is malleable: you and AI assistants can change it, and every change
+you approve is your own responsibility.
+
+As far as the law allows, neither the licensor, nor Tweakable, nor any
+contributor will be liable to you for any damages arising out of these terms or
+the use or nature of the software, under any kind of legal claim, including
+bugs, missing or broken features, security issues, lost data, lost profits, or
+changes made to the software by you or by an AI assistant.
+
+## Languages
+
+These terms exist in English (LICENSE) and in French (LICENSE.fr). Both
+versions are equally authoritative.
+
+## Versions of These Terms
+
+These terms are version 1.0.0 of the Tweakable License. Software you received
+under a version stays under that version. Later versions apply only to software
+its licensor distributes under them.
+
+## Severability
+
+If a court finds any part of these terms unenforceable, the rest of these terms
+still apply, and that part applies as far as the law allows.

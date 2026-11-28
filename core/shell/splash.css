@@ -1,0 +1,227 @@
+/* SPDX-License-Identifier: LicenseRef-Tweakable */
+/* Copyright (c) Tweakable - https://tweakable.app/license */
+
+/*
+ * Splash / "launching" window shown while the core builds + spawns the app at
+ * launch.
+ * Self-contained (no external requests), theme-aware via prefers-color-scheme.
+ */
+
+:root {
+  --bg: #ffffff;
+  --fg: #1b1b1f;
+  --muted: #6b6b76;
+  /*
+   * The logo indicator (see .logo below): the resting outline + hub, the ink
+   * they turn, the ember.
+   */
+  --rest: #d5cec3;
+  --inked: #221f1a;
+  --ember: #ee6a24;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1b1b1f;
+    --fg: #f2f2f5;
+    --muted: #a0a0ad;
+    --rest: #c4bcb0;
+    --ember: #ff8a4c;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font:
+    14px/1.5 system-ui,
+    -apple-system,
+    'Segoe UI',
+    Roboto,
+    sans-serif;
+  -webkit-user-select: none;
+  user-select: none;
+  cursor: default;
+}
+
+.splash {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 24px;
+  text-align: center;
+}
+
+/*
+ * The "working" indicator: the Tweakable mark drawn outline-only, an ember
+ * running along the outline.
+ * - At rest the outline + hub are a light grey (--rest); the gear + slot are
+ *   white like the head.
+ * - The ember = 4 stacked dashes (15 / 10 / 6 / 3 % of the outline, brighter
+ *   toward the front): a comet.
+ * - Behind it an ink trail (3 stacked dashes, 22 / 34 / 48 %) that fades back
+ *   to grey.
+ * - The hub turns ink only while the ember is on the gear teeth.
+ * Every dash is in % of the outline (pathLength="100" on #outline) and runs one
+ * lap per --cycle. Each layer is time-shifted (a negative delay) so all their
+ * front edges line up with the ember's head: delay = -cycle x ((15 - length) /
+ * 100, wrapped into [0, 1)).
+ */
+.logo {
+  --cycle: 2.4s;
+  width: 64px;
+  height: 64px;
+  flex: none;
+}
+.logo .gear {
+  fill: #ffffff;
+}
+.logo .head {
+  fill: #ffffff;
+  stroke: var(--rest);
+  stroke-width: 0.42;
+  stroke-linejoin: round;
+}
+.logo .hub-rest {
+  fill: var(--rest);
+}
+.logo .hub-ink {
+  fill: var(--inked);
+  opacity: 0;
+  animation: splash-hub var(--cycle) linear infinite;
+}
+.logo .trail,
+.logo .ember,
+.logo .breathe {
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.logo .trail,
+.logo .ember {
+  animation: splash-run var(--cycle) linear infinite;
+}
+.logo .trail {
+  stroke: var(--inked);
+  stroke-width: 0.42;
+}
+.logo .ember {
+  stroke: var(--ember);
+  stroke-width: 1;
+}
+.logo .breathe {
+  display: none;
+}
+
+.logo .ember-1 {
+  stroke-dasharray: 15 85;
+  opacity: 0.16;
+}
+.logo .ember-2 {
+  stroke-dasharray: 10 90;
+  opacity: 0.32;
+  animation-delay: calc(var(--cycle) * -0.05);
+}
+.logo .ember-3 {
+  stroke-dasharray: 6 94;
+  opacity: 0.6;
+  animation-delay: calc(var(--cycle) * -0.09);
+}
+.logo .ember-4 {
+  stroke-dasharray: 3 97;
+  animation-delay: calc(var(--cycle) * -0.12);
+}
+.logo .trail-1 {
+  stroke-dasharray: 22 78;
+  opacity: 0.5;
+  animation-delay: calc(var(--cycle) * -0.93);
+}
+.logo .trail-2 {
+  stroke-dasharray: 34 66;
+  opacity: 0.4;
+  animation-delay: calc(var(--cycle) * -0.81);
+}
+.logo .trail-3 {
+  stroke-dasharray: 48 52;
+  opacity: 0.3;
+  animation-delay: calc(var(--cycle) * -0.67);
+}
+
+@keyframes splash-run {
+  from {
+    stroke-dashoffset: 0;
+  }
+  to {
+    stroke-dashoffset: -100;
+  }
+}
+/*
+ * The gear teeth span 33.2 % to 66.3 % of the outline (from its start at the
+ * top of the head). The ember's bright part (the front 10 %) is on them from
+ * 18.2 % to 61.3 % of a lap; the hub fades over 4 % around each edge. Recompute
+ * these if the mark's geometry changes.
+ */
+@keyframes splash-hub {
+  0%,
+  16.2% {
+    opacity: 0;
+  }
+  20.2%,
+  59.3% {
+    opacity: 1;
+  }
+  63.3%,
+  100% {
+    opacity: 0;
+  }
+}
+
+/*
+ * Reduced motion: the ember stops travelling; the outline only glows softly in
+ * and out.
+ */
+@media (prefers-reduced-motion: reduce) {
+  .logo .trail,
+  .logo .ember,
+  .logo .hub-ink {
+    animation: none;
+    opacity: 0;
+  }
+  .logo .breathe {
+    display: inline;
+    stroke: var(--ember);
+    stroke-width: 0.8;
+    animation: splash-breathe 3s ease-in-out infinite;
+  }
+}
+@keyframes splash-breathe {
+  0%,
+  100% {
+    opacity: 0.15;
+  }
+  50% {
+    opacity: 0.75;
+  }
+}
+
+.title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: 0.2px;
+}
+.subtitle {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+}

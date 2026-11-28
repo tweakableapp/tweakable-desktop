@@ -1,0 +1,19 @@
+{
+  "slug": "starter-app",
+  "targetKit": {
+    "slug": "tweakable-desktop",
+    "majorVersion": "1"
+  },
+  "name": "Tweakable starter app",
+  "version": "1.25.113",
+  "icon": "assets/taskbar-icon.png",
+  "build": {
+    "command": "npm run build"
+  },
+  "server": {
+    "entry": "build/index.js"
+  },
+  "dev": {
+    "command": "vite dev"
+  }
+}

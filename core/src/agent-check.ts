@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: LicenseRef-Tweakable
+// Copyright (c) Tweakable - https://tweakable.app/license
+//==============================================================================
+// agent-check.ts - what every terminal agent's update self-test shares (Claude
+// Code: claude-code-check.ts, Codex: codex-check.ts). A new agent version is
+// tested before use: it runs the way a terminal session does - inside the cage,
+// with OUR launch flags and our hooks - but one-shot, against a tiny local FAKE
+// model API with a dummy key: no network, no account, no subscription use. It
+// passes only when:
+//   - it exits 0 and prints the fake API's answer (it starts in the cage, every
+//     flag is accepted);
+//   - our instructions reach the request;
+//   - our UserPromptSubmit hook's additionalContext reaches the request (the
+//     per-turn context);
+//   - the UserPromptSubmit and Stop hooks reached the core (the turn tracking),
+//     the first one with the user's prompt (the change titles,
+//     agent-prompts.ts).
+// Not covered (interactive only): the sign-in flow and the terminal UI - the
+// end-to-end tests and manual checks cover those.
+//
+// Electron-free: terminal-agents.ts supplies the cage (a CheckLaunch) and the
+// hook registration.
+//==============================================================================
+
+import http from 'node:http';
+import { spawn } from 'node:child_process';
+
+export const CHECK_REPLY = 'TWEAKABLE-CHECK-REPLY';
+export const CHECK_PROMPT = 'Tweakable update check: reply with OK.';
+
+export interface CheckResult {
+  ok: boolean;
+  detail: string;
+  /**
+   * The test could not run here yet (Windows: the one-time admin permission is
+   * missing) - says nothing about the version, so it is never skipped for it.
+   */
+  notRun?: boolean;
+}
+
+export interface CheckLaunch {
+  file: string;
+  args: string[];
+  env: Record<string, string>;
+  /**
+   * Called once the run is over (e.g. a pipe bridge started for it).
+   */
+  cleanup?: () => void;
+}
+
+/**
+ * Judge a finished run (pure, for the tests). `instructionsVia` names how our
+ * instructions are passed (the failure message).
+ */
+export function judgeCheck(run: {
+  code: number | null;
+  output: string;
+  bodies: string[];
+  events: string[];
+  prompts: string[];
+  instructionsMarker: string;
+  instructionsVia: string;
+  contextMarker: string;
+}): CheckResult {
+  const tail = run.output.trim().split('\n').slice(-3).join(' | ').slice(0, 400);
+  if (run.code !== 0) return { ok: false, detail: `exited with code ${run.code}: ${tail}` };
+  if (!run.output.includes(CHECK_REPLY)) {
+    return { ok: false, detail: `no answer from the test API: ${tail}` };
+  }
+  const prompt = run.bodies.find((b) => b.includes(CHECK_PROMPT));
+  if (!prompt) return { ok: false, detail: 'the prompt never reached the test API' };
+  if (!prompt.includes(run.instructionsMarker)) {
+    return { ok: false, detail: `our instructions (${run.instructionsVia}) were not sent` };
+  }
+  if (!prompt.includes(run.contextMarker)) {
+    return { ok: false, detail: "the prompt hook's additional context was not sent" };
+  }
+  for (const event of ['UserPromptSubmit', 'Stop']) {
+    if (!run.events.includes(event)) return { ok: false, detail: `the ${event} hook never fired` };
+  }
+  if (!run.prompts.some((p) => p.includes(CHECK_PROMPT))) {
+    return { ok: false, detail: "the prompt hook did not carry the user's prompt" };
+  }
+  return { ok: true, detail: 'started in the sandbox; flags, instructions and hooks all work' };
+}
+
+/**
+ * Run one launch to its end (stdin closed: a one-shot agent mode may wait on an
+ * open one), collecting its output; killed after `timeoutMs`.
+ */
+export function runCheckProcess(
+  cmd: CheckLaunch,
+  cwd: string,
+  timeoutMs: number,
+): Promise<{ code: number | null; output: string }> {
+  return new Promise((resolve) => {
+    let output = '';
+    let child;
+    try {
+      child = spawn(cmd.file, cmd.args, {
+        cwd,
+        env: cmd.env,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+      });
+    } catch (err) {
+      resolve({ code: null, output: String(err) });
+      return;
+    }
+    const add = (b: Buffer) => {
+      if (output.length < 256 * 1024) output += b.toString();
+    };
+    child.stdout.on('data', add);
+    child.stderr.on('data', add);
+    const timer = setTimeout(() => {
+      output += '\n(timed out)';
+      child.kill('SIGKILL');
+    }, timeoutMs);
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      resolve({ code: null, output: `${output}\n${String(err)}` });
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      resolve({ code, output });
+    });
+  });
+}
+
+/**
+ * A fake model API on loopback: `handle` answers the requests it recognises
+ * (and records their bodies in `bodies`) by returning true; anything else gets
+ * "{}" with `otherStatus`.
+ */
+export function startFakeApi(
+  handle: (
+    req: { method: string; url: string; body: string },
+    res: http.ServerResponse,
+    bodies: string[],
+  ) => boolean,
+  otherStatus = 200,
+): Promise<{ port: number; bodies: string[]; close: () => void }> {
+  const bodies: string[] = [];
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.setEncoding('utf8');
+    req.on('data', (c: string) => {
+      if (body.length < 4 * 1024 * 1024) body += c;
+    });
+    req.on('end', () => {
+      if (handle({ method: req.method ?? '', url: req.url ?? '', body }, res, bodies)) return;
+      res.writeHead(otherStatus, { 'content-type': 'application/json' });
+      res.end('{}');
+    });
+  });
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const port = (server.address() as { port: number }).port;
+      resolve({ port, bodies, close: () => server.close() });
+    });
+  });
+}

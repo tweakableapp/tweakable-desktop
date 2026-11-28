@@ -1,0 +1,26 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: LicenseRef-Tweakable -->
+<!-- Copyright (c) Tweakable - https://tweakable.app/license -->
+
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <!-- Base window styling, then the toasts' stylesheet (Ding, written by
+         build-core.mjs), then the compiled Svelte panel's external stylesheet
+         (last, so its overrides of the toasts win).
+         All are same-origin files, so the shell's `style-src 'self'` CSP
+         holds. -->
+    <link rel="stylesheet" href="./assistant.css" />
+    <link rel="stylesheet" href="./ding.css" />
+    <link rel="stylesheet" href="./assistant.bundle.css" />
+    <title>Assistant</title>
+  </head>
+  <!-- spellcheck="false" on the body disables the red squiggle on EVERY field
+       in the assistant panel (inherited by all descendant inputs/textareas) -
+       one place, and future fields are covered too. The panel edits
+       code/ids/prompts, not prose, so browser spellcheck is noise. -->
+  <body spellcheck="false">
+    <div id="assistant"></div>
+    <script type="module" src="./assistant.bundle.js"></script>
+  </body>
+</html>
