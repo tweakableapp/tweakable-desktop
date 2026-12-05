@@ -187,8 +187,10 @@ function winHelperPath(installDir: string): string | null {
  * caged node HANGS at its first spawn with piped stdio) - and answers a
  * read-only look at a denied parent folder of the cage from an empty stand-in
  * (esbuild aborts on the denial). It widens nothing
- * (native/sandbox-helper/BUILD.md "The cage-pipe-shim"). Null when not shipped
- * for this arch.
+ * (native/sandbox-helper/BUILD.md "The cage-pipe-shim"). On win-arm64 an x64
+ * sibling ships beside it, which the helper and the shim pick for the x64
+ * programs Windows emulates (native/cage-pipe-shim/shim-pick.h). Null when not
+ * shipped for this arch.
  */
 export function winShimPath(installDir: string): string | null {
   const helper = winHelperPath(installDir);

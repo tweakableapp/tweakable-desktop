@@ -136,10 +136,11 @@ export interface ShellConfig {
   /**
    * How the provider is used (model-factory.ts AiBilling): Anthropic = 'key'
    * (an API key) or 'claude-code' (the Claude Code terminal); OpenAI = 'key' or
-   * 'codex' (the Codex terminal); the other providers are always key-or-none.
-   * Unset = 'key' (effectiveBilling).
+   * 'codex' (the Codex terminal); xAI = 'key' or 'grok-build' (the Grok Build
+   * terminal); the other providers are always key-or-none. Unset = 'key'
+   * (effectiveBilling).
    */
-  aiBilling?: 'key' | 'claude-code' | 'codex';
+  aiBilling?: 'key' | 'claude-code' | 'codex' | 'grok-build';
   /**
    * The active AI provider id (model-factory.ts BUILDABLE_PROVIDERS:
    * 'anthropic', 'openai', 'google', 'ollama', 'openrouter',

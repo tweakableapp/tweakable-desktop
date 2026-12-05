@@ -487,23 +487,26 @@ export interface AiReadiness {
  * ('key'), or 'claude-code' = Anthropic's own Claude Code in the assistant's
  * terminal (it signs in by itself, e.g. with a Claude subscription; our
  * assistant is off). With the OpenAI provider: the user's API key, or 'codex' =
- * OpenAI's own Codex CLI in the terminal the same way. One setting; each value
+ * OpenAI's own Codex CLI in the terminal the same way; with the xAI provider:
+ * the key, or 'grok-build' = xAI's own Grok Build CLI. One setting; each value
  * means something only with its provider (effectiveBilling).
  */
-export type AiBilling = 'key' | 'claude-code' | 'codex';
+export type AiBilling = 'key' | 'claude-code' | 'codex' | 'grok-build';
 
 export function isAiBilling(v: unknown): v is AiBilling {
-  return v === 'key' || v === 'claude-code' || v === 'codex';
+  return v === 'key' || v === 'claude-code' || v === 'codex' || v === 'grok-build';
 }
 
 /**
  * The billing actually in force: the stored value, 'key' when unset or unknown.
- * 'codex' belongs to the OpenAI provider: with any other `provider` it reads as
- * 'key'.
+ * 'codex' belongs to the OpenAI provider, 'grok-build' to xAI: with any other
+ * `provider` they read as 'key'.
  */
 export function effectiveBilling(stored: unknown, provider: string): AiBilling {
   const billing: AiBilling = isAiBilling(stored) ? stored : 'key';
-  return billing === 'codex' && provider !== 'openai' ? 'key' : billing;
+  if (billing === 'codex' && provider !== 'openai') return 'key';
+  if (billing === 'grok-build' && provider !== 'xai') return 'key';
+  return billing;
 }
 
 /**
@@ -575,6 +578,16 @@ export function evaluateAiReadiness(input: {
     };
   }
 
+  // xAI's own Grok Build in the terminal (like 'codex' above).
+  if (provider === 'xai' && billing === 'grok-build') {
+    return {
+      ready: false,
+      code: 'agent-cli',
+      reason:
+        'The assistant runs **Grok Build** in its terminal (Settings > AI), so the built-in assistant is off. Pick another option there to use it.',
+    };
+  }
+
   // The openai-compatible providers: ollama (local), ollama-cloud, openrouter,
   // lmstudio, custom, ...
   if (!endpoint) {
@@ -619,12 +632,12 @@ export function evaluateAiReadiness(input: {
  * Names the free options so the way out is obvious.
  */
 export const AI_PRO_REQUIRED_REASON =
-  'This AI option is a **Tweakable Pro** feature. Without Pro, the assistant can use **OpenAI** (an API key, or the Codex terminal with a ChatGPT plan), **Claude** with an API key, or **Google Gemini**: pick one in **Settings** > **AI**, or register your Pro serial in **Settings** > **License**.';
+  'This AI option is a **Tweakable Pro** feature. Without Pro, the assistant can use **OpenAI** (an API key, or the Codex terminal with a ChatGPT plan), **Claude** with an API key, **Google Gemini**, or **xAI** through the Grok Build terminal with an X Subscription: pick one in **Settings** > **AI**, or register your Pro serial in **Settings** > **License**.';
 
 export function readinessSettingsMessage(code: AiReadinessCode): string {
   switch (code) {
     case 'pro-required':
-      return 'This AI option is a Tweakable Pro feature. Pick OpenAI, Claude with an API key or Google Gemini above, or register your Pro serial in the License section.';
+      return 'This AI option is a Tweakable Pro feature. Pick OpenAI, Claude with an API key, Google Gemini or the Grok Build terminal above, or register your Pro serial in the License section.';
     case 'no-key':
       return 'No API key saved for this provider. Enter your key above and click Save key, then test again.';
     case 'no-model':

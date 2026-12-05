@@ -18,6 +18,7 @@
     AiBilling,
     ClaudePermissionMode,
     CodexModelInfo,
+    GrokModelsInfo,
     TerminalAgent,
   } from '../../src/shell-bridge';
   // Which AI choices need Tweakable Pro: the core's own rule (pure), so the
@@ -38,8 +39,10 @@
   import {
     CLAUDE_CODE_MODEL_ALIASES,
     EFFORT_LEVELS,
+    GROK_PLAN_EFFORT_LEVELS,
     STANDARD_EFFORT_LEVELS,
     effortForModel,
+    grokChoiceDefaults,
     isClaudeCodeModelAlias,
     type EffortLevel,
   } from './agentModels';
@@ -150,8 +153,23 @@
           'Point de terminaison personnalisé (compatible OpenAI)',
         ),
       },
-    ].map((p) => ({ ...p, pro: aiProviderNeedsPro(p.value) })),
+    ].map((p) => ({ ...p, pro: providerNeedsPro(p.value) })),
   );
+
+  /**
+   * The Grok Build terminal can run here: xAI's free way in (ai-pro.ts - its
+   * API key stays Pro).
+   */
+  const grokOffered = $derived(ai.terminalAvailable && !!ai.grokStatus?.supported);
+
+  /**
+   * Does picking this provider need Pro? xAI does not where the Grok Build
+   * terminal is offered (like Anthropic: the Pro option - xAI's API key -
+   * carries its own pill).
+   */
+  function providerNeedsPro(provider: string): boolean {
+    return provider === 'xai' && grokOffered ? false : aiProviderNeedsPro(provider);
+  }
 
   /**
    * The provider dropdown (Settings > AI): open state + the highlighted option
@@ -237,9 +255,12 @@
       return;
     }
     const phrase = billingPhrase(context, billing);
+    // The Grok Build terminal starts on Grok's own default model (empty): the
+    // xAI API's model names (grok-4...) are not the plan's (grok-4.7...); a
+    // Max / Ultra effort moves down to the plan's top level.
     await saveConfig(
       context,
-      { billing },
+      billing === 'grok-build' ? { billing, ...grokChoiceDefaults(panel.config?.effort) } : { billing },
       context.t(
         `Saved. The assistant now uses ${phrase}.`,
         `Enregistré. L'assistant utilise maintenant ${phrase}.`,
@@ -255,14 +276,17 @@
    * write-only; hasKey (from config) shows whether one is saved.
    */
   async function setProvider(provider: string) {
-    if (aiProviderNeedsPro(provider) && !panel.config?.aiPro) {
+    if (providerNeedsPro(provider) && !panel.config?.aiPro) {
       onpro(aiProviders.find((p) => p.value === provider)?.label ?? provider);
       return;
     }
     const label = aiProviders.find((p) => p.value === provider)?.label ?? provider;
+    // xAI without Pro: its free option, the Grok Build terminal (its model
+    // empty = Grok's default for the plan, see setBilling).
+    const grokFree = provider === 'xai' && !panel.config?.aiPro;
     const config = await saveConfig(
       context,
-      { provider },
+      grokFree ? { provider, billing: 'grok-build', ...grokChoiceDefaults(panel.config?.effort) } : { provider },
       context.t(
         `Saved. The AI provider is now ${label}.`,
         `Enregistré. Le fournisseur d'IA est maintenant ${label}.`,
@@ -400,17 +424,58 @@
   }
 
   /**
+   * Grok Build: the signed-in account's models (the core runs `grok models` in
+   * the cage with the user's grok-home - the plan decides the list), plus "Grok
+   * default" (an empty model: Grok picks, best with a plan). Signed out or
+   * unreadable: the free-text field alone (Grok's built-in list then is not
+   * the plan's).
+   */
+  let grokModels = $state<GrokModelsInfo | null>(null);
+  let grokOtherModelPicked = $state(false);
+  const grokSavedModel = $derived((panel.config?.model ?? '').trim());
+  const grokModelList = $derived(
+    ai.grokChosen && !!grokModels?.signedIn && grokModels.models.length > 0,
+  );
+  const grokModelOther = $derived(
+    grokOtherModelPicked ||
+      (grokSavedModel !== '' && !(grokModels?.models.includes(grokSavedModel) ?? false)),
+  );
+  $effect(() => {
+    if (!ai.grokChosen || !ai.grokStatus?.installed) return;
+    const version = ai.grokStatus.version;
+    void window.shell.grokBuild
+      .models()
+      .then((models) => {
+        if (ai.grokStatus?.version === version) grokModels = models;
+      })
+      .catch(() => (grokModels = null));
+  });
+
+  async function pickGrokModel(value: string) {
+    if (value === OTHER_MODEL) {
+      grokOtherModelPicked = true;
+      return;
+    }
+    grokOtherModelPicked = false;
+    // (Not pickModel: "" here is Grok's default.)
+    modelDraft = value;
+    await saveModel();
+  }
+
+  /**
    * The Effort choices: a listed Codex model's own levels; Codex with its
    * default or an unlisted model (levels unknown) the whole scale; every other
    * choice the standard five (+ the saved one when it is outside them - e.g.
    * Codex's Ultra while another AI is chosen, which runs as Max).
    */
   const effortLevels = $derived<readonly EffortLevel[]>(
-    !ai.codexChosen
-      ? STANDARD_EFFORT_LEVELS
-      : codexModelInfo?.efforts.length
-        ? codexModelInfo.efforts
-        : EFFORT_LEVELS,
+    ai.grokChosen
+      ? GROK_PLAN_EFFORT_LEVELS
+      : !ai.codexChosen
+        ? STANDARD_EFFORT_LEVELS
+        : codexModelInfo?.efforts.length
+          ? codexModelInfo.efforts
+          : EFFORT_LEVELS,
   );
   const effortDefault = $derived<EffortLevel>(
     ai.codexChosen && codexModelInfo?.defaultEffort ? codexModelInfo.defaultEffort : 'high',
@@ -419,6 +484,13 @@
   function effortOptionLabel(level: EffortLevel): string {
     const label = effortLabel(context, level);
     if (!effortLevels.includes(level)) {
+      if (ai.grokChosen) {
+        const xhigh = effortLabel(context, 'xhigh');
+        return context.t(
+          `${label} (runs as ${xhigh} in Grok Build)`,
+          `${label} (${xhigh} dans Grok Build)`,
+        );
+      }
       return level === 'ultra' && !ai.codexChosen
         ? context.t('Ultra (Codex only - runs as Max here)', 'Ultra (Codex seulement - Max ici)')
         : context.t(`${label} (not offered by this model)`, `${label} (non offert par ce modèle)`);
@@ -496,6 +568,7 @@
     // keeps the field open.
     claudeOtherModelPicked = false;
     codexOtherModelPicked = false;
+    grokOtherModelPicked = false;
     flashSaved(
       context,
       model
@@ -534,7 +607,7 @@
   const aiLockedChoice = $derived(
     !panel.config
       ? ''
-      : aiProviderNeedsPro(panel.config.provider)
+      : providerNeedsPro(panel.config.provider)
         ? (currentProviderOption?.label ?? panel.config.provider)
         : billingLabel(context, panel.config.billing),
   );
@@ -544,10 +617,16 @@
    * ai.svelte.ts). Only the chosen agent's block shows, so they share one
    * message.
    */
+  function agentStatusOf(agent: TerminalAgent): AgentCliStatus | null {
+    if (agent === 'codex') return ai.codexStatus;
+    if (agent === 'grok-build') return ai.grokStatus;
+    return ai.claudeStatus;
+  }
+
   async function checkAgentUpdate(agent: TerminalAgent): Promise<void> {
     closeToast();
     const name = agentLabel(agent);
-    const shown = agent === 'codex' ? ai.codexStatus : ai.claudeStatus;
+    const shown = agentStatusOf(agent);
     if (shown) setAgentStatus(agent, { ...shown, updating: true });
     const before = shown?.version;
     const st = await agentBridge(agent).checkUpdate();
@@ -582,7 +661,7 @@
 
   async function rollbackAgentVersion(agent: TerminalAgent): Promise<void> {
     closeToast();
-    const prev = (agent === 'codex' ? ai.codexStatus : ai.claudeStatus)?.previous;
+    const prev = agentStatusOf(agent)?.previous;
     const res = await agentBridge(agent).rollback();
     await refreshAgentStatus(agent);
     if (res.ok) {
@@ -692,12 +771,13 @@
   );
 </script>
 
-<!-- A terminal agent's version block in Settings > AI (Claude Code / Codex -
-     agent-updates.ts): the version in use, its channel at the last check, the
-     last test, "Check for updates now" + rollback. -->
+<!-- A terminal agent's version block in Settings > AI (Claude Code / Codex /
+     Grok Build - agent-updates.ts): the version in use, its channel at the last
+     check, the last test, "Check for updates now" + rollback. -->
 {#snippet agentVersion(agent: TerminalAgent, cc: AgentCliStatus)}
   {@const name = agentLabel(agent)}
   {@const codex = agent === 'codex'}
+  {@const grok = agent === 'grok-build'}
   <div class="a-field a-cc-version">
     <span class="a-label">{context.t(`${name} version`, `Version de ${name}`)}</span>
     <ul class="a-cc-facts">
@@ -720,7 +800,9 @@
       <li>
         {codex
           ? context.t('Newest release out for a week:', 'Dernière version publiée depuis une semaine :')
-          : context.t("Anthropic's latest stable:", 'Dernière version stable d’Anthropic :')}
+          : grok
+            ? context.t("xAI's stable version for a week:", 'Version stable de xAI depuis une semaine :')
+            : context.t("Anthropic's latest stable:", 'Dernière version stable d’Anthropic :')}
         {#if cc.latestStable}<strong>{cc.latestStable}</strong>{:else}{context.t(
             'not checked yet',
             'pas encore vérifiée',
@@ -759,7 +841,12 @@
             "Tweakable keeps Codex on OpenAI's releases once they have been out for a week: about once a day it looks for a newer one, tests it in the sandbox before using it, and switches at the next start.",
             'Tweakable garde Codex sur les versions d’OpenAI publiées depuis au moins une semaine : environ une fois par jour, il cherche une version plus récente, la teste dans le bac à sable avant de l’utiliser, et l’adopte au prochain démarrage.',
           )
-        : context.t(
+        : grok
+          ? context.t(
+              "Tweakable keeps Grok Build on xAI's stable version once it has been stable for a week: about once a day it looks for a newer one, tests it in the sandbox before using it, and switches at the next start.",
+              'Tweakable garde Grok Build sur la version stable de xAI une fois qu’elle est stable depuis une semaine : environ une fois par jour, il cherche une version plus récente, la teste dans le bac à sable avant de l’utiliser, et l’adopte au prochain démarrage.',
+            )
+          : context.t(
             "Tweakable keeps Claude Code on Anthropic's stable version: about once a day it looks for a newer one, tests it in the sandbox before using it, and switches at the next start.",
             'Tweakable garde Claude Code sur la version stable d’Anthropic : environ une fois par jour, il cherche une version plus récente, la teste dans le bac à sable avant de l’utiliser, et l’adopte au prochain démarrage.',
           )}
@@ -812,15 +899,21 @@
   </p>
 {/if}
 
-<!-- The beginner's way: the "Connect an AI" screen (ConnectAi.svelte) - three
-     paths with their steps, instead of every provider and billing option below.
--->
+<!-- The beginner's way: the "Connect an AI" screen (ConnectAi.svelte) - its
+     paths with their steps (four, or three where the Grok card is not offered -
+     the same test as App.svelte's connectGrok), instead of every provider and
+     billing option below. -->
 <div class="a-guided">
   <span>
-    {context.t(
-      'Not sure what to choose? The guided setup offers three simple ways, step by step.',
-      'Vous hésitez ? La configuration guidée propose trois façons simples, pas à pas.',
-    )}
+    {grokOffered
+      ? context.t(
+          'Not sure what to choose? The guided setup offers four simple ways, step by step.',
+          'Vous hésitez ? La configuration guidée propose quatre façons simples, pas à pas.',
+        )
+      : context.t(
+          'Not sure what to choose? The guided setup offers three simple ways, step by step.',
+          'Vous hésitez ? La configuration guidée propose trois façons simples, pas à pas.',
+        )}
   </span>
   <button class="a-btn a-btn-ghost" type="button" onclick={onguidedsetup}>
     {context.t('Guided setup', 'Configuration guidée')}
@@ -1068,7 +1161,53 @@
       {/if}
     {/if}
   {/if}
-  {#if !ai.codexChosen}
+  {#if panel.config?.provider === 'xai' && (grokOffered || ai.grokChosen)}
+    {#key billingRenderKey}
+    <div class="a-field">
+      <span class="a-label">{context.t('Billing', 'Facturation')}</span>
+      <!-- xAI's own Grok Build in a terminal that replaces the chat - an X
+           Subscription plan's way in, free in Tweakable (ai-pro.ts). Where the
+           core offers it; xAI's API key stays a Pro choice. -->
+      <label
+        ><input
+          type="radio"
+          name="billing"
+          checked={panel.config?.billing === 'grok-build'}
+          onchange={() => setBilling('grok-build')} />
+        {context.t(
+          'Grok Build terminal (allow X Subscription plan)',
+          "Terminal Grok Build (permet le forfait de l'abonnement X)",
+        )}</label
+      >
+      <label
+        ><input
+          type="radio"
+          name="billing"
+          checked={panel.config?.billing !== 'grok-build'}
+          onchange={() => setBilling('key')} />
+        {context.t('Use my own API key', 'Utiliser ma propre clé API')}
+        {#if !panel.config?.aiPro}<span class="a-pro-pill">Pro</span>{/if}</label
+      >
+    </div>
+    {/key}
+    {#if ai.grokChosen}
+      <p class="a-help">
+        {ai.terminalAvailable
+          ? context.t(
+              "The assistant panel runs Grok Build, xAI's own program, in the app folder instead of the chat. Sign in inside it with your xAI account (an X Subscription plan). Pick another option above to go back to the chat.",
+              "Le panneau de l'assistant exécute Grok Build, le programme de xAI, dans le dossier de l'application à la place de la discussion. Connectez-vous dans Grok Build avec votre compte xAI (un forfait de l'abonnement X). Choisissez une autre option ci-dessus pour revenir à la discussion.",
+            )
+          : context.t(
+              'The Grok Build terminal is not available on this system yet. Pick another option above to use the assistant.',
+              "Le terminal Grok Build n'est pas encore disponible sur ce système. Choisissez une autre option ci-dessus pour utiliser l'assistant.",
+            )}
+      </p>
+      {#if grokOffered && ai.grokStatus}
+        {@render agentVersion('grok-build', ai.grokStatus)}
+      {/if}
+    {/if}
+  {/if}
+  {#if !ai.codexChosen && !ai.grokChosen}
   <!-- The custom OpenAI-compatible endpoint: its server URL (the presets use
        their fixed endpoint). -->
   {#if panel.config?.provider === 'openai-compatible'}
@@ -1164,6 +1303,40 @@
       <option value={OTHER_MODEL}
         >{context.t('Other model name...', 'Autre nom de modèle...')}</option>
     </select>
+  {:else if grokModelList}
+    <!-- Grok Build gets the model through its -m flag. The signed-in account's
+         list (a caged `grok models`) fills the dropdown, + its default (no -m)
+         and "Other" for a name it does not list. -->
+    <p class="a-help">
+      {context.t(
+        'Passed to Grok Build when it starts. The list comes from Grok itself (the models of your plan); "Grok default" lets Grok choose, the best choice with a plan. Changes apply at the next start (New chat restarts it); inside Grok Build, /model changes it too.',
+        "Transmis à Grok Build au démarrage. La liste vient de Grok lui-même (les modèles de votre forfait) ; « Défaut de Grok » laisse Grok choisir, le meilleur choix avec un forfait. Les changements s'appliquent au prochain démarrage (Nouvelle discussion le redémarre) ; dans Grok Build, /model le change aussi.",
+      )}
+    </p>
+    <select
+      class="a-input"
+      aria-label={context.t('Grok Build model', 'Modèle de Grok Build')}
+      value={grokModelOther ? OTHER_MODEL : grokSavedModel}
+      onchange={(e) => pickGrokModel(e.currentTarget.value)}>
+      <option value=""
+        >{context.t('Grok default (recommended)', 'Défaut de Grok (recommandé)')}{grokModels?.defaultModel
+          ? ` - ${grokModels.defaultModel}`
+          : ''}</option>
+      {#each grokModels?.models ?? [] as m}
+        <option value={m}>{m}</option>
+      {/each}
+      <option value={OTHER_MODEL}
+        >{context.t('Other model name...', 'Autre nom de modèle...')}</option>
+    </select>
+  {:else if ai.grokChosen}
+    <!-- No list (not installed or not signed in yet, or unreadable): the
+         free-text field alone. -->
+    <p class="a-help">
+      {context.t(
+        "Passed to Grok Build when it starts. Leave it empty to use Grok's default model (best with a plan). Once you have signed in inside Grok Build, your plan's models are listed here. Changes apply at the next start (New chat restarts it); inside Grok Build, /model changes it too.",
+        "Transmis à Grok Build au démarrage. Laissez-le vide pour utiliser le modèle par défaut de Grok (le meilleur choix avec un forfait). Une fois connecté dans Grok Build, les modèles de votre forfait sont listés ici. Les changements s'appliquent au prochain démarrage (Nouvelle discussion le redémarre) ; dans Grok Build, /model le change aussi.",
+      )}
+    </p>
   {:else if ai.codexChosen}
     <!-- Codex gets the model through its -m flag (none = Codex's own default).
          No list (Codex not installed yet, or its catalog unreadable): the
@@ -1256,7 +1429,13 @@
     </button>
   {/if}
   {#if modelStatus}<span class="a-help a-model-status">{modelStatus}</span>{/if}
-  {#if ai.claudeCodeChosen ? claudeModelOther : codexModelList ? codexModelOther : true}
+  {#if ai.claudeCodeChosen
+    ? claudeModelOther
+    : codexModelList
+      ? codexModelOther
+      : grokModelList
+        ? grokModelOther
+        : true}
     <input
       class="a-input"
       aria-label={context.t('Model name', 'Nom du modèle')}
@@ -1265,7 +1444,7 @@
     <div class="a-btn-row">
       <button class="a-btn" type="button" onclick={saveModel}
         >{context.t('Save model', 'Enregistrer le modèle')}</button>
-      {#if !ai.claudeCodeChosen && !ai.codexChosen}
+      {#if !ai.claudeCodeChosen && !ai.codexChosen && !ai.grokChosen}
         <button
           class="a-btn a-btn-ghost"
           type="button"
@@ -1297,6 +1476,12 @@
       >{context.t(
         'Passed to Claude Code when it starts (--effort); changes apply at the next start.',
         "Transmis à Claude Code au démarrage (--effort) ; les changements s'appliquent au prochain démarrage.",
+      )}</span>
+  {:else if ai.grokChosen}
+    <span class="a-help"
+      >{context.t(
+        'Passed to Grok Build when it starts (--reasoning-effort); changes apply at the next start. These are the levels of the plan models; one that lacks a level (Grok 4.5 has no Extra high) runs at its own default.',
+        "Transmis à Grok Build au démarrage (--reasoning-effort) ; les changements s'appliquent au prochain démarrage. Ce sont les niveaux des modèles du forfait ; un modèle sans ce niveau (Grok 4.5 n'a pas Très élevé) utilise son niveau par défaut.",
       )}</span>
   {:else if ai.codexChosen && codexModelInfo?.efforts.length}
     <span class="a-help"

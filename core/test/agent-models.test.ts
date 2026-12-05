@@ -14,6 +14,7 @@ import {
   EFFORT_LEVELS,
   STANDARD_EFFORT_LEVELS,
   effortForModel,
+  grokChoiceDefaults,
   isClaudeCodeModelAlias,
 } from '../shell/src/agentModels.ts';
 import { EFFORTS } from '../src/model-factory.ts';
@@ -42,4 +43,13 @@ test('effortForModel: kept when supported, else the nearest level below, else th
   assert.equal(effortForModel('low', ['medium', 'high']), 'medium');
   // Nothing known about the model's levels: unchanged.
   assert.equal(effortForModel('max', []), 'max');
+});
+
+test("grokChoiceDefaults: Grok's own default model, the effort within its plan's levels", () => {
+  // Settings > AI and the "Connect an AI" screen save the same choice.
+  assert.deepEqual(grokChoiceDefaults('medium'), { model: '', effort: 'medium' });
+  assert.deepEqual(grokChoiceDefaults('max'), { model: '', effort: 'xhigh' });
+  assert.deepEqual(grokChoiceDefaults('ultra'), { model: '', effort: 'xhigh' });
+  // Nothing saved yet: the panel's default, high.
+  assert.deepEqual(grokChoiceDefaults(undefined), { model: '', effort: 'high' });
 });

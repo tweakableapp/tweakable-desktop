@@ -85,6 +85,8 @@ test('billingLabel / billingPhrase: the name, and the words inside "The assistan
   assert.equal(billingLabel(en, 'codex'), 'The Codex terminal');
   assert.equal(billingLabel(fr, 'key'), 'Votre propre clé API');
   assert.equal(billingPhrase(en, 'codex'), 'the Codex terminal');
+  assert.equal(billingLabel(en, 'grok-build'), 'The Grok Build terminal');
+  assert.equal(billingPhrase(fr, 'grok-build'), 'le terminal Grok Build');
   assert.equal(billingPhrase(en, 'key'), 'your own API key');
   assert.equal(billingPhrase(fr, 'claude-code'), 'le terminal Claude Code');
 });
@@ -99,5 +101,6 @@ test('effortLabel, claudeAliasLabel, agentLabel', () => {
   assert.equal(claudeAliasLabel(fr, 'fable'), 'Fable - le plus récent Fable');
   assert.equal(claudeAliasLabel(en, 'claude-opus-5-5'), 'claude-opus-5-5');
   assert.equal(agentLabel('codex'), 'Codex');
+  assert.equal(agentLabel('grok-build'), 'Grok Build');
   assert.equal(agentLabel('claude-code'), 'Claude Code');
 });

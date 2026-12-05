@@ -20,7 +20,10 @@
 //     hook channel) still opens from a shimmed caged node - the shim's LOCAL\
 //     rewrite falls back to the global name - while a bridge made for ANOTHER
 //     container stays refused (the fallback widens nothing). Without the
-//     fallback, the first case fails with ENOENT.
+//     fallback, the first case fails with ENOENT;
+//   - an x64 and an Any CPU .NET program (both emulated x64 on Windows on
+//     ARM) run caged with the shim built for their CPU, and so does the
+//     ARM64 node they start (cage-pipe-shim/shim-pick.h).
 // Skips off Windows or without the prebuilt helper + shim / the bundled node.
 //==============================================================================
 
@@ -30,7 +33,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   ensureWinCoreGrant,
@@ -165,6 +168,69 @@ console.log('CHILD status=' + r.status + ' out=' + r.stdout);
   }
   assert.equal(ended, false, `without the shim the piped spawn must hang: ${r.out()}`);
   assert.doesNotMatch(r.out(), /CHILD status=0/);
+});
+
+/**
+ * A C# launcher: runs its first argument with the others (each quoted), its
+ * output piped back, and prints that output after "LAUNCHER".
+ */
+const LAUNCHER_CS = `using System;
+using System.Diagnostics;
+using System.Linq;
+static class Launcher {
+  static int Main(string[] a) {
+    var psi = new ProcessStartInfo(a[0], string.Join(" ", a.Skip(1).Select(s => "\\"" + s + "\\"")));
+    psi.UseShellExecute = false;
+    psi.RedirectStandardOutput = true;
+    using (var p = Process.Start(psi)) {
+      Console.Write("LAUNCHER " + p.StandardOutput.ReadToEnd());
+      p.WaitForExit();
+      return p.ExitCode;
+    }
+  }
+}
+`;
+
+test('e2e (Windows): an x64 and an Any CPU program get the shim of their own CPU, and so do their children', async (t) => {
+  const why = skipReason();
+  if (why) return t.skip(why);
+  const netfx = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'Microsoft.NET');
+  const csc = ['Framework64', 'Framework']
+    .map((d) => path.join(netfx, d, 'v4.0.30319', 'csc.exe'))
+    .find((f) => fs.existsSync(f));
+  if (!csc) return t.skip('no C# compiler (.NET Framework 4) on this Windows');
+  const work = tmpWork(t, 'tw-wshim-arch-');
+  const source = path.join(work, 'launcher.cs');
+  fs.writeFileSync(source, LAUNCHER_CS);
+  const script = path.join(work, 'spawn.cjs');
+  fs.writeFileSync(
+    script,
+    `const { spawnSync } = require('node:child_process');
+const r = spawnSync(process.execPath, ['-e', 'process.stdout.write("child-ok")'], { stdio: 'pipe', timeout: 20000 });
+console.log('CHILD status=' + r.status + ' out=' + r.stdout);
+`,
+  );
+  const [node, nodeArgs] = nodeCmd(script);
+  // On Windows on ARM both launchers run as emulated x64 (Windows starts an
+  // Any CPU .NET program as x64): an ARM64 shim in them kills them at load
+  // (0xC000007B), and the ARM64 node they start needs the ARM64 one back
+  // (without a shim its piped spawn hangs, here until the 20 s timeout). On
+  // x64 Windows the same runs are all native.
+  for (const platform of ['anycpu', 'x64']) {
+    const exe = path.join(work, `launcher-${platform}.exe`);
+    const c = spawnSync(csc, ['-nologo', `-platform:${platform}`, `-out:${exe}`, source], {
+      encoding: 'utf8',
+    });
+    assert.equal(c.status, 0, `csc: ${c.stdout}${c.stderr}`);
+    const r = collect(
+      spawnConfined(coreRoot, scopeFor(work), exe, [node, ...nodeArgs], {
+        cwd: work,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      }),
+    );
+    assert.equal(await r.exit, 0, `${platform}: ${r.out()}`);
+    assert.match(r.out(), /LAUNCHER CHILD status=0 out=child-ok/, platform);
+  }
 });
 
 test('e2e (Windows): with the shim the parent folders read as empty, and the cage still holds', async (t) => {

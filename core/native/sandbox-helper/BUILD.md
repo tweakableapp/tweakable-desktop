@@ -310,14 +310,15 @@ never mistaken for a launch failure, and a crashed `--try-*` probe reads as deni
 
 - **Tier 1 (shipped):** `x64` and `arm64` (Windows on ARM) - the pair Electron targets on Windows. They
   land in `prebuilt/win-x64/` and `prebuilt/win-arm64/` (`sandbox-helper.exe` + `cage-pipe-shim.dll`,
-  the exact paths `src/sandbox.ts` looks up by `process.arch`).
+  the exact paths `src/sandbox.ts` looks up by `process.arch`), plus `win-arm64/cage-pipe-shim-x64.dll`
+  for the x64 programs Windows on ARM emulates ("The cage-pipe-shim" below).
 - **Tier 2 (build yourself):** anything else. AppContainer / LPAC is a Win32 API, so the same source
   compiles wherever the Windows 10 1703+ SDK is available.
 
 ## Prerequisites
 
 - Windows, with the **MSVC Build Tools** and a **Windows 10 SDK (1703 or later)**. The shipped binaries
-  are built with MSVC 17.14 (`cl` 19.44.35228).
+  are built with MSVC 17.14 (`cl` 19.44.35229).
 - For `arm64`: also the MSVC "ARM64 build tools" (the vcvarsall `amd64_arm64` cross toolset), so an x64
   machine can cross-compile.
 - The vendored **Microsoft Detours** source in [`../detours/`](../detours/VENDORED.md) (in the tree;
@@ -351,6 +352,11 @@ cl /nologo /W3 /O1 /MT /Brepro /DUNICODE /D_UNICODE /I..\detours\src /Fe:prebuil
 cl /nologo /W3 /O1 /MT /LD /EHsc /Brepro /DUNICODE /D_UNICODE /I..\detours\src /Fe:<obj>\cage-pipe-shim.dll ^
    ..\cage-pipe-shim\cage-pipe-shim.cpp <obj>\*.obj /link advapi32.lib user32.lib /Brepro
 ```
+
+For `-Arch arm64` the script then runs steps 1 and 3 again with the **x64** toolset (its own vcvars,
+`arm64_amd64` or `amd64`, and its own temp folders) and copies that DLL to
+`prebuilt\win-arm64\cage-pipe-shim-x64.dll` - byte-identical to `win-x64\cage-pipe-shim.dll` under the
+same `cl`.
 
 The script then prints the `cl` version, checks that both files are PE images for the target CPU, runs
 `sandbox-helper.exe --check` (skipped on a cross build: a foreign-ISA binary cannot run on the build
@@ -472,8 +478,17 @@ AppContainer:
   denial; nothing of the real folder is shown. The helper passes the roots and the stand-in
   (`CAGE_SHIM_ROOTS` / `CAGE_SHIM_EMPTY`).
 - **No package identity** (`GetCurrentPackage*` -> none): Electron must not take its Store-app path.
-- A child it cannot go into (32-bit, another architecture) runs **without** it rather than not at all
-  (Detours' own `DetourCreateProcessWithDllEx` would kill it; its rundll32 fallback is not shipped).
+- **The DLL of the CPU each process runs as.** Windows on ARM runs x64 programs emulated (a .NET "Any
+  CPU" program too: Windows starts it as x64), and an ARM64 DLL in one kills it at load (`0xC000007B`).
+  So `prebuilt/win-arm64/` also ships `cage-pipe-shim-x64.dll` (the same source built by the x64
+  toolset), and both injectors pick per process the DLL of that folder whose PE machine is the one the
+  process runs as (`ProcessMachineTypeInfo`; [`../cage-pipe-shim/shim-pick.h`](../cage-pipe-shim/shim-pick.h)):
+  an x64 program gets the x64 shim, the ARM64 node it starts gets the ARM64 one back. An "Any CPU"
+  program also needs the one Detours patch ([`../detours/VENDORED.md`](../detours/VENDORED.md)). A child
+  no shipped DLL fits (32-bit) runs **without** it rather than not at all (Detours' own
+  `DetourCreateProcessWithDllEx` would kill it; its rundll32 fallback is not shipped).
+  `test/sandbox-win-shim.test.ts` covers it (an x64 and an Any CPU launcher starting a node that spawns
+  with piped stdio; the binaries before this fix fail it with `0xC000007B`).
 - Its own path reaches children as ANSI (Detours' `LoadLibraryA`): a path the ANSI code page cannot
   spell goes as its 8.3 short name; the helper refuses a `--shim` path with neither.
 

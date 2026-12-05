@@ -4,19 +4,20 @@
 <script lang="ts">
   //============================================================================
   // The embedded agent terminal: an xterm.js view of a pty the core hosts
-  // (terminal-preview.ts), in the app's work tree - how the user's own Claude
-  // or ChatGPT plan drives the assistant. It runs a coding-agent CLI and
-  // nothing else (never a plain shell): Anthropic's unmodified Claude Code or
-  // OpenAI's unmodified Codex (`agent` - a private copy the core installs on
-  // first use, after the consent card below - claude-code.ts, codex.ts). Caged;
+  // (terminal-preview.ts), in the app's work tree - how the user's own Claude,
+  // ChatGPT or X Subscription plan drives the assistant. It runs a coding-agent
+  // CLI and nothing else (never a plain shell): Anthropic's unmodified Claude
+  // Code, OpenAI's unmodified Codex or xAI's unmodified Grok Build (`agent` - a
+  // private copy the core installs on first use, after the consent card below
+  // - claude-code.ts, codex.ts, grok.ts). Caged;
   // the Unconfined level (or a dev launch on a platform without a cage) runs it
   // uncaged, which the panel then warns about.
   // Only bytes cross the shell bridge; the renderer stays caged.
   //
-  // Shown while Settings > AI has "Claude Code terminal" or "Codex terminal"
-  // selected (ai.svelte.ts terminalMode) - it replaces the chat until the user
-  // picks another option there; unmounting it stops the agent (App.svelte
-  // remounts it when the agent changes).
+  // Shown while Settings > AI has "Claude Code terminal", "Codex terminal" or
+  // "Grok Build terminal" selected (ai.svelte.ts terminalMode) - it replaces
+  // the chat until the user picks another option there; unmounting it stops the
+  // agent (App.svelte remounts it when the agent changes).
   // Exit: the panel stays, with the last output and a Start button over it (a
   // clean `/exit` too - the user leaves this mode in Settings, not by quitting
   // the agent), so a crash or a failed start stays readable. No Restart button:
@@ -35,6 +36,7 @@
   import '@xterm/xterm/css/xterm.css';
   import { getAssistantContext } from './context.svelte';
   import { ai } from './ai.svelte';
+  import { agentLabel } from './ai-text';
   import { claudeAdminExplanation, claudeAdminFailure } from './claudeAdmin';
   import { panel } from './panel.svelte';
   import type { TerminalAgent, TerminalAttachResult } from '../../src/shell-bridge';
@@ -51,19 +53,21 @@
    * The agent's name in the panel's messages (a product name: the same in every
    * language).
    */
-  const agentName = $derived(agent === 'codex' ? 'Codex' : 'Claude Code');
+  const agentName = $derived(agentLabel(agent));
   /**
-   * Its install state + install, through the core (the Claude Code / Codex
-   * bridges answer alike).
+   * Its install state + install, through the core (the Claude Code / Codex /
+   * Grok Build bridges answer alike).
    */
-  const agentStatus = (): Promise<{ supported: boolean; installed: boolean; version: string }> =>
-    agent === 'codex' ? window.shell.codex.status() : window.shell.claudeCode.status();
-  const agentInstall = () =>
-    agent === 'codex' ? window.shell.codex.install() : window.shell.claudeCode.install();
-  const onAgentInstallOutput = (cb: (text: string) => void) =>
+  const bridge = () =>
     agent === 'codex'
-      ? window.shell.codex.onInstallOutput(cb)
-      : window.shell.claudeCode.onInstallOutput(cb);
+      ? window.shell.codex
+      : agent === 'grok-build'
+        ? window.shell.grokBuild
+        : window.shell.claudeCode;
+  const agentStatus = (): Promise<{ supported: boolean; installed: boolean; version: string }> =>
+    bridge().status();
+  const agentInstall = () => bridge().install();
+  const onAgentInstallOutput = (cb: (text: string) => void) => bridge().onInstallOutput(cb);
   let hostEl: HTMLDivElement;
   let term: Terminal | null = null;
   let fit: FitAddon | null = null;
@@ -252,8 +256,11 @@
   /**
    * The assistant toolbar's New chat / History in this mode: a fresh agent
    * session, or the agent's own picker of its past sessions here (Claude Code's
-   * `--resume`, `codex resume`). Both restart the agent (the current session
-   * stays in its history, so History brings it back).
+   * `--resume`, `codex resume`; Grok Build has none: its last conversation
+   * here, `--resume <id>` - else `--continue` -, and its own /resume picker
+   * inside, grok.ts grokLastPromptedSession). Both restart the
+   * agent (the current session stays in its history, so History brings it
+   * back).
    */
   export function newSession(): void {
     restart(false);
@@ -646,10 +653,10 @@
       <div class="a-term-card">
         {#if installPhase === 'unsupported'}
           <p>
-            {agent === 'codex'
+            {agent === 'codex' || agent === 'grok-build'
               ? context.t(
-                  'Codex is not available on this system yet.',
-                  "Codex n'est pas encore disponible sur ce système.",
+                  `${agentName} is not available on this system yet.`,
+                  `${agentName} n'est pas encore disponible sur ce système.`,
                 )
               : context.t(
                   'Claude Code is not available on this platform.',
@@ -683,6 +690,28 @@
             {context.t(
               "You then sign in with your own ChatGPT account (or an OpenAI API key) inside Codex. OpenAI's terms apply.",
               "Vous vous connectez ensuite avec votre propre compte ChatGPT (ou une clé API OpenAI) dans Codex. Les conditions d'OpenAI s'appliquent.",
+            )}
+          </p>
+        {:else if agent === 'grok-build'}
+          <h3>
+            {context.t('Use your X Subscription', 'Utiliser votre abonnement X')}
+          </h3>
+          <p>
+            {context.t(
+              `This runs Grok Build, xAI's own program. Tweakable will download Grok Build ${agentVersion} from xAI (about 60 MB, about 200 MB once unpacked) into its own folder and checks it before using it: it is not added to your PATH and does not touch your own Grok settings. Tweakable then keeps it on xAI's stable version, testing each new version before using it.`,
+              `Ceci exécute Grok Build, le programme de xAI. Tweakable va télécharger Grok Build ${agentVersion} depuis xAI (environ 60 Mo, environ 200 Mo une fois décompressé) dans son propre dossier et le vérifie avant de l'utiliser : il n'est pas ajouté à votre PATH et ne touche pas à vos propres réglages Grok. Tweakable le garde ensuite sur la version stable de xAI, en testant chaque nouvelle version avant de l'utiliser.`,
+            )}
+          </p>
+          <p>
+            {context.t(
+              "You then sign in with your own xAI account inside Grok Build: every paid X Subscription plan includes it, the free plan allows limited use. xAI's terms apply.",
+              "Vous vous connectez ensuite avec votre propre compte xAI dans Grok Build : chaque forfait payant de l'abonnement X l'inclut, le forfait gratuit permet un usage limité. Les conditions de xAI s'appliquent.",
+            )}
+          </p>
+          <p>
+            {context.t(
+              'Grok Build may ask whether to share your coding data with xAI to improve Grok (off unless you opt in); you can change it at any time inside Grok Build with /privacy.',
+              "Grok Build peut vous demander si vous partagez vos données de code avec xAI pour améliorer Grok (désactivé sauf si vous acceptez) ; vous pouvez changer ce choix à tout moment dans Grok Build avec /privacy.",
             )}
           </p>
         {:else}

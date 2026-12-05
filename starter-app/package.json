@@ -1,6 +1,6 @@
 {
   "name": "tweakable-desktop-starter-app-sveltekit",
-  "version": "1.25.113",
+  "version": "1.25.114",
   "private": true,
   "type": "module",
   "description": "Tweakable starter app (SvelteKit): a small notes app with its own Node backend and SQLite database, and its own Electron main process. Reshaped from the inside by the Tweakable assistant.",

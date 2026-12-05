@@ -275,6 +275,85 @@ export function macAgentDeveloperBin(developerDir: string | null | undefined): s
   return developerDir ? path.join(developerDir, 'usr', 'bin') : null;
 }
 
+// ---- Signing in OUTSIDE the cage (macOS) ------------------------------------
+// Codex and Grok open the browser themselves through LaunchServices, which
+// crashes them inside the cage (SIGSEGV - measured with both). So a caged agent
+// that is signed out first runs its OWN sign-in command UNCAGED, in a fresh
+// core-owned folder (<dataRoot>/<prefix>*: nothing the agent could have written
+// is read), and the core then MOVES the login file it wrote into the agent's
+// config folder (never reading it). codex.ts / grok.ts hold each one's command.
+
+/**
+ * Remove the sign-in folders (<dataRoot>/<prefix>*) a core left behind when it
+ * quit during a sign-in - only past `maxAgeMs`, so another core's (sharing the
+ * data root) running sign-in is never touched. Returns the folders removed.
+ */
+export function removeStaleLoginDirs(
+  dataRoot: string,
+  prefix: string,
+  now: number = Date.now(),
+  maxAgeMs: number = 60 * 60 * 1000,
+): string[] {
+  const removed: string[] = [];
+  let names: string[];
+  try {
+    names = fs.readdirSync(dataRoot);
+  } catch {
+    return removed;
+  }
+  for (const name of names) {
+    if (!name.startsWith(prefix)) continue;
+    const dir = path.join(dataRoot, name);
+    try {
+      const st = fs.lstatSync(dir);
+      if (!st.isDirectory() || now - st.mtimeMs < maxAgeMs) continue;
+      fs.rmSync(dir, { recursive: true, force: true });
+      removed.push(dir);
+    } catch {
+      /* gone meanwhile */
+    }
+  }
+  return removed;
+}
+
+/**
+ * Move a finished sign-in's login file (`fileName` in `loginHome`) into the
+ * agent's config folder: true when there was one (a plain file - a symlink or
+ * nothing = no move). The core never reads it; an older login there is
+ * replaced; owner-only. `loginHome` is removed either way.
+ */
+export function moveLoginFile(loginHome: string, configDir: string, fileName: string): boolean {
+  const from = path.join(loginHome, fileName);
+  try {
+    if (!fs.lstatSync(from).isFile()) return false;
+    fs.mkdirSync(configDir, { recursive: true });
+    const to = path.join(configDir, fileName);
+    try {
+      fs.renameSync(from, to);
+    } catch {
+      // Another volume: copy, then drop the original.
+      fs.copyFileSync(from, to);
+    }
+    fs.chmodSync(to, 0o600);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    fs.rmSync(loginHome, { recursive: true, force: true });
+  }
+}
+
+/**
+ * What a keystroke means at the panel's "Press Enter to sign in" prompt (the
+ * sign-in opens the browser at once, so the panel asks first): 'go' (Enter),
+ * 'cancel' (Ctrl+C), else null (ignored).
+ */
+export function signInPromptKey(data: string): 'go' | 'cancel' | null {
+  if (data.includes('\x03')) return 'cancel';
+  if (/[\r\n]/.test(data)) return 'go';
+  return null;
+}
+
 /**
  * The env additions for a caged agent CLI: the egress broker's proxy vars (its
  * only network path), the agent's run scratch as HOME / TMP (the user's home is

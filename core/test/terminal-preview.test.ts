@@ -24,6 +24,7 @@ import {
   startTerminal,
   terminalEnv,
   terminalOffered,
+  TERMINAL_CLEAR,
   TERMINAL_MODE_RESET,
   withPathFirst,
   MAX_COLS,
@@ -222,4 +223,8 @@ test('TERMINAL_MODE_RESET turns off every mouse / focus / paste mode a previous 
     .filter((seq) => /^\d+h/.test(seq))
     .map((seq) => seq.slice(0, seq.indexOf('h')));
   assert.deepEqual(turnedOn, ['25'], 'turns nothing on but the cursor');
+});
+
+test('TERMINAL_CLEAR (after a sign-in run): cursor home, screen + scrollback cleared, nothing else', () => {
+  assert.equal(TERMINAL_CLEAR, '\x1b[H\x1b[2J\x1b[3J');
 });

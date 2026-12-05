@@ -46,6 +46,12 @@ export interface CheckLaunch {
    * Called once the run is over (e.g. a pipe bridge started for it).
    */
   cleanup?: () => void;
+  /**
+   * The port the program reaches the fake API on, when it is not the fake's
+   * own (Windows: the in-cage forwarder's - an AppContainer cannot reach the
+   * host's loopback). The check then points the program's config at it.
+   */
+  apiPort?: number;
 }
 
 /**
@@ -61,6 +67,11 @@ export function judgeCheck(run: {
   instructionsMarker: string;
   instructionsVia: string;
   contextMarker: string;
+  /**
+   * Which hook carries the context, for the failure message (default: the
+   * prompt hook; Grok: PreToolUse).
+   */
+  contextVia?: string;
 }): CheckResult {
   const tail = run.output.trim().split('\n').slice(-3).join(' | ').slice(0, 400);
   if (run.code !== 0) return { ok: false, detail: `exited with code ${run.code}: ${tail}` };
@@ -73,7 +84,10 @@ export function judgeCheck(run: {
     return { ok: false, detail: `our instructions (${run.instructionsVia}) were not sent` };
   }
   if (!prompt.includes(run.contextMarker)) {
-    return { ok: false, detail: "the prompt hook's additional context was not sent" };
+    return {
+      ok: false,
+      detail: `the ${run.contextVia ?? 'prompt'} hook's additional context was not sent`,
+    };
   }
   for (const event of ['UserPromptSubmit', 'Stop']) {
     if (!run.events.includes(event)) return { ok: false, detail: `the ${event} hook never fired` };

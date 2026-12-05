@@ -19,9 +19,20 @@ const net = require('node:net');
  */
 const DEFAULTS = {
   /**
-   * give the backend this long to answer before declaring failure
+   * give the built server this long to answer before declaring failure
    */
   healthTimeoutMs: 20_000,
+  /**
+   * the dev server's gate: its FIRST answer renders the whole page through
+   * Vite (measured 17-26 s for a big app on a slow machine, after a cold
+   * dependency re-optimization), so it gets far longer - still under the
+   * core's 150 s wait for a throwaway copy's window
+   */
+  devHealthTimeoutMs: 120_000,
+  /**
+   * how long ONE try of the built server may take to answer
+   */
+  healthTryMs: 1_500,
   /**
    * how often to re-probe while waiting
    */
@@ -57,12 +68,12 @@ function freeLoopbackPort() {
 }
 
 /**
- * Poll `probe` (an async () => boolean) until it succeeds or the deadline
- * passes. Returns true the moment the probe first succeeds, false if the
- * timeout elapses first. The clock (`now`) and `delay` are injected (defaulting
- * to the real ones) so tests drive it with a fake clock and get a
- * deterministic, instant result. main.cjs's waitHealthy wraps it with its ping
- * probe.
+ * Poll `probe` (an async (leftMs) => boolean, given the time left before the
+ * deadline) until it succeeds or the deadline passes. Returns true the moment
+ * the probe first succeeds, false if the timeout elapses first. The clock
+ * (`now`) and `delay` are injected (defaulting to the real ones) so tests drive
+ * it with a fake clock and get a deterministic, instant result. main.cjs's
+ * waitHealthy wraps it with its ping probe.
  */
 async function waitUntilHealthy(probe, opts = {}) {
   const timeoutMs = opts.timeoutMs ?? DEFAULTS.healthTimeoutMs;
@@ -71,10 +82,29 @@ async function waitUntilHealthy(probe, opts = {}) {
   const now = opts.now ?? Date.now;
   const deadline = now() + timeoutMs;
   while (now() < deadline) {
-    if (await probe()) return true;
+    if (await probe(deadline - now())) return true;
     await delay(pollMs);
   }
   return false;
+}
+
+/**
+ * The health gate for the server being started ('vite-dev' or
+ * 'adapter-node', main.cjs's servingKind): its total time and how long one
+ * try may wait for an answer, given the time left. The built server answers
+ * in milliseconds, so a short try is retried. The dev server's first answer
+ * is a full render: a short try could never see it, so one try may wait for
+ * all the time left. A port nobody listens on yet still fails at once, so
+ * the gate keeps polling until the dev server is up.
+ */
+function healthGate(servingKind, defaults = DEFAULTS) {
+  if (servingKind === 'vite-dev') {
+    return {
+      timeoutMs: defaults.devHealthTimeoutMs,
+      tryMs: (leftMs) => Math.max(1, leftMs),
+    };
+  }
+  return { timeoutMs: defaults.healthTimeoutMs, tryMs: () => defaults.healthTryMs };
 }
 
 /**
@@ -98,6 +128,7 @@ module.exports = {
   DEFAULTS,
   freeLoopbackPort,
   waitUntilHealthy,
+  healthGate,
   crashRetriesExhausted,
   crashBackoffMs,
 };

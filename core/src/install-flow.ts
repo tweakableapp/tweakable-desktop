@@ -1761,6 +1761,23 @@ function ensureBundledStarterInstalled(): void {
 }
 
 /**
+ * A `--app=<appSlug>` launch of an app that is not installed: neither a copy
+ * nor its template is there (resolveAppDir).
+ */
+export class AppNotInstalledError extends Error {
+  /**
+   * The app the launch asked for.
+   */
+  readonly appSlug: string;
+
+  constructor(appSlug: string, templateDir: string) {
+    super(`"${appSlug}" is not installed: no copy of it and no template at ${templateDir}`);
+    this.name = 'AppNotInstalledError';
+    this.appSlug = appSlug;
+  }
+}
+
+/**
  * The app payload (SOURCE work tree) the core builds + spawns. Resolution
  * precedence (app-location.ts):
  * KIT_APP_DIR (dev, set by the developer's launch) -> --app-dir=<path>
@@ -1771,7 +1788,8 @@ function ensureBundledStarterInstalled(): void {
  * app runs ONE copy (pickAppCopy - `main` wins; there is no picker). An
  * identity-bound `--app=<appSlug>` launch that finds NONE silently re-creates
  * the initial `main` copy from the template, exactly as the installer lays it
- * down (zero-copy self-heal); a bare packaged launch opens the one installed
+ * down (zero-copy self-heal) - or, with no template either, throws
+ * AppNotInstalledError; a bare packaged launch opens the one installed
  * app, else the starter, else stays a hard error.
  */
 export async function resolveAppDir(): Promise<{ dir: string; source: AppDirSource }> {
@@ -1815,6 +1833,12 @@ export async function resolveAppDir(): Promise<{ dir: string; source: AppDirSour
     );
   }
   if (decision.kind === 'ambiguous') throw new Error(ambiguousLaunchMessage(decision.apps));
+  // No copy AND no template: the app is not installed (any more) - a stale
+  // shortcut or "start at login" entry started this launch. Nothing to
+  // re-create from; the caller says so (and cleans the login entry).
+  if (!fs.existsSync(path.join(decision.create.templateDir, 'tweakable.json'))) {
+    throw new AppNotInstalledError(decision.create.appSlug, decision.create.templateDir);
+  }
   // No copy (the user removed it by hand): re-create the initial `main` copy
   // from the original - the same copy the installer materializes - and open it.
   // Its core.db registration + history init happen lazily on this very launch.

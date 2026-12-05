@@ -90,6 +90,7 @@ const { Worker } = require('node:worker_threads');
 const {
   freeLoopbackPort,
   waitUntilHealthy,
+  healthGate,
   crashRetriesExhausted,
   crashBackoffMs,
 } = require('./backend-supervise.cjs');
@@ -580,9 +581,9 @@ function nodeInvocation() {
   return { file, args, extraEnv };
 }
 
-function ping(port) {
+function ping(port, timeoutMs) {
   return new Promise((resolve) => {
-    const req = http.get({ host: '127.0.0.1', port, path: '/', timeout: 1500 }, (res) => {
+    const req = http.get({ host: '127.0.0.1', port, path: '/', timeout: timeoutMs }, (res) => {
       res.resume();
       resolve(true);
     });
@@ -594,8 +595,16 @@ function ping(port) {
   });
 }
 
+/**
+ * Wait until the backend just spawned answers `GET /`, with the gate of the
+ * server it is (healthGate: the dev server's first answer is a full render,
+ * far slower than the built server's).
+ */
 function waitHealthy(port) {
-  return waitUntilHealthy(() => ping(port));
+  const gate = healthGate(servingKind);
+  return waitUntilHealthy((leftMs) => ping(port, gate.tryMs(leftMs)), {
+    timeoutMs: gate.timeoutMs,
+  });
 }
 
 /**

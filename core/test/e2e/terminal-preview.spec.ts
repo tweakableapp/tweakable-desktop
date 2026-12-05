@@ -306,7 +306,7 @@ test('terminal preview: Settings > AI "Claude Code terminal" runs Claude Code in
     expect(appended).toContain('Current apply mode:');
     expect(appended).toContain('# Who you are talking to');
     expect(appended).toContain("# This app's instructions (AGENTS.md)");
-    expect(appended).toContain('# App instructions');
+    expect(appended).toContain('APP INSTRUCTIONS');
     expect(fs.existsSync(cc.configDir)).toBe(true);
     await assistant.screenshot({ path: path.join(__dirname, 'artifacts', 'terminal-preview.png') });
 

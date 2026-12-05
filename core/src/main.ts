@@ -147,6 +147,7 @@ import {
   TERMINAL_AGENTS,
   agentAutoUpdates,
   agentStatusExitCode,
+  agentStatusOutput,
   agentVersionStatus,
   claudeAdminGrant,
   claudeAdminStatus,
@@ -158,6 +159,7 @@ import {
   clipboardImagePng,
   closeTerminalCallbackRelay,
   codexModels,
+  grokModels,
   freeLoopbackPort,
   getAgentHooks,
   getPtyHost,
@@ -172,10 +174,12 @@ import {
   terminalUploadsDir,
   updateAgent,
   writeClaudeTrust,
+  writeGrokTrust,
 } from './terminal-agents';
 import { registerEgressIpc, startEgressBroker } from './egress-actions';
 import { isShellSender, sendToAssistant } from './assistant-channel';
 import {
+  AppNotInstalledError,
   installAppTarget,
   resolveAppDir,
   runInstallAppFlow,
@@ -224,7 +228,13 @@ import {
   registerLicenseIpc,
   useProFeatureTrial,
 } from './license-actions';
-import { notifyAssistantAppIdentity, prepareMacAppBundle, syncAppLauncher } from './app-launchers';
+import {
+  isThisCoreExe,
+  notifyAssistantAppIdentity,
+  prepareMacAppBundle,
+  syncAppLauncher,
+} from './app-launchers';
+import { removeAppLoginItem } from './login-items';
 import {
   ASSISTANT_ICON,
   CORE_MAJOR,
@@ -322,11 +332,17 @@ import {
 import { installReproDriver } from './repro-driver';
 import { resolveAppReadPath, formattableFiles } from './agent-tools';
 import { makeWebFetcher } from './web-fetch';
-import { clampSize, terminalEnv, TERMINAL_MODE_RESET, withPathFirst } from './terminal-preview';
+import {
+  clampSize,
+  terminalEnv,
+  TERMINAL_CLEAR,
+  TERMINAL_MODE_RESET,
+  withPathFirst,
+} from './terminal-preview';
 import { createSerialChain } from './serial-chain';
 import { type HostedSession } from './pty-host-client';
 import { asarUnpackedPath } from './agent-hooks';
-import { createTurnTracker } from './agent-turn';
+import { createDeferredTurnContext, createTurnTracker } from './agent-turn';
 import { ozoneArgsForChild } from './display-platform';
 import { stageFiles, stageImage } from './terminal-attach';
 import { APP_CHANNEL_FLAG, screenshotFileName, type CaptureResult } from './app-capture';
@@ -343,12 +359,12 @@ import {
   createForwarderFailureGate,
   createOnboardingRestartWatch,
 } from './claude-code';
+import { signInPromptKey } from './agent-cli';
 import {
   CODEX_AUTH_FILE,
   CODEX_LOGIN_ARGS,
   CODEX_LOGIN_STATUS_ARGS,
   CODEX_LOGIN_DIR_PREFIX,
-  codexSignInKey,
   codexSignInPrompt,
   codexSignedIn,
   moveCodexLogin,
@@ -358,6 +374,26 @@ import {
   codexLaunchArgs,
   codexTrustRoot,
 } from './codex';
+import {
+  GROK_AUTH_FILE,
+  GROK_CONTEXT_HOOK,
+  GROK_LOGIN_ARGS,
+  GROK_LOGIN_DIR_PREFIX,
+  GROK_MODELS_ARGS,
+  GROK_READY_HOOK,
+  grokEnv,
+  grokHookFilePath,
+  grokHookFileText,
+  grokLastPromptedSession,
+  grokLaunchArgs,
+  grokSignInPrompt,
+  grokDeviceCodeWatcher,
+  grokSignedInRenewed,
+  grokUserHome,
+  moveGrokLogin,
+  removeStaleGrokLogins,
+  writeGrokHookFile,
+} from './grok';
 import {
   ensureRepo,
   snapshotWorkingTree,
@@ -395,6 +431,7 @@ import {
   getPublicConfig,
   buildClaudeCodePrompt,
   buildCodexPrompt,
+  buildGrokPrompt,
   claudeCodeApplyModeUpdate,
   summarizeChange,
   describePendingChanges,
@@ -4129,10 +4166,13 @@ async function startTerminal(
   if (proFeature === 'claudeCode' && proFeatureAccess('claudeCode').state === 'expired') {
     return { ok: false, error: 'pro-required' };
   }
-  // The agent: Anthropic's Claude Code, or OpenAI's Codex (codex.ts - Linux +
-  // macOS; the macOS sign-in cage and the Windows console restart below are
-  // Claude Code's alone, the macOS sign-in run outside the cage Codex's).
+  // The agent: Anthropic's Claude Code, OpenAI's Codex (codex.ts - Linux +
+  // macOS) or xAI's Grok Build (grok.ts - Linux, macOS + Windows); the macOS
+  // sign-in cage and the Windows console restart below are Claude Code's alone,
+  // the macOS sign-in run outside the cage Codex's and Grok's.
   const codex = a.id === 'codex';
+  const grok = a.id === 'grok-build';
+  const claude = a.id === 'claude-code';
   const dirs = a.dirs();
   const bin = a.findBinary(dirs.installDir);
   if (!bin) return { ok: false, error: 'not-installed' };
@@ -4161,13 +4201,12 @@ async function startTerminal(
   let toldApplyMode = session.applyMode;
   // Whether the agent can take a pasted request now: past its first-run screens
   // (trust, sign-in, theme - a paste there is swallowed by their menus). Claude
-  // Code says so with its SessionStart hook (claude-code.ts CLAUDE_READY_HOOK);
-  // Codex has no such event (its SessionStart comes with the first prompt,
-  // measured 0.162.1), but with the core's settings it opens straight on its
-  // prompt once signed in
-  // - so a signed-in start is ready at once. Both: any prompt. Reset at every
-  //   new attempt (a restart after
-  // the sign-in, the Windows console fix).
+  // Code and Grok say so with their SessionStart hook (claude-code.ts
+  // CLAUDE_READY_HOOK, grok.ts GROK_READY_HOOK); Codex has no such event (its
+  // SessionStart comes with the first prompt, measured 0.162.1), but with the
+  // core's settings it opens straight on its prompt once signed in - so a
+  // signed-in start is ready at once. All: any prompt. Reset at every new
+  // attempt (a restart after the sign-in, the Windows console fix).
   let ready = false;
   const setReady = (r: boolean): void => {
     if (r === ready) return;
@@ -4178,26 +4217,41 @@ async function startTerminal(
   // the console in line mode (claude-code.ts createOnboardingRestartWatch) -
   // restarted once, before any prompt.
   const onboardingWatch =
-    process.platform === 'win32' && !codex ? createOnboardingRestartWatch() : null;
+    process.platform === 'win32' && claude ? createOnboardingRestartWatch() : null;
+  // Grok drops a prompt hook's context: it goes out on the turn's first tool
+  // call instead (grok.ts GROK_CONTEXT_HOOK, agent-turn.ts).
+  const deferredContext = grok ? createDeferredTurnContext() : null;
   const hookReg = hooks?.server.register(
     (event, prompt) => {
       const signal = a.hookSignals[event];
       if (signal) tracker.signal(signal);
-      if (event === 'UserPromptSubmit' || (!codex && event === CLAUDE_READY_HOOK)) setReady(true);
+      if (signal === 'turn-end') deferredContext?.turnEnd();
+      if (deferredContext && event === GROK_CONTEXT_HOOK) return deferredContext.toolUse();
+      if (
+        event === 'UserPromptSubmit' ||
+        (claude && event === CLAUDE_READY_HOOK) ||
+        (grok && event === GROK_READY_HOOK)
+      )
+        setReady(true);
       if (event !== 'UserPromptSubmit') return;
       onboardingWatch?.promptSubmitted();
       terminalPromptSubmitted(prompt ?? '');
-      // This turn's context: the apply mode when it changed during the session,
-      // then where the user is in the app right now (every prompt - it is about
-      // this request's moment, app-context.ts).
-      const notes: string[] = [];
-      if (session.applyMode !== toldApplyMode) {
-        toldApplyMode = session.applyMode;
-        notes.push(claudeCodeApplyModeUpdate(session.applyMode));
-      }
+      // This turn's context: the apply mode when it changed during the session
+      // (marked told only once it is handed out), then where the user is in the
+      // app right now (every prompt - it is about this request's moment,
+      // app-context.ts: read now).
       const where = appContextNote(session.appContext);
-      if (where) notes.push(where);
-      if (notes.length) return notes.join('\n\n');
+      const build = (): string | void => {
+        const notes: string[] = [];
+        if (session.applyMode !== toldApplyMode) {
+          toldApplyMode = session.applyMode;
+          notes.push(claudeCodeApplyModeUpdate(session.applyMode));
+        }
+        if (where) notes.push(where);
+        if (notes.length) return notes.join('\n\n');
+      };
+      if (!deferredContext) return build();
+      deferredContext.prompt(build);
     },
     (url) => openSignInUrl(url, inboundSocket, a.signIn),
     // tweakable-repro: the throwaway app copy. A screenshot is saved in the
@@ -4267,6 +4321,38 @@ async function startTerminal(
         model,
         effort,
         resume,
+      });
+    } else if (grok) {
+      // Grok loads hooks only from files: ours is rewritten at every start
+      // (grok.ts writeGrokHookFile); without the hook channel, no stale one is
+      // left to run. Its HOME of its own (grok.ts grokUserHome) must exist at
+      // the Unconfined level too.
+      if (hooks) writeGrokHookFile(dirs.configDir, grokHookFileText(hooks.grokHookHandler));
+      else fs.rmSync(grokHookFilePath(dirs.configDir), { force: true });
+      fs.mkdirSync(grokUserHome(dirs.configDir), { recursive: true });
+      // The app folder trusted in its own store (no "Do you trust the contents
+      // of this directory?" screen - it is caged anyway; an untrusted folder
+      // would also hold our hooks back): keyed on the real path, as Grok does.
+      writeGrokTrust(dirs.configDir, trustFrom);
+      // Our rules appended to Grok's prompt (--rules; it reads the app's
+      // AGENTS.md itself), its off switches + the removed tools as flags
+      // (grok.ts grokLaunchArgs).
+      sessionArgs = grokLaunchArgs({
+        instructions: buildGrokPrompt(
+          session.appDir,
+          session.applyMode,
+          session.activeScope?.grants ?? [],
+          appLogFile(),
+          reproPrompt(reproAvailable() && !!hooks),
+        ),
+        model,
+        effort,
+        resume,
+        // History: the folder's last conversation, not an empty session
+        // (grok.ts grokLastPromptedSession).
+        resumeSession: resume
+          ? grokLastPromptedSession(dirs.configDir, [session.appDir, trustFrom])
+          : null,
       });
     } else {
       // The pasted / dropped files + the run scratch (the repro screenshots,
@@ -4339,7 +4425,7 @@ async function startTerminal(
     // switches back. Watched through its config folder below.
     const macCaged =
       process.platform === 'darwin' &&
-      !codex &&
+      claude &&
       !!session.activeScope &&
       !session.activeScope.unconfined;
     const signInPhase = async (): Promise<'signin' | 'session'> => {
@@ -4350,37 +4436,48 @@ async function startTerminal(
         ? 'signin'
         : 'session';
     };
-    // macOS caged Codex: signed out -> Codex's own `codex login` runs first,
-    // OUTSIDE the cage, with a fresh core-owned CODEX_HOME (its sign-in cannot
-    // run caged - codex.ts CODEX_LOGIN_ARGS); its auth.json is then moved into
-    // the agent's codex-home and the session starts caged. A session that ends
-    // signed out (Codex's /logout removes auth.json, then quits) just ends: the
-    // next Start runs the sign-in, so the browser opens only on the user's
-    // click.
-    const codexMacCaged =
+    // macOS caged Codex / Grok: signed out -> its own sign-in runs first,
+    // OUTSIDE the cage, with a fresh core-owned config folder (their sign-in
+    // cannot run caged - agent-cli.ts moveLoginFile; codex.ts CODEX_LOGIN_ARGS,
+    // grok.ts GROK_LOGIN_ARGS); its auth.json is then moved into the agent's
+    // config folder and the session starts caged. A session that ends signed
+    // out (a /logout) just ends: the next Start runs the sign-in, so the
+    // browser opens only on the user's click.
+    const outsideSignIn =
       process.platform === 'darwin' &&
-      codex &&
+      (codex || grok) &&
       !!session.activeScope &&
       !session.activeScope.unconfined;
-    const codexPhase = async (): Promise<'login' | 'session'> => {
-      const signedIn = codexSignedIn(
-        await agentStatusExitCode(await launchCommand(CODEX_LOGIN_STATUS_ARGS)),
-      );
-      if (signedIn === null) logShell('warn', 'terminal', 'could not read the Codex sign-in state');
+    const outsidePhase = async (): Promise<'login' | 'session'> => {
+      // Codex: `codex login status`'s exit code; Grok: what `grok models` says,
+      // asked twice when its login file is there (an expired token is renewed
+      // during the first run - grok.ts grokSignedInRenewed). Both in the
+      // session's own cage.
+      const signedIn = codex
+        ? codexSignedIn(await agentStatusExitCode(await launchCommand(CODEX_LOGIN_STATUS_ARGS)))
+        : await grokSignedInRenewed(
+            async () => agentStatusOutput(await launchCommand(GROK_MODELS_ARGS)),
+            () => fs.existsSync(path.join(dirs.configDir, GROK_AUTH_FILE)),
+          );
+      if (signedIn === null)
+        logShell('warn', 'terminal', `could not read the ${a.name} sign-in state`);
       return signedIn === false ? 'login' : 'session';
     };
-    // Where the sign-in run keeps its fresh CODEX_HOME (beside codex-home: the
-    // move is a rename).
+    // Where the sign-in run keeps its fresh config folder (beside the agent's:
+    // the move is a rename).
     let loginHome: string | null = null;
     // The sign-in run waits for the user's Enter (it opens the browser at
-    // once): set while the panel asks (codex.ts codexSignInPrompt);
-    // `signInConfirmed` once they pressed it.
+    // once): set while the panel asks (codex.ts codexSignInPrompt, grok.ts
+    // grokSignInPrompt); `signInConfirmed` once they pressed it.
     let signInGate: ((go: boolean) => void) | null = null;
     let signInConfirmed = false;
+    // The next attempt follows a finished sign-in run: its lines are cleared
+    // (terminal-preview.ts TERMINAL_CLEAR).
+    let clearNext = false;
     let phase: 'signin' | 'session' | 'login' = macCaged
       ? await signInPhase()
-      : codexMacCaged
-        ? await codexPhase()
+      : outsideSignIn
+        ? await outsidePhase()
         : 'session';
     // A phase change waiting for the current Claude Code to end (then restarted
     // in the other cage).
@@ -4402,7 +4499,7 @@ async function startTerminal(
       },
       write: (data) => {
         if (signInGate) {
-          const key = codexSignInKey(data);
+          const key = signInPromptKey(data);
           if (key) signInGate(key === 'go');
           return;
         }
@@ -4444,8 +4541,13 @@ async function startTerminal(
       // Another program in the same panel: clear the modes the previous one may
       // have left on.
       if (n > 1 && !sender.isDestroyed()) {
-        sender.send('shell:terminal-data', id, TERMINAL_MODE_RESET);
+        sender.send(
+          'shell:terminal-data',
+          id,
+          clearNext ? TERMINAL_MODE_RESET + TERMINAL_CLEAR : TERMINAL_MODE_RESET,
+        );
       }
+      clearNext = false;
       const signingIn = phase === 'login';
       setReady(false);
       let cwd = session.appDir || os.homedir();
@@ -4454,10 +4556,11 @@ async function startTerminal(
         // Ask first: Enter runs the sign-in (the browser opens), Ctrl+C ends
         // the session.
         if (!sender.isDestroyed()) {
+          const lang = readConfig().assistantLang || 'en';
           sender.send(
             'shell:terminal-data',
             id,
-            codexSignInPrompt(readConfig().assistantLang || 'en'),
+            codex ? codexSignInPrompt(lang) : grokSignInPrompt(lang),
           );
         }
         signInGate = (go) => {
@@ -4471,26 +4574,32 @@ async function startTerminal(
         return true;
       }
       if (signingIn) {
-        // Codex's own sign-in, uncaged: fixed argv, nothing read from what the
+        // Its own sign-in, uncaged: fixed argv, nothing read from what the
         // agent can write.
         signInConfirmed = false;
         const dataRoot = path.dirname(dirs.configDir);
-        for (const dir of removeStaleCodexLogins(dataRoot))
-          logShell('info', 'terminal', `removed a stale Codex sign-in folder: ${dir}`);
+        const stale = codex ? removeStaleCodexLogins(dataRoot) : removeStaleGrokLogins(dataRoot);
+        for (const dir of stale)
+          logShell('info', 'terminal', `removed a stale ${a.name} sign-in folder: ${dir}`);
         if (loginHome) fs.rmSync(loginHome, { recursive: true, force: true });
-        loginHome = fs.mkdtempSync(path.join(dataRoot, CODEX_LOGIN_DIR_PREFIX));
+        loginHome = fs.mkdtempSync(
+          path.join(dataRoot, codex ? CODEX_LOGIN_DIR_PREFIX : GROK_LOGIN_DIR_PREFIX),
+        );
         cwd = loginHome;
+        if (grok) fs.mkdirSync(grokUserHome(loginHome), { recursive: true });
         launch = {
           file: bin,
-          args: CODEX_LOGIN_ARGS,
-          env: codexEnv(terminalEnv(process.env), loginHome),
+          args: codex ? CODEX_LOGIN_ARGS : GROK_LOGIN_ARGS,
+          env: codex
+            ? codexEnv(terminalEnv(process.env), loginHome)
+            : grokEnv(terminalEnv(process.env), loginHome),
           caged: false,
           inboundSocket: null,
         };
         logShell(
           'info',
           'terminal',
-          'Codex is signed out: running its sign-in outside the sandbox (fresh folder)',
+          `${a.name} is signed out: running its sign-in outside the sandbox (fresh folder)`,
         );
       } else {
         launch = await launchCommand(sessionArgs, phase === 'signin');
@@ -4507,6 +4616,11 @@ async function startTerminal(
         else logShell('warn', 'terminal', `starting ${a.name} WITHOUT the sandbox`);
       }
       const gate = launch.forwarderRetry ? createForwarderFailureGate() : null;
+      // Windows, caged Grok: it opens no browser for its sign-in (it ignores
+      // $BROWSER there), so the core opens xAI's device page for the code on
+      // its screen (grok.ts grokDeviceCodeWatcher) - the same guarded opener.
+      const deviceWatch =
+        grok && launch.caged && process.platform === 'win32' ? grokDeviceCodeWatcher() : null;
       const started = await getPtyHost().start({
         file: launch.file,
         args: launch.args,
@@ -4526,20 +4640,26 @@ async function startTerminal(
           }
           const shown = gate ? gate.push(data) : data;
           if (!shown) return;
+          const deviceUrl = deviceWatch?.(shown);
+          if (deviceUrl) openSignInUrl(deviceUrl, null, a.signIn);
           tracker.output();
           if (!sender.isDestroyed()) sender.send('shell:terminal-data', id, shown);
         },
         onExit: (code, error) => {
-          // macOS Codex: its sign-in run ended - signed in, the session goes on
-          // in the cage.
+          // macOS Codex / Grok: its sign-in run ended - signed in, the session
+          // goes on in the cage.
           if (signingIn) {
             const home = loginHome;
             loginHome = null;
-            const moved = !!home && !killed && moveCodexLogin(home, dirs.configDir);
+            // (Grok: only a finished one - an interrupted `grok login` leaves
+            // an empty auth.json behind, measured.)
+            const move = codex ? moveCodexLogin : moveGrokLogin;
+            const moved = !!home && !killed && (codex || code === 0) && move(home, dirs.configDir);
             if (home && !moved) fs.rmSync(home, { recursive: true, force: true });
             if (!moved) return ended(launch, code, error);
             phase = 'session';
-            logShell('info', 'terminal', 'Codex is signed in: starting it in the sandbox');
+            clearNext = true;
+            logShell('info', 'terminal', `${a.name} is signed in: starting it in the sandbox`);
             void attempt(n + 1).catch((err: unknown) => ended(launch, code, String(err)));
             return;
           }
@@ -4722,6 +4842,11 @@ function registerTerminalIpc(): void {
   );
   // Codex's models for Settings > AI (read from its installed binary).
   ipcMain.handle('shell:codex-models', () => codexModels());
+  // Grok's models for Settings > AI (the signed-in account's: a caged `grok
+  // models`).
+  ipcMain.handle('shell:grok-build-models', (e) =>
+    isShellSender(e) && terminalAvailable() ? grokModels() : null,
+  );
   ipcMain.handle('shell:terminal-start', startTerminal);
   // The panel is about to paste a hand-off (fix the build, failing tests...)
   // into the agent's prompt: if the user submits it, the change it makes is
@@ -5044,6 +5169,29 @@ async function launch(): Promise<void> {
     console.log(`[core] launch: app source (${resolved.source}) = ${session.appDir}`);
   } catch (err) {
     const msg = errorText(err);
+    if (err instanceof AppNotInstalledError) {
+      // A removed app's leftover shortcut or "start at login" entry: drop the
+      // login entry, so the next login does not start a Core for nothing.
+      // Started AT login, nobody asked for a window: leave quietly.
+      console.warn(`[core] launch: ${msg}`);
+      removeAppLoginItem(err.appSlug, isThisCoreExe, 'core');
+      if (backgroundLaunch) {
+        console.warn(
+          '[core] launch: a background launch of an app that is gone - quitting quietly.',
+        );
+        await fatalExit('', '', 0, true);
+        return;
+      }
+      await fatalExit(
+        'Tweakable - no app to launch',
+        context.t(
+          `The app "${err.appSlug}" is no longer installed on this computer. Install it again, or remove the shortcut that opened it.`,
+          `L'application « ${err.appSlug} » n'est plus installée sur cet ordinateur. Installez-la de nouveau, ou supprimez le raccourci qui l'a ouverte.`,
+        ),
+        1,
+      );
+      return;
+    }
     console.error(`[core] FATAL: cannot resolve an app to launch: ${msg}`);
     await fatalExit('Tweakable - no app to launch', msg, 1);
     return;

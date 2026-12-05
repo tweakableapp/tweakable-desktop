@@ -7,12 +7,15 @@
   // assistant panel while no AI was ever chosen (App.svelte connectShown; also
   // opened from the setup banner and Settings > AI).
   // Connecting an AI is the hardest step for a non-technical user, so instead
-  // of the full Settings > AI page it offers three paths in a fixed order, each
-  // opening its few steps here:
+  // of the full Settings > AI page it offers up to four paths in a fixed order,
+  // each opening its few steps here:
   //   1. a Claude subscription through the Claude Code terminal - recommended,
   //      a free trial on each computer, then Tweakable Pro;
   //   2. a Claude API key - about US$5 of credit to start;
-  //   3. a FREE start: a ChatGPT account through the Codex terminal where the
+  //   3. a Grok subscription (an X Subscription plan) through the Grok Build
+  //      terminal - no Tweakable Pro needed; shown only where the core offers
+  //      that terminal (grok.ts GROK_PLATFORMS);
+  //   4. a FREE start: a ChatGPT account through the Codex terminal where the
   //      core offers Codex (Linux, macOS), else a free Google Gemini key
   //      (Windows - Codex cannot start in its cage yet).
   // The key paths never save a broken setup: the core tests the pasted key
@@ -25,12 +28,13 @@
   import { claudeTrialNote } from './ai-text';
   import type { AssistantPublicConfig, TerminalAgent } from '../../src/shell-bridge';
 
-  type Path = 'subscription' | 'claude-key' | 'free';
+  type Path = 'subscription' | 'claude-key' | 'grok' | 'free';
 
   let {
     config,
     freeKind,
     claudeCodeAvailable,
+    grokAvailable,
     onPickTerminal,
     onConnected,
     onOpenSettings,
@@ -46,6 +50,11 @@
      * Whether this core can run the Claude Code terminal here.
      */
     claudeCodeAvailable: boolean;
+    /**
+     * Whether this core offers the Grok Build terminal here (else its path is
+     * not shown).
+     */
+    grokAvailable: boolean;
     onPickTerminal: (agent: TerminalAgent) => void;
     onConnected: () => void;
     onOpenSettings: (section: 'ai' | 'license') => void;
@@ -283,7 +292,46 @@
       {/if}
     </li>
 
-    <!-- 3. The free start: a ChatGPT account (Codex terminal) where the core
+    <!-- 3. A Grok subscription (Grok Build terminal): free in Tweakable, on
+            the user's own xAI plan; only where the core offers it. -->
+    {#if grokAvailable}
+      <li class="cx-path" data-path="grok">
+        <button
+          class="cx-card"
+          type="button"
+          aria-expanded={open === 'grok'}
+          onclick={() => toggle('grok')}>
+          <span class="cx-tags">
+            <span class="cx-tag cx-tag-plain">{context.t('No Pro needed', 'Sans Pro')}</span>
+          </span>
+          <span class="cx-title">{context.t('A Grok subscription', 'Un abonnement Grok')}</span>
+          <span class="cx-text">
+            {context.t(
+              'With a paid X Subscription plan, or an older SuperGrok or X Premium+ one: no key, no credit to buy.',
+              "Avec un forfait payant de l'abonnement X, ou un ancien forfait SuperGrok ou X Premium+ : ni clé, ni crédit à acheter.",
+            )}
+          </span>
+          {@render arrow('grok')}
+        </button>
+        {#if open === 'grok'}
+          <div class="cx-steps">
+            <p>
+              {context.t(
+                "The Assistant runs Grok Build, xAI's own program. You sign in with your xAI account by confirming a code in your browser. The free Grok plan gives limited use.",
+                "L'Assistant exécute Grok Build, le programme de xAI. Vous vous connectez avec votre compte xAI en confirmant un code dans votre navigateur. Le forfait Grok gratuit donne un usage limité.",
+              )}
+            </p>
+            <div class="cx-row">
+              <button class="a-btn" type="button" onclick={() => onPickTerminal('grok-build')}>
+                {context.t('Use my Grok subscription', 'Utiliser mon abonnement Grok')}
+              </button>
+            </div>
+          </div>
+        {/if}
+      </li>
+    {/if}
+
+    <!-- 4. The free start: a ChatGPT account (Codex terminal) where the core
             offers Codex, else a free
          Gemini key. -->
     <li class="cx-path" data-path="free">

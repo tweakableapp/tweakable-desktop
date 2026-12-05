@@ -36,6 +36,9 @@ import {
   linuxAgentCageScope,
   loopbackRedirectPort,
   macAgentCageScope,
+  moveLoginFile,
+  removeStaleLoginDirs,
+  signInPromptKey,
   tomlString,
   type InstallResult,
 } from './agent-cli';
@@ -705,9 +708,7 @@ export function codexSignInPrompt(lang: string): string {
  * null (ignored).
  */
 export function codexSignInKey(data: string): 'go' | 'cancel' | null {
-  if (data.includes('\x03')) return 'cancel';
-  if (/[\r\n]/.test(data)) return 'go';
-  return null;
+  return signInPromptKey(data);
 }
 
 /**
@@ -723,26 +724,7 @@ export function removeStaleCodexLogins(
   now: number = Date.now(),
   maxAgeMs: number = 60 * 60 * 1000,
 ): string[] {
-  const removed: string[] = [];
-  let names: string[];
-  try {
-    names = fs.readdirSync(dataRoot);
-  } catch {
-    return removed;
-  }
-  for (const name of names) {
-    if (!name.startsWith(CODEX_LOGIN_DIR_PREFIX)) continue;
-    const dir = path.join(dataRoot, name);
-    try {
-      const st = fs.lstatSync(dir);
-      if (!st.isDirectory() || now - st.mtimeMs < maxAgeMs) continue;
-      fs.rmSync(dir, { recursive: true, force: true });
-      removed.push(dir);
-    } catch {
-      /* gone meanwhile */
-    }
-  }
-  return removed;
+  return removeStaleLoginDirs(dataRoot, CODEX_LOGIN_DIR_PREFIX, now, maxAgeMs);
 }
 
 /**
@@ -751,22 +733,5 @@ export function removeStaleCodexLogins(
  * is removed either way.
  */
 export function moveCodexLogin(loginHome: string, configDir: string): boolean {
-  const from = path.join(loginHome, CODEX_AUTH_FILE);
-  try {
-    if (!fs.lstatSync(from).isFile()) return false;
-    fs.mkdirSync(configDir, { recursive: true });
-    const to = path.join(configDir, CODEX_AUTH_FILE);
-    try {
-      fs.renameSync(from, to);
-    } catch {
-      // Another volume: copy, then drop the original.
-      fs.copyFileSync(from, to);
-    }
-    fs.chmodSync(to, 0o600);
-    return true;
-  } catch {
-    return false;
-  } finally {
-    fs.rmSync(loginHome, { recursive: true, force: true });
-  }
+  return moveLoginFile(loginHome, configDir, CODEX_AUTH_FILE);
 }

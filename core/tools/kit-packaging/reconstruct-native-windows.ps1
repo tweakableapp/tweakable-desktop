@@ -17,8 +17,10 @@
                        Needs git, Rust (cargo) and cmake, plus MSVC Build Tools.
       sandbox-helper - compile native/sandbox-helper/sandbox-helper-win.c + the cage-pipe-shim DLL (both with the
                        vendored Detours, native/detours/) with MSVC (/MT /Brepro) into
-                       native/sandbox-helper/prebuilt/win-<arch>/{sandbox-helper.exe,cage-pipe-shim.dll}. Needs
-                       MSVC Build Tools. Recipe in native/sandbox-helper/BUILD.md.
+                       native/sandbox-helper/prebuilt/win-<arch>/{sandbox-helper.exe,cage-pipe-shim.dll}, plus
+                       win-arm64/cage-pipe-shim-x64.dll (the shim for the x64 programs Windows on ARM
+                       emulates). Needs MSVC Build Tools (+ the x64 tools for arm64). Recipe in
+                       native/sandbox-helper/BUILD.md.
       open-with-launcher - compile native/open-with-launcher/open-with-launcher.c with MSVC (/MT /Brepro) into
                        native/open-with-launcher/prebuilt/win-<arch>/open-with-launcher.exe (the per-app "Open
                        with" launcher). Needs MSVC Build Tools.
@@ -93,11 +95,11 @@ $LIBARCHIVE_SHA = '7b20200203d08866b62373dd51417798427ec67852928d71f142bfe578e9e
 function Say([string]$m) { Write-Host "`n[native] $m" -ForegroundColor Cyan }
 
 # Locate the MSVC "Desktop development with C++" toolchain via vswhere and return the vcvarsall.bat
-# invocation for a HOST_ARCH -> $Arch build (native or cross). Throws with an install hint if no
+# invocation for a HOST_ARCH -> $Target build ($Target defaults to $Arch; native or cross). Throws with an install hint if no
 # VS/Build Tools instance carries the C++ tools. Used by sandbox-helper (cl), the toolbox (bsdtar
 # cmake/nmake) and, for a cross build, cargo's link.exe. Returns @{ Bat = <vcvarsall path>; Arg =
 # <amd64 | amd64_arm64 | arm64 | arm64_amd64> }; use VcVarsCall to render the `call "..." <arg>` line.
-function Find-VcVars {
+function Find-VcVars([string]$Target = $Arch) {
     $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
     if (-not (Test-Path $vswhere)) {
         throw "vswhere.exe not found ($vswhere). Install Visual Studio Build Tools with 'Desktop development with C++'."
@@ -114,7 +116,7 @@ function Find-VcVars {
     # (e.g. 'amd64_arm64' = x64 host producing arm64). Modern VS accepts both x64 and amd64 spellings;
     # use amd64 to be safe across toolsets.
     $tok = @{ 'x64' = 'amd64'; 'arm64' = 'arm64' }
-    $arg = if ($HOST_ARCH -eq $Arch) { $tok[$Arch] } else { "$($tok[$HOST_ARCH])_$($tok[$Arch])" }
+    $arg = if ($HOST_ARCH -eq $Target) { $tok[$Target] } else { "$($tok[$HOST_ARCH])_$($tok[$Target])" }
     return @{ Bat = $vcvarsall; Arg = $arg }
 }
 
@@ -538,8 +540,9 @@ function Reconstruct-SandboxHelper {
     $src = Join-Path $srcDir 'sandbox-helper-win.c'
     $launch = Join-Path $srcDir 'detours-launch.cpp'
     $shimSrc = Join-Path $CORE_ROOT 'native\cage-pipe-shim\cage-pipe-shim.cpp'
+    $pickSrc = Join-Path $CORE_ROOT 'native\cage-pipe-shim\shim-pick.h'
     $detours = Join-Path $CORE_ROOT 'native\detours\src'
-    foreach ($f in @($src, $launch, $shimSrc, (Join-Path $detours 'detours.h'))) {
+    foreach ($f in @($src, $launch, $shimSrc, $pickSrc, (Join-Path $detours 'detours.h'))) {
         if (-not (Test-Path $f)) { throw "source not found: $f" }
     }
     $vcvars = Find-VcVars
@@ -549,7 +552,12 @@ function Reconstruct-SandboxHelper {
     New-Item -ItemType Directory -Force -Path $outDir | Out-Null
     $outExe = Join-Path $outDir 'sandbox-helper.exe'
     $outDll = Join-Path $outDir 'cage-pipe-shim.dll'
-    foreach ($o in @($outExe, $outDll)) { if (Test-Path $o) { Remove-Item $o -Force } }
+    # win-arm64 also ships the x64 shim: Windows on ARM runs x64 programs emulated, and each process of
+    # the cage needs the shim built for the CPU it runs as (native/cage-pipe-shim/shim-pick.h).
+    $outDllX64 = if ($Arch -eq 'arm64') { Join-Path $outDir 'cage-pipe-shim-x64.dll' } else { $null }
+    $outs = @($outExe, $outDll)
+    if ($outDllX64) { $outs += $outDllX64 }
+    foreach ($o in $outs) { if (Test-Path $o) { Remove-Item $o -Force } }
 
     # Build in a temp dir so no .obj / .lib / .exp ever lands in the tree; the .exe goes straight to outDir,
     # the .dll is built in the temp dir (cl /LD writes an import .lib + .exp beside it) and copied alone.
@@ -590,6 +598,34 @@ $clShim
         if (-not (Test-Path $builtDll)) { throw "compile reported success but $builtDll is missing" }
         Copy-Item -LiteralPath $builtDll -Destination $outDll -Force
 
+        if ($outDllX64) {
+            # The same Detours objects + shim, compiled again by the x64 toolset (its own vcvars, its
+            # own temp folders), the .dll alone copied out.
+            $vcCallX64 = VcVarsCall (Find-VcVars 'x64')
+            $work64 = Join-Path $work 'x64'
+            $obj64 = Join-Path $work64 'detours'
+            New-Item -ItemType Directory -Force -Path $obj64 | Out-Null
+            $clDetours64 = "cl /c /nologo /W3 /O1 /MT /Gy /Brepro /DWIN32_LEAN_AND_MEAN /D_WIN32_WINNT=0x501 " +
+            "/I`"$detours`" /Fo`"$obj64\\`" $($dtSrcs -join ' ')"
+            $clShim64 = "cl /nologo /W3 /O1 /MT /LD /EHsc /Brepro /DUNICODE /D_UNICODE /I`"$detours`" " +
+            "/Fe:`"$work64\cage-pipe-shim.dll`" `"$shimSrc`" `"$obj64\*.obj`" /link advapi32.lib user32.lib /Brepro"
+            $bat64 = Join-Path $work 'compile-x64.bat'
+            $bat64Content = @"
+@echo off
+$vcCallX64 >nul 2>&1
+cd /d "$work64"
+$clDetours64
+if errorlevel 1 exit /b 1
+$clShim64
+"@
+            Set-Content -LiteralPath $bat64 -Value $bat64Content -Encoding ascii
+            Invoke-Cmd $bat64 "MSVC compile of the x64 shim failed"
+            $builtDll64 = Join-Path $work64 'cage-pipe-shim.dll'
+            if (-not (Test-Path $builtDll64)) { throw "compile reported success but $builtDll64 is missing" }
+            Copy-Item -LiteralPath $builtDll64 -Destination $outDllX64 -Force
+            Assert-PeMachine $outDllX64 'x64'
+        }
+
         # Provenance: record the exact cl version used. Drain cmd's output into a variable FIRST, then
         # match in-memory: piping cmd.exe straight into `Select-Object -First 1` stops the pipeline early,
         # which KILLS cmd.exe and leaves $LASTEXITCODE = -1. On a CROSS build the trailing --check that
@@ -621,7 +657,7 @@ $clShim
 
         # Integrity: compare against the committed hashes (byte-reproducible under a matching MSVC toolset).
         $sums = Join-Path $srcDir 'prebuilt\SHA256SUMS'
-        foreach ($built in @($outExe, $outDll)) {
+        foreach ($built in $outs) {
             $name = Split-Path -Leaf $built
             $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $built).Hash.ToLower()
             $expected = Get-ExpectedSha $sums "win-$Arch/$name"

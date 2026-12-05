@@ -19,6 +19,13 @@
 // hook additional context: ..."). Standalone on purpose (node built-ins only):
 // it is a separate program, not part of the core's process.
 //
+// For Grok Build (its hook file passes `--grok`, grok.ts grokHookHandler):
+// Grok fires a second Stop at session end, without a promptId - dropped, it is
+// not a turn; and a UserPromptSubmit hook's output is discarded there, so the
+// context comes back on PreToolUse instead (the turn's first tool call: the
+// core hands it out once) - printed in the same hook JSON with hookEventName
+// "PreToolUse" and no decision (= the tool call goes ahead).
+//
 // Second mode, `claude-hook.js --open-url URL`: the agent's $BROWSER
 // (agent-hooks.ts openUrlLauncherScript). It asks the core to open URL in the
 // user's browser and exits 0 only when the core did (sign-in pages only), else
@@ -69,12 +76,19 @@ function openUrl(url: string): void {
 }
 
 /**
+ * The events whose context the program prints: UserPromptSubmit (Claude Code,
+ * Codex), PreToolUse (Grok - only its hook file registers that event).
+ */
+const CONTEXT_EVENTS = new Set(['UserPromptSubmit', 'PreToolUse']);
+const GROK_FLAG = '--grok';
+
+/**
  * The core's answer: "ok" / "denied", then for an event it has context for, a
- * JSON line {"additionalContext": "..."}. Returns that context (only for
- * UserPromptSubmit), else null.
+ * JSON line {"additionalContext": "..."}. Returns that context (only for a
+ * CONTEXT_EVENTS event), else null.
  */
 function contextFromAnswer(event: string, answer: string): string | null {
-  if (event !== 'UserPromptSubmit') return null;
+  if (!CONTEXT_EVENTS.has(event)) return null;
   const [status, line] = answer.split('\n');
   if (status !== 'ok' || !line) return null;
   try {
@@ -121,7 +135,7 @@ function forward(socketPath: string, token: string, event: string, prompt: strin
   sock.on('error', () => done());
 }
 
-function main(): void {
+function main(grok: boolean): void {
   const socketPath = process.env[SOCKET_ENV];
   const token = process.env[TOKEN_ENV];
   if (!socketPath || !token) done();
@@ -134,7 +148,7 @@ function main(): void {
   });
   process.stdin.on('error', () => done());
   process.stdin.on('end', () => {
-    let parsed: { hook_event_name?: unknown; prompt?: unknown } = {};
+    let parsed: { hook_event_name?: unknown; prompt?: unknown; promptId?: unknown } = {};
     try {
       parsed = JSON.parse(input) as typeof parsed;
     } catch {
@@ -142,6 +156,8 @@ function main(): void {
     }
     const event = parsed?.hook_event_name;
     if (typeof event !== 'string') done();
+    // Grok's session-end Stop (no promptId): not the end of a turn.
+    if (grok && event === 'Stop' && typeof parsed.promptId !== 'string') done();
     const prompt =
       event === 'UserPromptSubmit' && typeof parsed.prompt === 'string'
         ? parsed.prompt.slice(0, MAX_PROMPT)
@@ -151,4 +167,4 @@ function main(): void {
 }
 
 if (process.argv[2] === '--open-url') openUrl(process.argv[3] ?? '');
-else main();
+else main(process.argv.slice(2).includes(GROK_FLAG));

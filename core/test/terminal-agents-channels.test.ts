@@ -19,7 +19,7 @@ test('every terminal agent channel registered in a loop is the one the preload u
   const idType = /export type TerminalAgentId = ([^;]+);/.exec(read('src/terminal-agents.ts'));
   assert.ok(idType, 'TerminalAgentId not found');
   const ids = [...idType[1].matchAll(/'([a-z-]+)'/g)].map((m) => m[1]);
-  assert.deepEqual(ids, ['claude-code', 'codex']);
+  assert.deepEqual(ids, ['claude-code', 'codex', 'grok-build']);
 
   const main = read('src/main.ts');
   const suffixes = [...main.matchAll(/`shell:\$\{a\.id\}-([a-z-]+)`/g)].map((m) => m[1]);

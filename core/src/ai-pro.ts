@@ -17,7 +17,8 @@
 //
 // Which AI choices need Tweakable Pro (pro-features.ts `ai` + `claudeCode`).
 // Without Pro the assistant offers OpenAI (an API key, or the Codex terminal
-// with a ChatGPT plan), Claude with an API key, and Google Gemini. The Claude
+// with a ChatGPT plan), Claude with an API key, Google Gemini, and xAI's Grok
+// Build terminal with an X Subscription (xAI's API key stays Pro). The Claude
 // Code terminal is its own Pro feature with a free trial on each computer
 // (`claudeCode`); every other provider needs Pro (`ai`) - they stay listed,
 // marked "Pro".
@@ -52,9 +53,11 @@ export function aiProviderNeedsPro(provider: string): boolean {
  * (model-factory.ts AiBilling, the EFFECTIVE one) needs, or null when it is
  * free. OpenAI: none (its API key and the Codex terminal are both free).
  * Anthropic: none with the API key, else the Claude Code terminal
- * (`claudeCode`). Google: none. Any other provider: `ai`.
+ * (`claudeCode`). Google: none. xAI: none for the Grok Build terminal (free,
+ * like Codex), `ai` with an API key. Any other provider: `ai`.
  */
 export function aiChoiceProFeature(provider: string, billing: string): 'ai' | 'claudeCode' | null {
+  if (provider === 'xai' && billing === 'grok-build') return null;
   if (aiProviderNeedsPro(provider)) return 'ai';
   return provider === 'anthropic' && billing !== 'key' ? 'claudeCode' : null;
 }

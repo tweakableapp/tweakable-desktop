@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  isThisCoreExe,
   removeLinuxLaunchersForAppSlug,
   removeWindowsLaunchersForAppSlug,
   removeMacLaunchersForAppSlug,
@@ -28,6 +29,7 @@ import { deleteConversationsForApp } from './conversations';
 import { appLicensingPath, appLineagePath } from './installed-licensing';
 import { isInstanceRunning, instanceLockPath } from './instance-lock';
 import { KIT_SLUG, CORE_MAJOR } from './kit-identity';
+import { removeAppLoginItem } from './login-items';
 import { licenseStoreDir } from './license-actions';
 import { unregisterWindowsOpenWith } from './open-with-register';
 import { forgetAppState } from './shell-config';
@@ -77,7 +79,8 @@ export function logUninstallRevoke(
 /**
  * The shared core of the app uninstall: remove the immutable as-downloaded
  * `template/` + the per-app `.tweakable` record (LICENSE) the installer placed,
- * and the app's launchers/icons - but NEVER the user's copies, their data,
+ * the app's launchers/icons and its own "start at login" entry
+ * (login-items.ts) - but NEVER the user's copies, their data,
  * their private store, or core.db state, and never the shared Core. Called by
  * both the `--uninstall-app` CLI and the in-UI "Remove" action (Settings >
  * Global > Apps) so the two share ONE rule. `appSlug` must already be validated
@@ -133,6 +136,9 @@ export function uninstallAppBySlug(appSlug: string): {
       console.warn(`[uninstall-app] could not remove the "Open with" entry (non-fatal):`, err);
     }
   } else if (process.platform === 'darwin') removeMacLaunchersForAppSlug(appSlug);
+  // Its own "start at login" entry: an uninstalled app must not start at the
+  // next login (login-items.ts).
+  removeAppLoginItem(appSlug, isThisCoreExe, 'uninstall-app');
   // Deliberately do NOT prune appMajorDir / the appSlug dir: the kept copies
   // live under user-apps/ there.
   return { userAppsRoot, keptCopies };

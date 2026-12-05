@@ -51,12 +51,13 @@ const unix = process.platform !== 'win32';
 function runHook(
   env: Record<string, string>,
   stdin: string,
+  args: string[] = [],
 ): Promise<{ code: number | null; stdout: string; ms: number }> {
   const started = Date.now();
   return new Promise((resolve) => {
     const child = spawn(
       process.execPath,
-      ['--disable-warning=MODULE_TYPELESS_PACKAGE_JSON', HOOK_PROGRAM],
+      ['--disable-warning=MODULE_TYPELESS_PACKAGE_JSON', HOOK_PROGRAM, ...args],
       {
         env: { PATH: process.env.PATH ?? '', ...env },
         stdio: ['pipe', 'pipe', 'inherit'],
@@ -617,3 +618,94 @@ test('the hook program finishes on the answer lines, without waiting for the con
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+/**
+ * Grok Build's hook JSON (measured 1.0.97): Claude's PascalCase name under
+ * hook_event_name, Grok's own snake_case one under hookEventName, a promptId
+ * on the turn's events - and none on the second, session-end Stop.
+ */
+const grokInput = (event: string, extra: Record<string, unknown> = {}) =>
+  JSON.stringify({
+    hookEventName: event.replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase(),
+    hook_event_name: event,
+    sessionId: 's1',
+    cwd: '/x',
+    workspaceRoot: '/x',
+    permissionMode: 'bypassPermissions',
+    ...extra,
+  });
+
+test(
+  'Grok mode: the session-end Stop (no promptId) is dropped, a turn Stop is not',
+  { skip: !unix },
+  async () => {
+    const server = await startHookServer(tmpDir());
+    try {
+      const got: string[] = [];
+      const reg = server.register((e) => {
+        got.push(e);
+      });
+      let r = await runHook(reg.env, grokInput('Stop', { promptId: 'p1' }), ['--grok']);
+      assert.deepEqual([r.code, r.stdout], [0, '']);
+      r = await runHook(reg.env, grokInput('Stop'), ['--grok']);
+      assert.deepEqual([r.code, r.stdout], [0, '']);
+      r = await runHook(reg.env, grokInput('StopCancelled'), ['--grok']);
+      assert.equal(r.code, 0);
+      assert.deepEqual(got, ['Stop', 'StopCancelled']);
+      // Claude Code's Stop has no promptId at all: without --grok it still
+      // counts.
+      r = await runHook(reg.env, hookInput('Stop'));
+      assert.equal(r.code, 0);
+      assert.deepEqual(got, ['Stop', 'StopCancelled', 'Stop']);
+    } finally {
+      server.close();
+    }
+  },
+);
+
+test(
+  'Grok mode: the context comes back on PreToolUse as hook JSON, without a decision',
+  { skip: !unix },
+  async () => {
+    const server = await startHookServer(tmpDir());
+    try {
+      let context: string | undefined = 'Apply mode: wait for me.';
+      const got: [string, string | undefined][] = [];
+      const reg = server.register((e, p) => {
+        got.push([e, p]);
+        if (e !== 'PreToolUse') return;
+        const c = context;
+        context = undefined;
+        return c;
+      });
+      let r = await runHook(
+        reg.env,
+        grokInput('UserPromptSubmit', { promptId: 'p1', prompt: 'make it green' }),
+        ['--grok'],
+      );
+      assert.deepEqual([r.code, r.stdout], [0, '']);
+      const tool = grokInput('PreToolUse', {
+        toolName: 'read_file',
+        toolInput: { target_file: 'a' },
+      });
+      r = await runHook(reg.env, tool, ['--grok']);
+      assert.equal(r.code, 0);
+      assert.deepEqual(JSON.parse(r.stdout), {
+        hookSpecificOutput: {
+          hookEventName: 'PreToolUse',
+          additionalContext: 'Apply mode: wait for me.',
+        },
+      });
+      // Handed out once: the next tool call of the turn prints nothing.
+      r = await runHook(reg.env, tool, ['--grok']);
+      assert.deepEqual([r.code, r.stdout], [0, '']);
+      assert.deepEqual(got, [
+        ['UserPromptSubmit', 'make it green'],
+        ['PreToolUse', undefined],
+        ['PreToolUse', undefined],
+      ]);
+    } finally {
+      server.close();
+    }
+  },
+);

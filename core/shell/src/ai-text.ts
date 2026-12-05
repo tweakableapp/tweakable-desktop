@@ -19,6 +19,8 @@ export function billingLabel(context: Translate, billing: AiBilling): string {
   if (billing === 'claude-code')
     return context.t('The Claude Code terminal', 'Le terminal Claude Code');
   if (billing === 'codex') return context.t('The Codex terminal', 'Le terminal Codex');
+  if (billing === 'grok-build')
+    return context.t('The Grok Build terminal', 'Le terminal Grok Build');
   return context.t('Your own API key', 'Votre propre clé API');
 }
 
@@ -47,6 +49,8 @@ export function billingPhrase(context: Translate, billing: AiBilling): string {
   if (billing === 'claude-code')
     return context.t('the Claude Code terminal', 'le terminal Claude Code');
   if (billing === 'codex') return context.t('the Codex terminal', 'le terminal Codex');
+  if (billing === 'grok-build')
+    return context.t('the Grok Build terminal', 'le terminal Grok Build');
   return context.t('your own API key', 'votre propre clé API');
 }
 
@@ -159,4 +163,4 @@ export function claudeAliasLabel(context: Translate, alias: string): string {
  * A terminal agent's product name (not translated).
  */
 export const agentLabel = (agent: TerminalAgent): string =>
-  agent === 'codex' ? 'Codex' : 'Claude Code';
+  agent === 'codex' ? 'Codex' : agent === 'grok-build' ? 'Grok Build' : 'Claude Code';

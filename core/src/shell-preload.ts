@@ -82,6 +82,15 @@ contextBridge.exposeInMainWorld('shell', {
     install: () => ipcRenderer.invoke('shell:codex-install'),
     onInstallOutput: (cb) => listen('shell:codex-install-output', cb),
   },
+  grokBuild: {
+    status: () => ipcRenderer.invoke('shell:grok-build-status'),
+    models: () => ipcRenderer.invoke('shell:grok-build-models'),
+    checkUpdate: () => ipcRenderer.invoke('shell:grok-build-check-update'),
+    rollback: () => ipcRenderer.invoke('shell:grok-build-rollback'),
+    onChanged: (cb) => listen('shell:grok-build-changed', () => cb()),
+    install: () => ipcRenderer.invoke('shell:grok-build-install'),
+    onInstallOutput: (cb) => listen('shell:grok-build-install-output', cb),
+  },
 
   // The assistant window: theme, language, window controls, pin, zoom, toolbar
   // buttons.

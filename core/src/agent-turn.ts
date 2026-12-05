@@ -135,3 +135,34 @@ export function createTurnTracker(opts: TurnTrackerOptions): TurnTracker {
     },
   };
 }
+
+/**
+ * Grok Build drops a UserPromptSubmit hook's context; a PreToolUse hook's
+ * reaches the model (grok.ts GROK_CONTEXT_HOOK). So its turn context is held
+ * from the prompt and handed out on the turn's FIRST tool call (before any
+ * edit), once. `build` runs only then: a note it marks as told (the apply mode
+ * when it changed) stays untold when the turn ends without a tool call, and is
+ * built again for the next prompt. A turn end drops what was not handed out.
+ */
+export interface DeferredTurnContext {
+  prompt(build: () => string | void): void;
+  toolUse(): string | undefined;
+  turnEnd(): void;
+}
+
+export function createDeferredTurnContext(): DeferredTurnContext {
+  let pending: (() => string | void) | null = null;
+  return {
+    prompt(build) {
+      pending = build;
+    },
+    toolUse() {
+      const build = pending;
+      pending = null;
+      return (build && build()) || undefined;
+    },
+    turnEnd() {
+      pending = null;
+    },
+  };
+}

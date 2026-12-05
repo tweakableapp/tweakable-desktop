@@ -21,7 +21,12 @@ import {
 import { BUILDABLE_PROVIDERS, readinessSettingsMessage } from '../src/model-factory.ts';
 import { PRO_FEATURES } from '../src/pro-features.ts';
 
-test('free without Pro: OpenAI (key or Codex), Claude with an API key, Google Gemini', () => {
+test('free without Pro: OpenAI (key or Codex), Claude with an API key, Google Gemini, the Grok Build terminal', () => {
+  assert.equal(aiChoiceNeedsPro('xai', 'grok-build'), false);
+  assert.equal(aiChoiceProFeature('xai', 'grok-build'), null);
+  // xAI's API key stays Pro; 'grok-build' frees only xAI.
+  assert.equal(aiChoiceProFeature('xai', 'key'), 'ai');
+  assert.equal(aiChoiceProFeature('ollama', 'grok-build'), 'ai');
   assert.equal(aiChoiceNeedsPro('openai', 'key'), false);
   assert.equal(aiChoiceNeedsPro('openai', 'codex'), false);
   assert.equal(aiChoiceNeedsPro('anthropic', 'key'), false);
@@ -50,6 +55,7 @@ test('usable: free always; `ai` with Pro only; the Claude Code terminal with Pro
     ['openai', 'codex'],
     ['anthropic', 'key'],
     ['google', 'key'],
+    ['xai', 'grok-build'],
   ]) {
     assert.equal(aiChoiceUsable(p, b, access(false, over)), true, `${p}/${b}`);
   }

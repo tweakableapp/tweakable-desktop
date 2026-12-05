@@ -59,6 +59,14 @@ export const TERMINAL_MODE_RESET =
   '\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1005l\x1b[?1006l\x1b[?1015l' +
   '\x1b[?1004l\x1b[?2004l\x1b[?1049l\x1b[?25h\x1b[0m';
 
+/**
+ * Sent with TERMINAL_MODE_RESET when the program before was a sign-in run
+ * (macOS: Codex's / Grok's sign-in outside the cage): the screen and its
+ * scrollback cleared, the cursor home - else that run's lines stay under the
+ * agent's full-screen UI, and what it prints when it quits lands over them.
+ */
+export const TERMINAL_CLEAR = '\x1b[H\x1b[2J\x1b[3J';
+
 export function clampSize(cols: unknown, rows: unknown): { cols: number; rows: number } {
   return {
     cols: clampInt(cols, MIN_COLS, MAX_COLS, 80),

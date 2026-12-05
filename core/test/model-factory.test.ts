@@ -494,6 +494,7 @@ test('evaluateAiReadiness (Anthropic): the Claude Code terminal turns the built-
   assert.match(readinessSettingsMessage('agent-cli'), /coding agent runs in the terminal/);
   assert.equal(isAiBilling('claude-code'), true);
   assert.equal(isAiBilling('codex'), true);
+  assert.equal(isAiBilling('grok-build'), true);
   assert.equal(isAiBilling('key'), true);
   assert.equal(isAiBilling('terminal'), false);
   assert.equal(isAiBilling('subscription'), false);
@@ -509,6 +510,31 @@ test('effectiveBilling: as stored, key when unset or unknown; codex only with Op
   assert.equal(effectiveBilling('subscription', 'anthropic'), 'key');
   assert.equal(effectiveBilling('codex', 'openai'), 'codex');
   assert.equal(effectiveBilling('codex', 'anthropic'), 'key');
+  assert.equal(effectiveBilling('grok-build', 'xai'), 'grok-build');
+  assert.equal(effectiveBilling('grok-build', 'openai'), 'key');
+});
+
+test('Grok Build billing: the xAI provider runs Grok Build in the terminal, other providers ignore it', () => {
+  for (const hasKey of [false, true]) {
+    const r = evaluateAiReadiness({
+      provider: 'xai',
+      billing: 'grok-build',
+      model: '',
+      hasKey,
+      endpoint: resolveEndpoint('xai'),
+    });
+    assert.equal(r.ready, false);
+    assert.equal(r.code, 'agent-cli');
+    assert.match(r.reason, /Grok Build/);
+  }
+  const keyed = evaluateAiReadiness({
+    provider: 'xai',
+    billing: 'key',
+    model: 'grok-4',
+    hasKey: true,
+    endpoint: resolveEndpoint('xai'),
+  });
+  assert.equal(keyed.ready, true);
 });
 
 test('evaluateAiReadiness (Anthropic): key billing needs a saved key', () => {

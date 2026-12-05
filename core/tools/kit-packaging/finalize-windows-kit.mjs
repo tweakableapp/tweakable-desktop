@@ -238,9 +238,10 @@ function signAuthenticode(exe, config) {
 /**
  * Assert the packed Core carries the Windows cage: the AppContainer helper +
  * the cage-pipe-shim DLL it injects (sandbox.ts winShimPath, beside the
- * helper), both PEs built for this Kit's arch. Without the shim the throwaway
- * app copy is not offered and a caged node hangs at its first piped spawn
- * (native/sandbox-helper/BUILD.md). Exits 1 with the fix on any gap.
+ * helper), both PEs built for this Kit's arch, and on arm64 the x64 shim
+ * beside them. Without the shim the throwaway app copy is not offered and a
+ * caged node hangs at its first piped spawn (native/sandbox-helper/BUILD.md).
+ * Exits 1 with the fix on any gap.
  */
 function assertCagePieces(unpackedDir) {
   const dir = path.join(
@@ -251,8 +252,15 @@ function assertCagePieces(unpackedDir) {
     'prebuilt',
     `win-${KIT_ARCH}`,
   );
-  const want = KIT_ARCH === 'arm64' ? 0xaa64 : 0x8664;
-  for (const name of ['sandbox-helper.exe', 'cage-pipe-shim.dll']) {
+  const pieces = [
+    ['sandbox-helper.exe', KIT_ARCH],
+    ['cage-pipe-shim.dll', KIT_ARCH],
+  ];
+  // Windows on ARM runs x64 programs emulated: they get this x64 shim
+  // (native/cage-pipe-shim/shim-pick.h), an ARM64 one would kill them.
+  if (KIT_ARCH === 'arm64') pieces.push(['cage-pipe-shim-x64.dll', 'x64']);
+  for (const [name, arch] of pieces) {
+    const want = arch === 'arm64' ? 0xaa64 : 0x8664;
     const file = path.join(dir, name);
     let problem = '';
     if (!fs.existsSync(file)) problem = 'is missing';
@@ -262,7 +270,7 @@ function assertCagePieces(unpackedDir) {
       const isPe = pe.readUInt16LE(0) === 0x5a4d && pe.readUInt32LE(at) === 0x00004550;
       if (!isPe) problem = 'is not a PE file';
       else if (pe.readUInt16LE(at + 4) !== want) {
-        problem = `is built for machine 0x${pe.readUInt16LE(at + 4).toString(16)}, not ${KIT_ARCH}`;
+        problem = `is built for machine 0x${pe.readUInt16LE(at + 4).toString(16)}, not ${arch}`;
       }
     }
     if (problem) {

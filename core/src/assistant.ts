@@ -220,6 +220,15 @@ export function readClaudeCodeInstructions(platform: NodeJS.Platform = process.p
 export function readCodexInstructions(): string {
   return readAgentCliInstructions({ terminal: 'Codex terminal', vendor: 'OpenAI' });
 }
+
+/**
+ * Grok Build is offered on Linux and macOS for now (grok.ts GROK_PLATFORMS): no
+ * Windows part yet (its shell tool there is Windows PowerShell 5.1 - measured;
+ * build plan step 5).
+ */
+export function readGrokInstructions(): string {
+  return readAgentCliInstructions({ terminal: 'Grok Build terminal', vendor: 'xAI' });
+}
 const AGENT_CLI_FALLBACK =
   'You are the assistant of a malleable app in Tweakable: the user reshapes it by asking you. ' +
   'Read AGENTS.md in this folder first. Your edits reach the running app only through ' +
@@ -315,10 +324,11 @@ export function buildCodexPrompt(
   grants: string[],
   appLogFile = '',
   repro = '',
+  builtIn: string = readCodexInstructions(),
 ): string {
   const { imports } = readAppInstructionsForPrompt(appDir, grants, os.homedir());
   return claudeCodeSystemPrompt({
-    builtIn: readCodexInstructions(),
+    builtIn,
     applyMode: applyModeContext(applyMode),
     audience: techLevelPrompt(readConfig().assistantTechLevel),
     shared: sharedFoldersPrompt(grants),
@@ -329,6 +339,23 @@ export function buildCodexPrompt(
         imports.join('\n\n')
       : '',
   });
+}
+
+/**
+ * Grok Build's rules (grok.ts grokLaunchArgs: --rules, appended to its own
+ * prompt): the same layers as Codex's - it reads the app's AGENTS.md itself
+ * (and has no `@<path>` imports either) - with the Grok Build contract. An
+ * apply-mode change during its session reaches it on the turn's first tool
+ * call (agent-turn.ts createDeferredTurnContext).
+ */
+export function buildGrokPrompt(
+  appDir: string,
+  applyMode: ApplyMode,
+  grants: string[],
+  appLogFile = '',
+  repro = '',
+): string {
+  return buildCodexPrompt(appDir, applyMode, grants, appLogFile, repro, readGrokInstructions());
 }
 
 /**

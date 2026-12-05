@@ -10,7 +10,7 @@
 
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
-import { createTurnTracker, isInterruptKey } from '../src/agent-turn.ts';
+import { createDeferredTurnContext, createTurnTracker, isInterruptKey } from '../src/agent-turn.ts';
 
 function setup(t: TestContext) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
@@ -119,4 +119,35 @@ test('exit while idle still refreshes pending (edits right before the exit)', (t
   tracker.exit();
   assert.deepEqual(busyLog, []);
   assert.equal(turnEnds(), 1);
+});
+
+test('deferred turn context (Grok): built at the first tool call, handed out once', () => {
+  const ctx = createDeferredTurnContext();
+  assert.equal(ctx.toolUse(), undefined, 'nothing before a prompt');
+  let builds = 0;
+  ctx.prompt(() => {
+    builds++;
+    return 'note 1';
+  });
+  assert.equal(builds, 0, 'not built at the prompt');
+  assert.equal(ctx.toolUse(), 'note 1');
+  assert.equal(ctx.toolUse(), undefined, 'once per turn');
+  assert.equal(builds, 1);
+  ctx.prompt(() => '');
+  assert.equal(ctx.toolUse(), undefined, 'an empty note is no context');
+});
+
+test('deferred turn context: a turn without a tool call never builds it; the next prompt replaces it', () => {
+  const ctx = createDeferredTurnContext();
+  let told = false;
+  ctx.prompt(() => {
+    told = true;
+    return 'apply mode changed';
+  });
+  ctx.turnEnd();
+  assert.equal(ctx.toolUse(), undefined);
+  assert.equal(told, false, 'still untold: the next prompt builds it again');
+  ctx.prompt(() => 'first');
+  ctx.prompt(() => 'second');
+  assert.equal(ctx.toolUse(), 'second');
 });

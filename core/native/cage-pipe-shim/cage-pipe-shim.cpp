@@ -45,6 +45,7 @@
 #include <windows.h>
 #include <wchar.h>
 #include <detours.h>
+#include "shim-pick.h"
 
 // The ANSI path to THIS DLL, captured at load, so the CreateProcess hooks can inject it into children
 // (Detours hands the child an ANSI name). A path the ANSI code page cannot spell goes as its 8.3 short
@@ -417,14 +418,21 @@ static HANDLE WINAPI Hook_CreateNamedPipeA(LPCSTR name, DWORD open_mode, DWORD p
 // A child inherits the cage (the AppContainer token is inherited), so it hits the SAME pipe
 // restriction - it needs the shim too. It is started suspended, this DLL is added to its import table
 // (DetourUpdateProcessWithDll: the DLL loads before any of the child's own code runs), then it is
-// resumed - unless the caller asked for a suspended child. A child this DLL cannot go into (a 32-bit
-// program, or another architecture's) runs WITHOUT it rather than not at all: Detours' own
-// DetourCreateProcessWithDllEx would kill it and fail the call (its fallback, a rundll32 helper with
-// a DLL of that architecture, is not shipped).
+// resumed - unless the caller asked for a suspended child. The DLL is the one built for the CPU the
+// child runs as (shim_pick_dll: on Windows on ARM, this DLL's x64 or ARM64 sibling when the child is
+// the other one). A child no shipped DLL fits (a 32-bit program) runs WITHOUT it rather than not at
+// all: Detours' own DetourCreateProcessWithDllEx would kill it and fail the call (its fallback, a
+// rundll32 helper with a DLL of that architecture, is not shipped).
 static void finish_child(LPPROCESS_INFORMATION pi, BOOL want_suspended) {
-    LPCSTR dll = g_shim_dll;
-    if (!DetourUpdateProcessWithDll(pi->hProcess, &dll, 1)) {
-        log_raw("[shim] child left without the shim (another architecture)\n");
+    char picked[MAX_PATH * 2];
+    LPCSTR dll = picked;
+    if (!shim_pick_dll(g_shim_dll, SHIM_BUILD_MACHINE, pi->hProcess, picked, sizeof(picked)) ||
+        !DetourUpdateProcessWithDll(pi->hProcess, &dll, 1)) {
+        log_raw("[shim] child left without the shim (no DLL for its architecture)\n");
+    } else if (g_log != INVALID_HANDLE_VALUE) {
+        log_raw("[shim] child gets ");
+        log_raw(picked);
+        log_raw("\n");
     }
     if (!want_suspended) ResumeThread(pi->hThread);
 }

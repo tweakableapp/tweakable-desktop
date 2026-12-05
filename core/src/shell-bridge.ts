@@ -174,12 +174,12 @@ export interface ShellBridge {
   terminal: {
     available(): Promise<boolean>;
     /**
-     * Start the coding-agent CLI - Claude Code or Codex (error 'not-installed'
-     * until installed). `resume` opens the agent's own picker of its past
-     * sessions in this app. `id` tags this session's data / exit events (a
-     * replaced session's late events are ignored); `caged` = the agent runs
-     * inside the sandbox (false = Unconfined level, or no cage on this
-     * machine).
+     * Start the coding-agent CLI - Claude Code, Codex or Grok Build (error
+     * 'not-installed' until installed). `resume` opens the agent's own picker
+     * of its past sessions in this app. `id` tags this session's data / exit
+     * events (a replaced session's late events are ignored); `caged` = the
+     * agent runs inside the sandbox (false = Unconfined level, or no cage on
+     * this machine).
      */
     start(
       cols: number,
@@ -257,6 +257,26 @@ export interface ShellBridge {
      * installed / not readable).
      */
     models(): Promise<CodexModelInfo[] | null>;
+    checkUpdate(): Promise<AgentCliStatus>;
+    rollback(): Promise<{ ok: boolean; error?: string }>;
+    onChanged(cb: () => void): () => void;
+    install(): Promise<{ ok: boolean; binary?: string; error?: string }>;
+    onInstallOutput(cb: (text: string) => void): () => void;
+  };
+  /**
+   * xAI's Grok Build for the terminal (grok.ts): its private copy (a download
+   * from xAI, checked - grok-install.ts) + its version state, like Codex's
+   * (xAI's `stable` pointer once it held a week, each version tested in the
+   * sandbox before use - grok-updates.ts). The install's progress streams to
+   * onInstallOutput.
+   */
+  grokBuild: {
+    status(): Promise<AgentCliStatus>;
+    /**
+     * The signed-in account's models (a caged `grok models`; null = not
+     * installed, or not readable).
+     */
+    models(): Promise<GrokModelsInfo | null>;
     checkUpdate(): Promise<AgentCliStatus>;
     rollback(): Promise<{ ok: boolean; error?: string }>;
     onChanged(cb: () => void): () => void;
@@ -1236,10 +1256,10 @@ export interface ContainmentInfo {
  */
 export type RunNetMode = 'broker' | 'none' | 'open' | 'refuse';
 /**
- * The coding-agent CLI the terminal panel runs: Anthropic's Claude Code or
- * OpenAI's Codex.
+ * The coding-agent CLI the terminal panel runs: Anthropic's Claude Code,
+ * OpenAI's Codex or xAI's Grok Build.
  */
-export type TerminalAgent = 'claude-code' | 'codex';
+export type TerminalAgent = 'claude-code' | 'codex' | 'grok-build';
 /**
  * A terminal agent's private copy + its version state (Claude Code: Anthropic's
  * stable channel; Codex: the newest release out for a week - each version
@@ -1293,6 +1313,16 @@ export interface CodexModelInfo {
   description: string;
   efforts: ('low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra')[];
   defaultEffort: 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | null;
+}
+/**
+ * Grok's own model list (grok.ts GrokModels, from a caged `grok models`): the
+ * -m ids in Grok's order and its default; `signedIn` false = the built-in list
+ * Grok shows signed out (not the plan's).
+ */
+export interface GrokModelsInfo {
+  signedIn: boolean;
+  models: string[];
+  defaultModel: string | null;
 }
 export interface NetConfinementInfo {
   /**
@@ -1430,9 +1460,10 @@ export interface AssistantChunkMessage {
  * How the Anthropic provider is used: our assistant with an API key, or
  * 'claude-code' = Anthropic's Claude Code in the assistant's terminal instead
  * of the chat. With the OpenAI provider: an API key, or 'codex' = OpenAI's
- * Codex in the terminal the same way.
+ * Codex in the terminal the same way; with xAI: an API key, or 'grok-build' =
+ * xAI's Grok Build in the terminal.
  */
-export type AiBilling = 'key' | 'claude-code' | 'codex';
+export type AiBilling = 'key' | 'claude-code' | 'codex' | 'grok-build';
 export type ClaudePermissionMode = 'acceptEdits' | 'auto' | 'ask' | 'bypass';
 
 export interface AssistantPublicConfig {

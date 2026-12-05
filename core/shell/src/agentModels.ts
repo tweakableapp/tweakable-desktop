@@ -35,6 +35,27 @@ export const STANDARD_EFFORT_LEVELS: readonly EffortLevel[] = [
 ];
 
 /**
+ * The levels the Grok Build terminal offers: its plan models' own (measured
+ * 1.0.97, Grok's model catalog: grok-4.7 / 4.7-build-fast / 4.6 = low, medium,
+ * high, xhigh; grok-4.5 tops out at high). None has max: Grok then warns and
+ * runs the model's default (grok.ts grokEffortArg turns a saved max / ultra
+ * into xhigh).
+ */
+export const GROK_PLAN_EFFORT_LEVELS: readonly EffortLevel[] = ['low', 'medium', 'high', 'xhigh'];
+
+/**
+ * What picking the Grok Build terminal saves besides the choice (Settings > AI,
+ * the "Connect an AI" screen): Grok's own default model (empty) and the effort
+ * within its plan's levels (a Max / Ultra becomes Extra high).
+ */
+export function grokChoiceDefaults(current: EffortLevel | undefined): {
+  model: string;
+  effort: EffortLevel;
+} {
+  return { model: '', effort: effortForModel(current ?? 'high', GROK_PLAN_EFFORT_LEVELS) };
+}
+
+/**
  * The effort to keep when switching to a Codex model that supports `efforts`
  * (in EFFORT_LEVELS order): the current one when it is supported (or nothing is
  * known about the model), else the nearest supported level BELOW it (a model

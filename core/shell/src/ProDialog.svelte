@@ -13,6 +13,7 @@
   let {
     pro,
     terminalAvailable,
+    grokAvailable,
     onserial,
     onclose,
   }: {
@@ -25,6 +26,11 @@
      * The Codex terminal can be offered on this computer.
      */
     terminalAvailable: boolean;
+    /**
+     * The Grok Build terminal can be offered on this computer (xAI's free
+     * option).
+     */
+    grokAvailable: boolean;
     /**
      * "Enter a Pro serial": Settings > License.
      */
@@ -85,6 +91,14 @@
         </li>
         <li>{context.t('Claude (Anthropic) - your API key', 'Claude (Anthropic) - votre clé API')}</li>
         <li>{context.t('Google Gemini - your API key', 'Google Gemini - votre clé API')}</li>
+        {#if grokAvailable}
+          <li>
+            {context.t(
+              'xAI Grok - the Grok Build terminal with an X Subscription plan',
+              "xAI Grok - le terminal Grok Build avec un forfait de l'abonnement X",
+            )}
+          </li>
+        {/if}
       </ul>
     {/if}
     <p class="a-help">

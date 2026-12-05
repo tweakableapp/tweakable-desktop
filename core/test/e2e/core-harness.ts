@@ -205,11 +205,12 @@ export function coreLaunchEnv(
   // developer's <core>/.crash-dumps (a test must not write to, or clean, the
   // folder a running dev core uses).
   env.TWEAKABLE_CRASH_DUMPS_DIR = path.join(home, 'crash-dumps');
-  // No automatic Claude Code / Codex update (terminal-agents.ts): it would
-  // download the real agent into the test's data root whenever its channel
-  // moves past the pinned version.
+  // No automatic Claude Code / Codex / Grok Build update (terminal-agents.ts):
+  // it would download the real agent into the test's data root whenever its
+  // channel moves past the pinned version.
   env.TWEAKABLE_CLAUDE_CODE_UPDATES = 'off';
   env.TWEAKABLE_CODEX_UPDATES = 'off';
+  env.TWEAKABLE_GROK_UPDATES = 'off';
   // The core forwards its own process.env to the app it spawns, so this
   // test-only var reaches the app's debug wrapper (enableAppDebugEntry). The
   // core itself never reads it - only the app opens a CDP port, so there is no
@@ -553,6 +554,23 @@ export function distDirFor(userData: string): string {
  */
 export function stagedAppDir(home: string): string {
   return path.join(home, 'app');
+}
+
+/**
+ * Remove a spec's home folder, retried: on Windows a caged process its job is
+ * still ending keeps a folder there undeletable (EPERM) for a moment - longer
+ * on Windows on ARM, where an x64 program runs emulated.
+ */
+export async function removeHome(home: string): Promise<void> {
+  for (let i = 0; ; i++) {
+    try {
+      fs.rmSync(home, { recursive: true, force: true });
+      return;
+    } catch (err) {
+      if (i >= 50) throw err;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+  }
 }
 
 /**

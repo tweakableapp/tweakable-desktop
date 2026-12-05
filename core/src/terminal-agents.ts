@@ -2,7 +2,8 @@
 // Copyright (c) Tweakable - https://tweakable.app/license
 //==============================================================================
 // terminal-agents.ts - the subscription agents (Claude Code, OpenAI's Codex
-// CLI) in the assistant's terminal: installing them and keeping them on their
+// CLI, xAI's Grok Build) in the assistant's terminal: installing them and
+// keeping them on their
 // vendor's channel, signing in, and launching them in the cage on each OS; the
 // terminal's PTY host, its clipboard / file drops and its prompt log.
 //==============================================================================
@@ -31,6 +32,7 @@ import { createPromptLog } from './agent-prompts';
 import type { TurnSignal } from './agent-turn';
 import {
   activeVersion,
+  installThenNotify,
   readUpdateState,
   acquireUpdateLock,
   dueForCheck,
@@ -95,6 +97,33 @@ import {
 } from './codex';
 import { checkCodex } from './codex-check';
 import { fetchCodexChannelVersion } from './codex-updates';
+import {
+  GROK_HOOK_SIGNALS,
+  GROK_MODELS_ARGS,
+  GROK_VERSION,
+  currentGrokPlatform,
+  findGrokBinary,
+  grokCageEnv,
+  grokCageScope,
+  grokCallbackPort,
+  grokEgressHosts,
+  grokEnv,
+  grokHookHandler,
+  grokMacCageScope,
+  grokPaths,
+  grokTrustFilePath,
+  grokTrustedFoldersWithTrust,
+  grokUserHome,
+  grokWinCageScope,
+  grokWinTempDir,
+  isGrokSignInUrl,
+  parseGrokModels,
+  writeGrokMacZshrc,
+  type GrokModels,
+} from './grok';
+import { checkGrok } from './grok-check';
+import { installGrok } from './grok-install';
+import { checkGrokChannel } from './grok-updates';
 import type { ContainmentScope } from './containment';
 import { linuxEgressSocketPath } from './egress-actions';
 import { start as startEgress } from './egress-broker';
@@ -116,6 +145,7 @@ import {
   winCageProfileFor,
   winGrantAncestorsElevated,
   winInboundPath,
+  winProfileName,
 } from './sandbox';
 import { session } from './session-state';
 import { logShell } from './shell-log';
@@ -181,14 +211,16 @@ function claudeActiveVersion(): string {
 // ---- Keeping a terminal agent on its vendor's channel (agent-updates.ts) ----
 /**
  * Claude Code follows Anthropic's `stable` tag (claude-code-updates.ts), Codex
- * the newest release out for a week (codex-updates.ts). After a terminal start
- * (at most once a day) or on "Check for updates": read the channel, install a
- * newer version side by side, TEST it in the cage (claude-code-check.ts /
- * codex-check.ts) and make it the one the NEXT start uses - a running session
- * keeps its binary. One run per agent at a time; Settings > AI shows the state
- * (`changedEvent`).
- * TWEAKABLE_CLAUDE_CODE_UPDATES=off / TWEAKABLE_CODEX_UPDATES=off turn the
- * automatic run off (the e2e suite: no real download).
+ * the newest release out for a week (codex-updates.ts), Grok Build xAI's
+ * `stable` pointer once it held a week (grok-updates.ts). After a terminal
+ * start (at most once a day) or on "Check for updates": read the channel,
+ * install a newer version side by side, TEST it in the cage
+ * (claude-code-check.ts / codex-check.ts / grok-check.ts) and make it the one
+ * the NEXT start uses - a running session keeps its binary. One run per agent
+ * at a time; Settings > AI shows the state (`changedEvent`).
+ * TWEAKABLE_CLAUDE_CODE_UPDATES=off / TWEAKABLE_CODEX_UPDATES=off /
+ * TWEAKABLE_GROK_UPDATES=off turn the automatic run off (the e2e suite: no real
+ * download).
  */
 interface AgentUpdater {
   /**
@@ -757,6 +789,226 @@ async function testCodexVersion(installDir: string, binary: string): Promise<Che
   }
 }
 
+// ---- xAI's Grok Build CLI in the terminal (grok.ts) -------------------------
+/**
+ * Grok Build's private install + config folders (<dataRoot>/tools/grok/
+ * <version>, <dataRoot>/grok-home); the version defaults to the one a start
+ * uses (grokUpdater).
+ */
+function grokDirs(version: string = grokActiveVersion()) {
+  return grokPaths(claudeDataRoot(), version);
+}
+
+function grokVersionInstalled(version: string): boolean {
+  return !!findGrokBinary(grokPaths(claudeDataRoot(), version).installDir, currentGrokPlatform());
+}
+
+/**
+ * The version a Grok start uses: the last tested update, else the pinned one.
+ */
+function grokActiveVersion(): string {
+  const toolsDir = grokPaths(claudeDataRoot()).toolsDir;
+  return activeVersion(readUpdateState(toolsDir), GROK_VERSION, grokVersionInstalled);
+}
+
+const grokUpdater: AgentUpdater = {
+  name: 'Grok Build',
+  pinned: GROK_VERSION,
+  autoUpdatesEnv: 'TWEAKABLE_GROK_UPDATES',
+  changedEvent: 'shell:grok-build-changed',
+  supported: () => !!currentGrokPlatform() && !!resolveNodeRuntime(INSTALL_DIR),
+  toolsDir: () => grokDirs().toolsDir,
+  installed: grokVersionInstalled,
+  active: grokActiveVersion,
+  fetchChannel: () => checkGrokChannel(grokDirs().toolsDir),
+  /**
+   * A download from xAI, no npm (grok-install.ts): the pinned version is
+   * checked against our SHA-256, a channel version first runs in its test.
+   */
+  install: (version, onOutput = () => {}) =>
+    installGrok({
+      installDir: grokDirs(version).installDir,
+      plat: currentGrokPlatform()!,
+      version,
+      onOutput,
+    }),
+  installDir: (version) => grokDirs(version).installDir,
+  test: (installDir, binary) => testGrokVersion(installDir, binary),
+};
+
+/**
+ * Test an installed Grok version in the cage (grok-check.ts) - for a version
+ * from the update channel, its FIRST run - with a throwaway GROK_HOME + scratch
+ * folder (never the user's grok-home: no login, no sessions touched). The same
+ * cage as a start (grokCageScope), all TCP denied but the fake API's port.
+ */
+async function testGrokVersion(installDir: string, binary: string): Promise<CheckResult> {
+  const hooks = await getAgentHooks();
+  if (!hooks) return { ok: false, detail: 'the hook channel is unavailable' };
+  const scope = session.activeScope;
+  if (!scope) return { ok: false, detail: 'the sandbox is not ready yet' };
+  if (!['linux', 'darwin', 'win32'].includes(process.platform) && !scope.unconfined) {
+    return { ok: false, notRun: true, detail: 'Grok Build is not available on this system' };
+  }
+  const hookDir = hooks.server.dir;
+  const checkDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tweakable-grok-check-'));
+  if (process.platform === 'win32' && !scope.unconfined) {
+    // The cage's PowerShell / path lookups see the folders above its work and
+    // hook folders (as a terminal start: claudeWinAncestorDirs).
+    const g = await winGrantAncestors(INSTALL_DIR, [checkDir, hookDir], CLAUDE_WIN_CAPABILITY);
+    if (g.status !== 'ok') {
+      fs.rmSync(checkDir, { recursive: true, force: true });
+      return g.status === 'needs-admin'
+        ? { ok: false, notRun: true, detail: 'the one-time Windows permission is missing' }
+        : { ok: false, notRun: true, detail: `could not grant the parent folders: ${g.detail}` };
+    }
+  }
+  const work = path.join(checkDir, 'work');
+  fs.mkdirSync(work);
+  const configDir = path.join(checkDir, 'grok-home');
+  const tag = crypto.randomBytes(8).toString('hex');
+  const instructionsMarker = `TWEAKABLE-CHECK-INSTRUCTIONS-${tag}`;
+  const contextMarker = `TWEAKABLE-CHECK-CONTEXT-${tag}`;
+  const events: string[] = [];
+  const prompts: string[] = [];
+  const reg = hooks.server.register((event, prompt) => {
+    events.push(event);
+    if (prompt !== undefined) prompts.push(prompt);
+    return event === 'PreToolUse' ? contextMarker : undefined;
+  });
+  try {
+    const env = withPathFirst(
+      {
+        ...grokEnv(terminalEnv(process.env), configDir),
+        ...reg.env,
+        HOME: checkDir,
+        TMPDIR: checkDir,
+        npm_config_ignore_scripts: 'true',
+      },
+      hooks.pathDirs,
+    );
+    return await checkGrok({
+      binary,
+      version: path.basename(installDir),
+      cwd: work,
+      configDir,
+      hookHandler: hooks.grokHookHandler,
+      instructions: `${instructionsMarker}\n`,
+      instructionsMarker,
+      contextMarker,
+      env,
+      events: () => events,
+      prompts: () => prompts,
+      launch: async (file, args, e, apiPort) => {
+        if (process.platform === 'win32') {
+          // Windows: the hook bridge as for a terminal start; in the cage, the
+          // fake API (on the host's loopback, out of the cage's reach) through
+          // its own pipe bridge + the in-cage forwarder, whose port goes into
+          // the check's config.toml (CheckLaunch.apiPort).
+          const profile = claudeWinProfile(scope);
+          const hookEnv = await claudeWinHookEnv(profile);
+          if (scope.unconfined) return { file, args, env: { ...e, ...hookEnv } };
+          const cage = grokWinCageScope(scope, {
+            installDir,
+            configDir: checkDir,
+            extraRead: [hookDir],
+          });
+          fs.mkdirSync(grokWinTempDir(checkDir, winProfileName(cage)), { recursive: true });
+          const api = await startPipeBridgeForProfile(INSTALL_DIR, profile, apiPort);
+          const inCage = await freeLoopbackPort();
+          const confined = winConfinedArgv(INSTALL_DIR, cage, file, args, {
+            capName: CLAUDE_WIN_CAPABILITY,
+            loopbackProxy: { port: inCage, pipeName: api.pipeName },
+          });
+          return {
+            ...confined,
+            env: { ...e, ...hookEnv, ...claudeWinCageEnv(checkDir) },
+            apiPort: inCage,
+            cleanup: () => api.close(),
+          };
+        }
+        if (scope.unconfined) return { file, args, env: e };
+        // The whole check folder is its config folder for the cage
+        // (GROK_HOME, HOME / TMP, the work folder all live in it).
+        if (process.platform === 'darwin') {
+          const developerDir = macDeveloperDir();
+          const macCage = grokMacCageScope(scope, {
+            installDir,
+            configDir: checkDir,
+            extraRead: [hookDir],
+            developerDir,
+          });
+          const confined = macConfinedArgv(macCage, file, args, {
+            denyTcp: true,
+            allowTcpPorts: [apiPort],
+            allowUnix: [hookDir],
+          });
+          const developerBin = macAgentDeveloperBin(developerDir);
+          return { ...confined, env: developerBin ? withPathFirst(e, [developerBin]) : e };
+        }
+        const cage = grokCageScope(scope, {
+          installDir,
+          configDir: checkDir,
+          extraRead: [hookDir],
+          isRealDir,
+        });
+        const confined = linuxConfinedArgv(INSTALL_DIR, cage, file, args, {
+          denyTcp: true,
+          allowTcpPorts: [apiPort],
+          allowUnix: [hookDir],
+        });
+        return { ...confined, env: e };
+      },
+    });
+  } finally {
+    reg.unregister();
+    fs.rmSync(checkDir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Grok's models for Settings > AI's model dropdown (grok.ts GROK_MODELS_ARGS):
+ * the signed-in account's list, so `grok models` runs with the user's
+ * grok-home - IN THE CAGE, like a session (the same launch: its broker allows
+ * xAI's hosts only). Kept per version once read signed in; a signed-out answer
+ * (the built-in list) is read again next time. Null = not installed, no app
+ * session yet, or the read failed (the panel keeps the free-text field).
+ */
+const grokModelsByVersion = new Map<string, GrokModels>();
+
+export async function grokModels(): Promise<GrokModels | null> {
+  const plat = currentGrokPlatform();
+  if (!plat || !session.activeScope) return null;
+  const version = grokActiveVersion();
+  const cached = grokModelsByVersion.get(version);
+  if (cached) return cached;
+  const dirs = grokDirs(version);
+  const bin = findGrokBinary(dirs.installDir, plat);
+  const hooks = await getAgentHooks();
+  if (!bin || !hooks) return null;
+  try {
+    fs.mkdirSync(grokUserHome(dirs.configDir), { recursive: true });
+    const launch = await grokLaunchCommand(
+      bin,
+      GROK_MODELS_ARGS,
+      grokEnv(terminalEnv(process.env), dirs.configDir),
+      dirs.configDir,
+      dirs.installDir,
+      [],
+      [hooks.server.dir],
+      path.join(hooks.server.dir, 'grok-models.sock'),
+    );
+    const out = await agentStatusOutput(launch);
+    const models = out === null ? null : parseGrokModels(out);
+    if (!models) logShell('warn', 'terminal', 'could not read the Grok model list');
+    else if (models.signedIn) grokModelsByVersion.set(version, models);
+    return models;
+  } catch (err) {
+    logShell('warn', 'terminal', `could not read the Grok model list: ${errorText(err)}`);
+    return null;
+  }
+}
+
 /**
  * Mark folders trusted in Claude Code's own config file (claude-code.ts
  * claudeConfigWithTrust), only when one is not yet; best-effort - the worst
@@ -782,6 +1034,34 @@ export function writeClaudeTrust(configDir: string, dirs: string[]): void {
     );
   }
 }
+
+/**
+ * Mark a folder (its real path) trusted in Grok's folder-trust store (grok.ts
+ * grokTrustedFoldersWithTrust), only when it is not yet; written atomically
+ * (Grok in another app's session may read the same file). Best-effort - the
+ * worst case is its "Do you trust the contents of this directory?" screen.
+ */
+export function writeGrokTrust(configDir: string, dir: string): void {
+  const file = grokTrustFilePath(configDir);
+  try {
+    let text = '';
+    try {
+      text = fs.readFileSync(file, 'utf8');
+    } catch {
+      /* none yet: Grok's first start */
+    }
+    const next = grokTrustedFoldersWithTrust(text, dir, Date.now() / 1000);
+    if (next === null) return;
+    writeFileAtomic(file, next, 0o600);
+  } catch (err) {
+    logShell(
+      'warn',
+      'terminal',
+      `cannot pre-trust the app's folder for Grok Build: ${String(err)}`,
+    );
+  }
+}
+
 /**
  * The OS clipboard (Electron's W3C-shaped async API). One read() lists its
  * entries; each standard type ('text/plain', 'image/png', 'text/uri-list' ...)
@@ -936,6 +1216,11 @@ interface AgentHookSetup {
    * bunPreloadOption), null elsewhere or when its path cannot be given to Bun.
    */
   bunPreload: string | null;
+  /**
+   * Grok Build's hook (grok.ts grokHookHandler: exec form, `--grok`), written
+   * into its hook file at each start.
+   */
+  grokHookHandler: { command: string; args: string[]; env: Record<string, string> };
 }
 
 /**
@@ -1044,6 +1329,7 @@ export function getAgentHooks(): Promise<AgentHookSetup | null> {
         pathDirs,
         browserLauncher,
         bunPreload,
+        grokHookHandler: grokHookHandler(node, hookScript),
       };
     })().catch((err: unknown) => {
       logShell('warn', 'terminal', `the agent's turn hooks are unavailable: ${String(err)}`);
@@ -1090,6 +1376,11 @@ const CODEX_SIGN_IN: SignInPages = {
   vendor: 'OpenAI',
   isSignInUrl: isCodexSignInUrl,
   callbackPort: codexCallbackPort,
+};
+const GROK_SIGN_IN: SignInPages = {
+  vendor: 'xAI',
+  isSignInUrl: isGrokSignInUrl,
+  callbackPort: grokCallbackPort,
 };
 
 export function openSignInUrl(
@@ -1380,6 +1671,92 @@ async function codexLaunchCommand(
 }
 
 /**
+ * How to launch Grok Build - Linux: agentLinuxLaunchCommand (scope = grok.ts
+ * grokCageScope, its sign-in callback on a RANDOM loopback port like Claude
+ * Code's, relayed into the empty netns); macOS: agentMacLaunchCommand (scope =
+ * grokMacCageScope, never listening: it signs in OUTSIDE the cage - grok.ts
+ * GROK_LOGIN_ARGS; its shell tool's zsh gets the developer tools first through
+ * the run scratch's .zshrc - grok.ts GROK_MAC_ZSHRC); Windows:
+ * agentWinLaunchCommand (scope = grok.ts grokWinCageScope, the AppContainer
+ * temp folder created first - grok.ts grokWinTempDir; it signs in INSIDE the
+ * cage there, through its $BROWSER and the forwarder's inbound pipe); uncaged
+ * only at the Unconfined level (its env still redirects HOME: grok.ts
+ * grokEnv). Elsewhere a start is refused rather than run uncaged.
+ */
+async function grokLaunchCommand(
+  bin: string,
+  args: string[],
+  env: Record<string, string>,
+  configDir: string,
+  installDir: string,
+  extraRead: string[],
+  allowUnix: string[],
+  inboundSocket: string | null,
+): Promise<{
+  file: string;
+  args: string[];
+  env: Record<string, string>;
+  caged: boolean;
+  inboundSocket: string | null;
+  forwarderRetry?: boolean;
+}> {
+  const scope = session.activeScope;
+  if (!scope) throw new Error('the containment scope is not ready yet');
+  if (scope.unconfined) {
+    // Windows: its hooks still reach the core (the hook server's pipe bridge).
+    const hookEnv =
+      process.platform === 'win32' ? await claudeWinHookEnv(claudeWinProfile(scope)) : {};
+    return { file: bin, args, env: { ...env, ...hookEnv }, caged: false, inboundSocket: null };
+  }
+  if (!['linux', 'darwin', 'win32'].includes(process.platform)) {
+    throw new Error('Grok Build is not available on this system');
+  }
+  if (!session.runScratchDir) throw new Error('the agent scratch folder is not ready yet');
+  const scratch = session.runScratchDir;
+  session.agentEgressHosts = grokEgressHosts;
+  if (process.platform === 'win32') {
+    const cageScope = grokWinCageScope(scope, { installDir, configDir, extraRead });
+    fs.mkdirSync(grokWinTempDir(scratch, winProfileName(cageScope)), { recursive: true });
+    return agentWinLaunchCommand({
+      name: 'Grok Build',
+      bin,
+      args,
+      env,
+      configDir,
+      cageScope,
+      cageEnv: (proxyEnv, scratchDir) => grokCageEnv(proxyEnv, scratchDir),
+    });
+  }
+  if (process.platform === 'darwin') {
+    const developerDir = macDeveloperDir();
+    const developerBin = macAgentDeveloperBin(developerDir);
+    if (developerBin) writeGrokMacZshrc(scratch, developerBin);
+    return agentMacLaunchCommand({
+      bin,
+      args,
+      env,
+      cageScope: grokMacCageScope(scope, { installDir, configDir, extraRead, developerDir }),
+      cageEnv: (proxyEnv) => grokCageEnv(proxyEnv, scratch),
+      developerDir,
+      allowUnix,
+      allowLoopbackListen: false,
+    });
+  }
+  return agentLinuxLaunchCommand({
+    name: 'Grok Build',
+    bin,
+    args,
+    env,
+    cageScope: grokCageScope(scope, { installDir, configDir, extraRead, isRealDir }),
+    cageEnv: (proxyEnv) => grokCageEnv(proxyEnv, scratch),
+    allowUnix,
+    inboundSocket,
+    // Ephemeral ports only: its browser sign-in listens for the OAuth callback.
+    bindPorts: [0],
+  });
+}
+
+/**
  * macOS: Seatbelt around the whole process - scope = claude-code.ts
  * claudeMacCageScope, all network denied but its broker's loopback port and the
  * hook socket's folder. No TCP listening in a signed-in session (Seatbelt
@@ -1497,6 +1874,31 @@ export function claudeSignedIn(launch: {
 }
 
 /**
+ * The output of an agent's command run in its cage (Grok: `grok models`); null
+ * when it did not run, failed or timed out.
+ */
+export function agentStatusOutput(launch: {
+  file: string;
+  args: string[];
+  env: Record<string, string>;
+}): Promise<string | null> {
+  return new Promise((resolve) => {
+    let out = '';
+    const cp = spawn(launch.file, launch.args, {
+      cwd: session.appDir || os.homedir(),
+      env: launch.env,
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 20000,
+    });
+    cp.stdout?.on('data', (d: Buffer) => {
+      if (out.length < 1_000_000) out += d.toString('utf8');
+    });
+    cp.on('error', () => resolve(null));
+    cp.on('close', (code, signal) => resolve(code === 0 && !signal ? out : null));
+  });
+}
+
+/**
  * The exit code of an agent's status command run in its cage (Codex: `codex
  * login status`, exit 0 signed in / 1 signed out); null when it did not run or
  * timed out.
@@ -1586,15 +1988,16 @@ const CLAUDE_NEEDS_ADMIN = 'needs-admin';
  * cannot vet folder by folder ("Refusing to read a file whose path could not be
  * vetted"), so also its --settings file's folder (the hook folder) and its
  * config folder (the appended instructions). Its own install is not vetted (it
- * runs from an ungranted folder).
+ * runs from an ungranted folder). Grok Build's start grants the same list with
+ * its own config folder (both live in the same data folder).
  */
-function claudeWinAncestorDirs(): string[] {
+function claudeWinAncestorDirs(configDir: string = claudeCodeDirs().configDir): string[] {
   return [
     session.appDir,
     terminalUploadsDir(),
     session.runScratchDir,
     session.agentHookServer?.dir ?? '',
-    claudeCodeDirs().configDir,
+    configDir,
   ].filter(Boolean);
 }
 
@@ -1657,7 +2060,7 @@ export async function claudeAdminGrant(): Promise<{
  * folder; its parent folders get the matching grant here (no admin needed below
  * C:\Users - else the start fails with needs-admin).
  */
-async function claudeWinLaunchCommand(
+function claudeWinLaunchCommand(
   scope: ContainmentScope,
   bin: string,
   args: string[],
@@ -1665,7 +2068,37 @@ async function claudeWinLaunchCommand(
   configDir: string,
   installDir: string,
   extraRead: string[],
-): Promise<{
+): ReturnType<typeof agentWinLaunchCommand> {
+  return agentWinLaunchCommand({
+    name: 'Claude Code',
+    bin,
+    args,
+    env,
+    configDir,
+    cageScope: claudeWinCageScope(scope, { installDir, configDir, extraRead }),
+    cageEnv: claudeCageEnv,
+  });
+}
+
+/**
+ * Windows: run a terminal agent INSIDE the AppContainer helper with `cageScope`
+ * (Claude Code: claudeWinCageScope; Grok Build: the same with its hosts), no
+ * network capability; its only way out is the helper's in-cage forwarder on
+ * 127.0.0.1:<port> (HTTPS_PROXY in `cageEnv`) -> a pipe bridge -> its broker.
+ * The hook program and $BROWSER reach the core through the hook server's pipe
+ * bridge; the browser's sign-in callback comes in through the forwarder's
+ * inbound pipe. The app folder's parent folders get the tweakableAgentCage
+ * grant first (claudeWinAncestorDirs with its config folder).
+ */
+async function agentWinLaunchCommand(opts: {
+  name: string;
+  bin: string;
+  args: string[];
+  env: Record<string, string>;
+  configDir: string;
+  cageScope: ContainmentScope;
+  cageEnv: (proxyEnv: Record<string, string>, scratchDir: string) => Record<string, string>;
+}): Promise<{
   file: string;
   args: string[];
   env: Record<string, string>;
@@ -1673,25 +2106,25 @@ async function claudeWinLaunchCommand(
   inboundSocket: string | null;
   forwarderRetry: boolean;
 }> {
+  const { bin, args, env, cageScope } = opts;
   if (!session.runScratchDir) throw new Error('the agent scratch folder is not ready yet');
   fs.mkdirSync(session.runScratchDir, { recursive: true });
   const ancestors = await winGrantAncestors(
     INSTALL_DIR,
-    claudeWinAncestorDirs(),
+    claudeWinAncestorDirs(opts.configDir),
     CLAUDE_WIN_CAPABILITY,
   );
   if (ancestors.status === 'needs-admin') {
     logShell(
       'warn',
       'terminal',
-      `Claude Code needs a one-time admin grant on: ${ancestors.needsAdmin.join(', ')}`,
+      `${opts.name} needs a one-time admin grant on: ${ancestors.needsAdmin.join(', ')}`,
     );
     throw new Error(CLAUDE_NEEDS_ADMIN);
   }
   if (ancestors.status === 'failed') {
     throw new Error(`could not grant the app folder's parent folders: ${ancestors.detail}`);
   }
-  const cageScope = claudeWinCageScope(scope, { installDir, configDir, extraRead });
   if (!session.agentBroker) {
     session.agentBroker = await startEgress({
       scope: { hosts: cageScope.hosts, unconfined: false },
@@ -1703,7 +2136,7 @@ async function claudeWinLaunchCommand(
   } else {
     session.agentBroker.setHosts(cageScope.hosts);
   }
-  const profile = claudeWinProfile(scope);
+  const profile = claudeWinProfile(session.activeScope);
   const egress = await claudeWinBridge(profile, session.agentBroker.address.port);
   const hookEnv = await claudeWinHookEnv(profile);
   const proxyPort = await freeLoopbackPort();
@@ -1727,7 +2160,7 @@ async function claudeWinLaunchCommand(
     env: {
       ...env,
       ...hookEnv,
-      ...claudeCageEnv(
+      ...opts.cageEnv(
         proxyEnvAtPort({ ...session.agentBroker.proxyEnv() }, proxyPort),
         session.runScratchDir,
       ),
@@ -1753,7 +2186,7 @@ export const terminalUploadsDir = (): string =>
  * (macOS) and Claude Code's Windows console restart differ in behaviour, so the
  * start handler keeps those as explicit branches.
  */
-export type TerminalAgentId = 'claude-code' | 'codex';
+export type TerminalAgentId = 'claude-code' | 'codex' | 'grok-build';
 export interface TerminalAgent {
   /**
    * also the prefix of its IPC channels (shell:<id>-status, shell:<id>-install,
@@ -1763,21 +2196,21 @@ export interface TerminalAgent {
   name: string;
   /**
    * Its AI choice in Settings > AI (ai-pro.ts: Claude Code is a Pro choice,
-   * Codex is free).
+   * Codex and Grok Build are free).
    */
-  provider: 'anthropic' | 'openai';
-  billing: 'claude-code' | 'codex';
+  provider: 'anthropic' | 'openai' | 'xai';
+  billing: 'claude-code' | 'codex' | 'grok-build';
   updater: AgentUpdater;
   signIn: SignInPages;
   hookSignals: Readonly<Record<string, TurnSignal>>;
   /**
-   * Its npm package for this machine (for the install log), undefined where it
-   * is not offered.
+   * What it installs on this machine, for the install log (its npm package,
+   * Grok's build name), undefined where it is not offered.
    */
   pkg: () => string | undefined;
   /**
-   * Not offered here "yet" (Codex on Windows waits for an upstream fix) rather
-   * than not at all.
+   * Not offered here "yet" (Codex on Windows waits for an upstream fix)
+   * rather than not at all.
    */
   notYet: boolean;
   dirs: () => { installDir: string; configDir: string };
@@ -1828,13 +2261,34 @@ export const TERMINAL_AGENTS: Readonly<Record<TerminalAgentId, TerminalAgent>> =
     env: (base, configDir) => codexEnv(base, configDir),
     launchCommand: codexLaunchCommand,
   },
+  'grok-build': {
+    id: 'grok-build',
+    name: 'Grok Build',
+    provider: 'xai',
+    billing: 'grok-build',
+    updater: grokUpdater,
+    signIn: GROK_SIGN_IN,
+    hookSignals: GROK_HOOK_SIGNALS,
+    /**
+     * Not an npm package: xAI's build for this machine (grok-install.ts).
+     */
+    pkg: () => {
+      const plat = currentGrokPlatform();
+      return plat ? `grok-${plat.os}-${plat.cpu}` : undefined;
+    },
+    notYet: false,
+    dirs: () => grokDirs(),
+    findBinary: (installDir) => findGrokBinary(installDir, currentGrokPlatform()),
+    env: (base, configDir) => grokEnv(base, configDir),
+    launchCommand: grokLaunchCommand,
+  },
 };
 
 /**
  * The agent the panel asked for, or null for an unknown id.
  */
 export function terminalAgent(id: unknown): TerminalAgent | null {
-  return id === 'claude-code' || id === 'codex' ? TERMINAL_AGENTS[id] : null;
+  return id === 'claude-code' || id === 'codex' || id === 'grok-build' ? TERMINAL_AGENTS[id] : null;
 }
 
 /**
@@ -1863,7 +2317,10 @@ export function installTerminalAgent(
   if (!run) {
     const version = a.updater.active();
     logShell('info', 'terminal', `installing ${a.name} ${version} (${pkg})`);
-    run = a.updater.install(version, onOutput).finally(() => agentInstalls.delete(a.id));
+    run = installThenNotify(
+      () => a.updater.install(version, onOutput),
+      () => notifyAgentChanged(a.updater),
+    ).finally(() => agentInstalls.delete(a.id));
     agentInstalls.set(a.id, run);
   }
   return run;
@@ -1875,10 +2332,11 @@ export function installTerminalAgent(
  * CLI - Anthropic's unmodified Claude Code (claude-code.ts: a private copy on
  * its stable channel, tested before use, own config folder) or OpenAI's
  * unmodified Codex (codex.ts: a private copy on its channel, tested before
- * use - Linux + macOS), inside the agent's cage (TERMINAL_AGENTS); the `agent`
- * id says which. Never a plain shell. A packaged core offers it only where that
- * cage exists (terminalOffered); elsewhere it answers "unavailable" and starts
- * nothing.
+ * use - Linux + macOS) or xAI's unmodified Grok Build (grok.ts: the same
+ * pattern, a download instead of npm - Linux, macOS + Windows), inside the
+ * agent's cage (TERMINAL_AGENTS); the `agent` id says which. Never a plain
+ * shell. A packaged core offers it only where that cage exists
+ * (terminalOffered); elsewhere it answers "unavailable" and starts nothing.
  */
 export const terminalAvailable = (): boolean =>
   terminalOffered({

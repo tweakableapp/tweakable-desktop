@@ -25,6 +25,7 @@
   import ProDialog from './ProDialog.svelte';
   import ScreenshotDialog from './ScreenshotDialog.svelte';
   import { isLocalNoKey, providerLabel } from './ai-text';
+  import { grokChoiceDefaults } from './agentModels';
   import ClaudeAdminDialog from './ClaudeAdminDialog.svelte';
   import Settings from './Settings.svelte';
   import ChatSettings from './ChatSettings.svelte';
@@ -1258,12 +1259,14 @@
       if (ok) {
         void refreshAgentStatus('claude-code');
         void refreshAgentStatus('codex');
+        void refreshAgentStatus('grok-build');
       }
     });
     offs.push(window.shell.claudeCode.onChanged(
       () => void refreshAgentStatus('claude-code'),
     ));
     offs.push(window.shell.codex.onChanged(() => void refreshAgentStatus('codex')));
+    offs.push(window.shell.grokBuild.onChanged(() => void refreshAgentStatus('grok-build')));
     // Seed the installed-apps list so the Global section appears for an
     // installed app (hidden in dev).
     void loadApps();
@@ -1546,6 +1549,7 @@
             : 'gemini',
   );
   const connectClaudeCode = $derived(ai.terminalAvailable && !!ai.claudeStatus?.supported);
+  const connectGrok = $derived(ai.terminalAvailable && !!ai.grokStatus?.supported);
 
   /**
    * Choosing an AI anywhere (Settings > AI too, not only on that screen) ends a
@@ -1569,8 +1573,8 @@
   }
 
   /**
-   * A terminal path was picked: OpenAI's Codex (a ChatGPT account) or Claude
-   * Code (a Claude plan, Pro).
+   * A terminal path was picked: OpenAI's Codex (a ChatGPT account), xAI's Grok
+   * Build (an X Subscription plan) or Claude Code (a Claude plan, Pro).
    * The panel then shows that terminal, which runs its own sign-in.
    */
   async function connectPickTerminal(agent: TerminalAgent) {
@@ -1581,7 +1585,13 @@
       context,
       agent === 'codex'
         ? { provider: 'openai', billing: 'codex' }
-        : { provider: 'anthropic', billing: 'claude-code' },
+        : agent === 'grok-build'
+          ? {
+              provider: 'xai',
+              billing: 'grok-build',
+              ...grokChoiceDefaults(panel.config?.effort),
+            }
+          : { provider: 'anthropic', billing: 'claude-code' },
       false,
     );
     connectRequested = false;
@@ -1668,7 +1678,9 @@
     ai.terminalMode
       ? ai.terminalAgent === 'codex'
         ? 'OpenAI'
-        : 'Anthropic'
+        : ai.terminalAgent === 'grok-build'
+          ? 'xAI'
+          : 'Anthropic'
       : isLocalNoKey(panel.config?.provider)
         ? null
         : providerLabel(context, panel.config?.provider),
@@ -1806,6 +1818,7 @@
     config={panel.config}
     freeKind={connectFreeKind}
     claudeCodeAvailable={connectClaudeCode}
+    grokAvailable={connectGrok}
     onPickTerminal={connectPickTerminal}
     onConnected={connectDone}
     onOpenSettings={connectOpenSettings}
@@ -1832,9 +1845,9 @@
   ongit={() => openGitDialog('chat')} />
 
 {#if ai.terminalMode}
-  <!-- Remounted when the agent changes (Claude Code <-> Codex): a fresh panel
-       for the other agent. Kept mounted (the session survives) but hidden while
-       the "Connect an AI" screen is open over it. -->
+  <!-- Remounted when the agent changes (Claude Code / Codex / Grok Build): a
+       fresh panel for the other agent. Kept mounted (the session survives) but
+       hidden while the "Connect an AI" screen is open over it. -->
   <div class="a-term-slot" class:a-off={connectShown}>
     {#key ai.terminalAgent}
       <TerminalPanel
@@ -1989,6 +2002,7 @@
   <ProDialog
     pro={proDialog}
     terminalAvailable={ai.terminalAvailable}
+    grokAvailable={ai.terminalAvailable && !!ai.grokStatus?.supported}
     onserial={() => {
       proDialog = null;
       selectSection('license');

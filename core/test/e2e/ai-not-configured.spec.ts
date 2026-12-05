@@ -187,24 +187,37 @@ test('ai guard: a fresh install opens on "Connect an AI", and a working key conn
     await expect(a.locator('.a-body')).toBeHidden();
     await expect(a.locator('.a-setup[role="alert"]')).toHaveCount(0);
 
-    // Three paths, in order: the recommended Claude subscription (Pro), a
-    // Claude key, the free start - a ChatGPT account where the core offers
-    // Codex, a free Gemini key on Windows.
+    // Four paths, in order: the recommended Claude subscription (the Claude
+    // Code terminal, a free trial on a fresh install - its end is
+    // claude-code-trial.spec.ts), a Claude key, a Grok subscription (the Grok
+    // Build terminal, offered on all three OSes - no Pro), the free start - a
+    // ChatGPT account where the core offers Codex, a free Gemini key on
+    // Windows.
     const cards = screen.locator('button.cx-card');
-    await expect(cards).toHaveCount(3);
+    await expect(cards).toHaveCount(4);
     await expect(cards.nth(0)).toContainText('A Claude subscription');
     await expect(cards.nth(0)).toContainText('Recommended');
-    await expect(cards.nth(0)).toContainText('Needs Pro');
+    await expect(cards.nth(0)).toContainText('Free 14-day trial');
+    await expect(cards.nth(0)).not.toContainText('Needs Pro');
     await expect(cards.nth(1)).toContainText('A Claude API key');
-    await expect(cards.nth(2)).toContainText(
+    await expect(cards.nth(2)).toContainText('A Grok subscription');
+    await expect(cards.nth(2)).toContainText('No Pro needed');
+    await expect(cards.nth(3)).toContainText(
       process.platform === 'win32' ? 'A free Google Gemini key' : 'A free ChatGPT account',
     );
 
-    // Without Pro, the subscription path says so and offers Pro.
+    // The subscription path: its trial, then the terminal or a Claude plan.
     await cards.nth(0).click();
     await expect(cards.nth(0)).toHaveAttribute('aria-expanded', 'true');
-    await expect(screen.getByRole('button', { name: 'Get Tweakable Pro' })).toBeVisible();
-    await expect(screen.getByRole('button', { name: 'I have a serial' })).toBeVisible();
+    await expect(screen).toContainText('Free for 14 days on this computer');
+    await expect(screen.getByRole('button', { name: 'Use my Claude subscription' })).toBeVisible();
+    await expect(screen.getByRole('button', { name: 'Get a Claude plan' })).toBeVisible();
+    await expect(screen.getByRole('button', { name: 'Get Tweakable Pro' })).toHaveCount(0);
+    // One path open at a time: the Grok one closes it (its own button picks
+    // the terminal - grok-terminal.spec.ts).
+    await cards.nth(2).click();
+    await expect(cards.nth(0)).toHaveAttribute('aria-expanded', 'false');
+    await expect(screen.getByRole('button', { name: 'Use my Grok subscription' })).toBeVisible();
 
     // "Not now": the setup banner takes over, and its "Guided setup" brings the
     // screen back.

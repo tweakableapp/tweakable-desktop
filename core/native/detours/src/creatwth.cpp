@@ -747,6 +747,31 @@ BOOL WINAPI DetourUpdateProcessWithDll(_In_ HANDLE hProcess,
                                         nDlls);
 }
 
+// TWEAKABLE PATCH (see ../VENDORED.md): the machine a neutral ("Any CPU") managed exe is
+// converted to is the one the process RUNS as when Windows can tell, not this code's own: on
+// Windows on ARM such a program starts as emulated x64, and stamping its image ARM64 makes it
+// fail to load (STATUS_INVALID_IMAGE_FORMAT). ProcessMachineTypeInfo is Windows 11+; without it,
+// upstream's choice (wDefault).
+#if defined(DETOURS_64BIT)
+static WORD TweakableTargetMachine(HANDLE hProcess, WORD wDefault)
+{
+    typedef BOOL (WINAPI *GPI)(HANDLE, int, LPVOID, DWORD);
+    struct {
+        USHORT ProcessMachine;
+        USHORT Res0;
+        DWORD MachineAttributes;
+    } mi;
+    HMODULE hKernel = GetModuleHandleW(L"kernel32.dll");
+    GPI pfGpi = hKernel ? (GPI)GetProcAddress(hKernel, "GetProcessInformation") : NULL;
+    if (pfGpi != NULL && pfGpi(hProcess, 9 /* ProcessMachineTypeInfo */, &mi, sizeof(mi))
+        && (mi.ProcessMachine == IMAGE_FILE_MACHINE_AMD64
+            || mi.ProcessMachine == IMAGE_FILE_MACHINE_ARM64)) {
+        return mi.ProcessMachine;
+    }
+    return wDefault;
+}
+#endif // DETOURS_64BIT
+
 BOOL WINAPI DetourUpdateProcessWithDllEx(_In_ HANDLE hProcess,
                                          _In_ HMODULE hModule,
                                          _In_ BOOL bIs32BitProcess,
@@ -799,12 +824,13 @@ BOOL WINAPI DetourUpdateProcessWithDllEx(_In_ HANDLE hProcess,
         }
 
         if (!UpdateFrom32To64(hProcess, hModule,
+                              TweakableTargetMachine(hProcess,
 #if defined(DETOURS_X64)
-                              IMAGE_FILE_MACHINE_AMD64,
+                              IMAGE_FILE_MACHINE_AMD64),
 #elif defined(DETOURS_IA64)
-                              IMAGE_FILE_MACHINE_IA64,
+                              IMAGE_FILE_MACHINE_IA64),
 #elif defined(DETOURS_ARM64)
-                              IMAGE_FILE_MACHINE_ARM64,
+                              IMAGE_FILE_MACHINE_ARM64),
 #else
 #error Must define one of DETOURS_X64 or DETOURS_IA64 or DETOURS_ARM64 on 64-bit.
 #endif

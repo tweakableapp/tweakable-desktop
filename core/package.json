@@ -1,6 +1,6 @@
 {
   "name": "tweakable-desktop-core",
-  "version": "1.0.474",
+  "version": "1.1.1",
   "description": "The Tweakable Desktop core: the shared, immutable Electron host installed once per machine and reused by every Tweakable app. It runs a malleable full-stack app (its own Node backend on the bundled Node runtime, served to the app window over localhost; the app picks its web framework) and owns the AI assistant, the change review + history, the agent sandbox and the licensing. Keeps its own settings in core.db. See README.md.",
   "author": "Tweakable",
   "main": "dist/main.js",

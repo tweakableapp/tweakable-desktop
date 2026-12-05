@@ -944,7 +944,7 @@ export function brandingNeedsRelaunch(
  * unquoted the sh way (inside `"..."` a `\` escapes the next character), or
  * null when there is no such line.
  */
-function macLauncherExec(script: string): { program: string; args: string } | null {
+export function macLauncherExec(script: string): { program: string; args: string } | null {
   const line = script
     .split('\n')
     .map((l) => l.trim())

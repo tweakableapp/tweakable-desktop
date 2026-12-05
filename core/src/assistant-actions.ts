@@ -18,6 +18,7 @@ import {
   connectWithKey,
   readClaudeCodeInstructions,
   readCodexInstructions,
+  readGrokInstructions,
   readBuiltInInstructions,
   readAppInstructions,
   writeAppInstructions,
@@ -172,6 +173,7 @@ export function registerAiSettingsIpc(): void {
       return readClaudeCodeInstructions();
     }
     if (c.provider === 'openai' && c.billing === 'codex') return readCodexInstructions();
+    if (c.provider === 'xai' && c.billing === 'grok-build') return readGrokInstructions();
     return readBuiltInInstructions();
   };
   ipcMain.handle('assistant:get-instructions', () => ({

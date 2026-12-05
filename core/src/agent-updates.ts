@@ -68,6 +68,22 @@ export const UPDATE_STATE_FILE = 'state.json';
 export const CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const VERSION_RE = /^\d{1,6}\.\d{1,6}\.\d{1,6}$/;
 
+/**
+ * Run an agent's first install (the terminal panel's consent card), then tell
+ * the assistant panel the agent changed - once it succeeded - so Settings reads
+ * its status again (the version note, Grok's model list). Without it, Settings
+ * said "Not installed yet" until a restart (measured, Grok T7). A failed or
+ * thrown install notifies nothing.
+ */
+export async function installThenNotify<R extends { ok: boolean }>(
+  install: () => Promise<R>,
+  notify: () => void,
+): Promise<R> {
+  const result = await install();
+  if (result.ok) notify();
+  return result;
+}
+
 export function isVersion(v: unknown): v is string {
   return typeof v === 'string' && VERSION_RE.test(v);
 }
