@@ -7,7 +7,7 @@
   // assistant panel while no AI was ever chosen (App.svelte connectShown; also
   // opened from the setup banner and Settings > AI).
   // Connecting an AI is the hardest step for a non-technical user, so instead
-  // of the full Settings > AI page it offers up to four paths in a fixed order,
+  // of the full Settings > AI page it offers up to five paths in a fixed order,
   // each opening its few steps here:
   //   1. a Claude subscription through the Claude Code terminal - recommended,
   //      a free trial on each computer, then Tweakable Pro;
@@ -15,9 +15,14 @@
   //   3. a Grok subscription (an X Subscription plan) through the Grok Build
   //      terminal - no Tweakable Pro needed; shown only where the core offers
   //      that terminal (grok.ts GROK_PLATFORMS);
-  //   4. a FREE start: a ChatGPT account through the Codex terminal where the
-  //      core offers Codex (Linux, macOS), else a free Google Gemini key
-  //      (Windows - Codex cannot start in its cage yet).
+  //   4. a Google account through the Antigravity terminal - free with any
+  //      Google account, no Tweakable Pro needed; shown only where the core
+  //      offers that terminal (antigravity.ts ANTIGRAVITY_PLATFORMS) and it is
+  //      not the free start;
+  //   5. a FREE start (ai.svelte.ts freeStartKind): a ChatGPT account through
+  //      the Codex terminal where the core offers Codex (Linux, macOS), else
+  //      the Google account of path 4 (Windows - Codex cannot start in its
+  //      cage yet: one card, tagged Free), else a free Google Gemini key.
   // The key paths never save a broken setup: the core tests the pasted key
   // first (assistant.ts connectWithKey) on a model it picks. Links open by NAME
   // in the browser (core web-links.ts).
@@ -25,16 +30,19 @@
 
   import { tick } from 'svelte';
   import { getAssistantContext } from './context.svelte';
-  import { claudeTrialNote } from './ai-text';
+  import { antigravityMacWarning, claudeTrialNote } from './ai-text';
+  import { isMac } from './platform';
+  import type { FreeStartKind } from './ai.svelte';
   import type { AssistantPublicConfig, TerminalAgent } from '../../src/shell-bridge';
 
-  type Path = 'subscription' | 'claude-key' | 'grok' | 'free';
+  type Path = 'subscription' | 'claude-key' | 'grok' | 'google' | 'free';
 
   let {
     config,
     freeKind,
     claudeCodeAvailable,
     grokAvailable,
+    antigravityAvailable,
     onPickTerminal,
     onConnected,
     onOpenSettings,
@@ -42,10 +50,10 @@
   }: {
     config: AssistantPublicConfig;
     /**
-     * The free path on this computer; null while the core has not said yet
-     * whether it offers Codex.
+     * The free path on this computer (ai.svelte.ts freeStartKind); null while
+     * the core has not said yet which terminals it offers.
      */
-    freeKind: 'codex' | 'gemini' | null;
+    freeKind: FreeStartKind | null;
     /**
      * Whether this core can run the Claude Code terminal here.
      */
@@ -55,6 +63,11 @@
      * not shown).
      */
     grokAvailable: boolean;
+    /**
+     * Whether this core offers the Antigravity terminal here (else its path is
+     * not shown).
+     */
+    antigravityAvailable: boolean;
     onPickTerminal: (agent: TerminalAgent) => void;
     onConnected: () => void;
     onOpenSettings: (section: 'ai' | 'license') => void;
@@ -110,6 +123,39 @@
   <svg class="cx-chevron" class:open={open === path} viewBox="0 0 24 24" aria-hidden="true">
     <path d="m9 6 6 6-6 6" />
   </svg>
+{/snippet}
+
+<!-- The Google account path (Antigravity terminal): its own card where the
+     free start is another one, else the free start itself. -->
+{#snippet googleCard()}
+  <span class="cx-title">{context.t('A Google account', 'Un compte Google')}</span>
+  <span class="cx-text">
+    {context.t(
+      'Free with any Google account, with a weekly limit: no key, no credit to buy.',
+      'Gratuit avec tout compte Google, avec une limite hebdomadaire : ni clé, ni crédit à acheter.',
+    )}
+  </span>
+{/snippet}
+
+{#snippet googleSteps()}
+  <div class="cx-steps">
+    <p>
+      {context.t(
+        "The Assistant runs Antigravity, Google's own program. You sign in with your Google account and paste a code from your browser. Google may ask you to verify your account once. A Google AI Pro or Ultra plan adds more models.",
+        "L'Assistant exécute Antigravity, le programme de Google. Vous vous connectez avec votre compte Google et collez un code affiché dans votre navigateur. Google peut vous demander de vérifier votre compte une fois. Un forfait Google AI Pro ou Ultra ajoute d'autres modèles.",
+      )}
+    </p>
+    <!-- macOS: said before the choice too (an Antigravity already installed
+         starts with no consent card, which also says it). -->
+    {#if isMac}
+      <div class="a-warn" role="note">{antigravityMacWarning(context)}</div>
+    {/if}
+    <div class="cx-row">
+      <button class="a-btn" type="button" onclick={() => onPickTerminal('antigravity')}>
+        {context.t('Use my Google account', 'Utiliser mon compte Google')}
+      </button>
+    </div>
+  </div>
 {/snippet}
 
 {#snippet keyForm(provider: 'anthropic' | 'google', keyLabel: string, placeholder: string)}
@@ -331,9 +377,33 @@
       </li>
     {/if}
 
-    <!-- 4. The free start: a ChatGPT account (Codex terminal) where the core
-            offers Codex, else a free
-         Gemini key. -->
+    <!-- 4. A Google account (Antigravity terminal): free in Tweakable and
+            free at Google, within its weekly limit; only where the core
+            offers it and it is not the free start (card 5 then). Not shown
+            while that is unknown: a card must not vanish under the user. -->
+    {#if antigravityAvailable && freeKind !== null && freeKind !== 'google'}
+      <li class="cx-path" data-path="google">
+        <button
+          class="cx-card"
+          type="button"
+          aria-expanded={open === 'google'}
+          onclick={() => toggle('google')}>
+          <span class="cx-tags">
+            <span class="cx-tag cx-tag-plain">{context.t('No Pro needed', 'Sans Pro')}</span>
+          </span>
+          {@render googleCard()}
+          {@render arrow('google')}
+        </button>
+        {#if open === 'google'}
+          {@render googleSteps()}
+        {/if}
+      </li>
+    {/if}
+
+    <!-- 5. The free start (ai.svelte.ts freeStartKind): a ChatGPT account
+            (Codex terminal) where the core offers Codex, else the Google
+            account of card 4 (Antigravity terminal), else a free Gemini
+            key. -->
     <li class="cx-path" data-path="free">
       <button
         class="cx-card"
@@ -344,7 +414,9 @@
         <span class="cx-tags">
           <span class="cx-tag cx-tag-plain">{context.t('Free', 'Gratuit')}</span>
         </span>
-        {#if freeKind === 'codex'}
+        {#if freeKind === 'google'}
+          {@render googleCard()}
+        {:else if freeKind === 'codex'}
           <span class="cx-title">{context.t('A free ChatGPT account', 'Un compte ChatGPT gratuit')}</span>
           <span class="cx-text">
             {context.t(
@@ -363,7 +435,9 @@
         {/if}
         {@render arrow('free')}
       </button>
-      {#if open === 'free' && freeKind === 'codex'}
+      {#if open === 'free' && freeKind === 'google'}
+        {@render googleSteps()}
+      {:else if open === 'free' && freeKind === 'codex'}
         <div class="cx-steps">
           <p>
             {context.t(

@@ -17,11 +17,11 @@
 //
 // The trial is real: the hardened license store under the test's own home, and
 // the date moved for the second launch's core only with libfaketime
-// (LD_PRELOAD + FAKETIME "+15d") - never the machine's clock. A tiny FAKE
-// `claude` script stands in for the real Claude Code at the path the core
-// resolves (as terminal-preview.spec.ts). Linux only (libfaketime + a script
-// for the binary); skipped where libfaketime is not installed (apt: faketime,
-// pacman: libfaketime).
+// (core-harness.ts fakeTimeEnv, "+15d") - never the machine's clock. A tiny
+// FAKE `claude` script stands in for the real Claude Code at the path the
+// core resolves (as terminal-preview.spec.ts). Linux and macOS (libfaketime +
+// a script for the binary); skipped where libfaketime is not installed (apt:
+// faketime, pacman: libfaketime, Homebrew: libfaketime).
 //==============================================================================
 
 import { test, expect, type ElectronApplication } from '@playwright/test';
@@ -41,6 +41,7 @@ import {
   CORE_DIR,
   KIT_SLUG,
   LIBFAKETIME,
+  fakeTimeEnv,
 } from './core-harness';
 import type { Browser, Page } from '@playwright/test';
 import { licenseShadowPath, tweakableDataRoot } from '../../src/app-location';
@@ -149,7 +150,8 @@ function devCoreBuild(): boolean {
  * missing primary is re-made from it on the next save), signed exactly as a
  * DEV core signs it (build-core.mjs licenseStoreSecret: the dev secret is
  * derived from the public slug). So the trial is where the test wants it with
- * no clock trick, and the app (whose musl node cannot load libfaketime) runs.
+ * no clock trick, and the app runs (on Linux its musl node cannot load
+ * libfaketime).
  */
 function sealClaudeTrial(home: string, firstLaunchAt: number, lastSeenAt: number): void {
   const store = emptyLicenseStore();
@@ -199,10 +201,9 @@ async function openAiSettings(assistant: Page) {
 }
 
 test('the Claude Code terminal: a free 14-day trial from its first start, then Pro', async () => {
-  test.skip(process.platform !== 'linux', 'libfaketime + the fake claude script: Linux only');
   test.skip(
     !LIBFAKETIME,
-    'needs libfaketime (apt: faketime, pacman: libfaketime) to move the core clock',
+    'needs libfaketime (apt: faketime, pacman / Homebrew: libfaketime) to move the core clock',
   );
   test.setTimeout(300_000);
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tw-claude-trial-e2e-'));
@@ -273,12 +274,12 @@ test('the Claude Code terminal: a free 14-day trial from its first start, then P
     });
 
     // ---- Day 15: over - refused by the core ----
-    // The app is not driven here: its backend runs on the bundled musl node,
-    // which cannot load the glibc libfaketime the core runs under (it exits
-    // 127). The assistant view, warmed at boot inside the core, answers on its
-    // own.
+    // The app is not driven here: on Linux its backend runs on the bundled
+    // musl node, which cannot load the glibc libfaketime the core runs under
+    // (it exits 127). The assistant view, warmed at boot inside the core,
+    // answers on its own.
     const app = await launchCore(home, {
-      env: { ...env, LD_PRELOAD: LIBFAKETIME!, FAKETIME: '+15d' },
+      env: { ...env, ...fakeTimeEnv('+15d') },
     });
     const { dump } = collectOutput(app);
     let userData = '';

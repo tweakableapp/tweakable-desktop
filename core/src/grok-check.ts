@@ -39,7 +39,8 @@ import {
   CHECK_PROMPT,
   CHECK_REPLY,
   judgeCheck,
-  runCheckProcess,
+  missingBinaryNames,
+  runCheckLaunch,
   startFakeApi,
   type CheckLaunch,
   type CheckResult,
@@ -55,7 +56,6 @@ import {
   writeGrokHookFile,
 } from './grok';
 import { tomlString } from './agent-cli';
-import { WIN_FORWARDER_FAILURE } from './claude-code';
 
 /**
  * The fake provider's model id, and the env var holding its dummy key.
@@ -300,23 +300,11 @@ export function judgeGrokInspect(stdout: string, hookDir: string): string | null
 }
 
 /**
- * The GROK_OFF_ENV names missing from the binary (streamed: a 200 MB file is
- * never read whole). Empty = all there.
+ * The GROK_OFF_ENV names missing from the binary (agent-check.ts
+ * missingBinaryNames). Empty = all there.
  */
-export async function missingOffSwitches(binary: string): Promise<string[]> {
-  const names = Object.keys(GROK_OFF_ENV).map((n) => Buffer.from(n));
-  const found = new Set<number>();
-  const overlap = Math.max(...names.map((n) => n.length)) - 1;
-  let tail = Buffer.alloc(0);
-  for await (const chunk of fs.createReadStream(binary, { highWaterMark: 4 * 1024 * 1024 })) {
-    const buf = Buffer.concat([tail, chunk as Buffer]);
-    names.forEach((n, i) => {
-      if (!found.has(i) && buf.includes(n)) found.add(i);
-    });
-    if (found.size === names.length) break;
-    tail = buf.subarray(Math.max(0, buf.length - overlap));
-  }
-  return Object.keys(GROK_OFF_ENV).filter((_, i) => !found.has(i));
+export function missingOffSwitches(binary: string): Promise<string[]> {
+  return missingBinaryNames(binary, Object.keys(GROK_OFF_ENV));
 }
 
 export interface GrokCheckOptions {
@@ -374,14 +362,6 @@ export interface GrokCheckOptions {
  */
 const PROBE_TIMEOUT_MS = 20_000;
 
-/**
- * Windows: a start whose in-cage forwarder lost its loopback port (the helper
- * exits 8 before Grok runs - claude-code.ts WIN_FORWARDER_FAILURE) says nothing
- * about the version: launched again (with another port), at most this many
- * times.
- */
-const FORWARDER_ATTEMPTS = 3;
-
 export async function checkGrok(opts: GrokCheckOptions): Promise<CheckResult> {
   const missing = await missingOffSwitches(opts.binary).catch((err: unknown) => [String(err)]);
   if (missing.length) {
@@ -398,25 +378,16 @@ export async function checkGrok(opts: GrokCheckOptions): Promise<CheckResult> {
     // One caged run (Windows: started again when its forwarder lost its port;
     // the fake API reached through that forwarder's port -
     // CheckLaunch.apiPort).
-    const run = async (args: string[], timeoutMs: number) => {
-      let result: { code: number | null; output: string } = { code: null, output: '' };
-      for (let attempt = 1; attempt <= FORWARDER_ATTEMPTS; attempt++) {
-        let cmd: CheckLaunch;
-        try {
-          cmd = await opts.launch(opts.binary, args, env, api.port);
-        } catch (err) {
-          return { code: null, output: `could not prepare the sandbox: ${String(err)}` };
-        }
-        try {
+    const run = (args: string[], timeoutMs: number) =>
+      runCheckLaunch({
+        launch: () => opts.launch(opts.binary, args, env, api.port),
+        cwd: opts.cwd,
+        timeoutMs,
+        prepare: (cmd) => {
           fs.writeFileSync(configFile, grokCheckConfigToml(cmd.apiPort ?? api.port));
-          result = await runCheckProcess(cmd, opts.cwd, timeoutMs);
-        } finally {
-          cmd.cleanup?.();
-        }
-        if (!(result.code === 8 && result.output.includes(WIN_FORWARDER_FAILURE))) break;
-      }
-      return result;
-    };
+          return cmd;
+        },
+      });
     const version = await run(GROK_VERSION_ARGS, PROBE_TIMEOUT_MS);
     const reported = version.code === 0 ? parseGrokVersion(version.output) : null;
     if (reported !== opts.version) {

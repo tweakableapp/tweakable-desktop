@@ -41,8 +41,9 @@ import {
   claudeHookSettings,
 } from '../src/claude-code.ts';
 import { CAGED_REALPATH_FLAGS } from '../src/node-runtime.ts';
+import { plainProgram } from './helpers.ts';
 
-const HOOK_PROGRAM = path.join(import.meta.dirname, '..', 'src', 'claude-hook.ts');
+const HOOK_PROGRAM = plainProgram('claude-hook');
 const unix = process.platform !== 'win32';
 
 /**

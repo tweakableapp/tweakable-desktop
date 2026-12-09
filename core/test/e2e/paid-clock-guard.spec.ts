@@ -8,10 +8,10 @@
 // untouched, so the right date gives the same trial back (nothing lost, nothing
 // gained).
 //
-// The date is moved for the core process only, with libfaketime (LD_PRELOAD +
-// FAKETIME, "-5d" = five days earlier) - never the machine's clock. Linux only;
-// skipped where libfaketime is not installed (apt: faketime, pacman:
-// libfaketime).
+// The date is moved for the core process only, with libfaketime
+// (core-harness.ts fakeTimeEnv, "-5d" = five days earlier) - never the
+// machine's clock. Linux and macOS; skipped where libfaketime is not installed
+// (apt: faketime, pacman / Homebrew: libfaketime).
 //==============================================================================
 
 import { test, expect, _electron as electron } from '@playwright/test';
@@ -29,6 +29,7 @@ import {
   CORE_DIR,
   FLAGS,
   LIBFAKETIME,
+  fakeTimeEnv,
 } from './core-harness';
 
 const PAID_APP = 'notes-pro';
@@ -36,7 +37,7 @@ test('a clock set back puts a paid trial on hold; the right date resumes it inta
   test.setTimeout(300_000);
   test.skip(
     !LIBFAKETIME,
-    'needs libfaketime (apt: faketime, pacman: libfaketime) to move the core clock back',
+    'needs libfaketime (apt: faketime, pacman / Homebrew: libfaketime) to move the core clock back',
   );
   const signer = devKitSigningKey();
   test.skip(
@@ -71,7 +72,7 @@ test('a clock set back puts a paid trial on hold; the right date resumes it inta
     killStrays(ud);
 
     // ---- Five days earlier: on hold, the app does not start ----
-    core = await launch({ LD_PRELOAD: LIBFAKETIME!, FAKETIME: '-5d' });
+    core = await launch(fakeTimeEnv('-5d'));
     out = collectOutput(core);
     expect(
       await out.sawMarker(`${line}expired (0d left) - clock set back, trial on hold`, 60_000),

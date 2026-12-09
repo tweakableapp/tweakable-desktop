@@ -2,10 +2,10 @@
 // Copyright (c) Tweakable - https://tweakable.app/license
 //==============================================================================
 // terminal-agents.ts - the subscription agents (Claude Code, OpenAI's Codex
-// CLI, xAI's Grok Build) in the assistant's terminal: installing them and
-// keeping them on their
-// vendor's channel, signing in, and launching them in the cage on each OS; the
-// terminal's PTY host, its clipboard / file drops and its prompt log.
+// CLI, xAI's Grok Build, Google's Antigravity) in the assistant's terminal:
+// installing them and keeping them on their vendor's channel, signing in, and
+// launching them in the cage on each OS; the terminal's PTY host, its
+// clipboard / file drops and its prompt log.
 //==============================================================================
 
 import { app, utilityProcess, clipboard, nativeImage, shell } from 'electron';
@@ -16,7 +16,12 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import type { CheckResult } from './agent-check';
-import { macAgentDeveloperBin } from './agent-cli';
+import {
+  agentWinTempDir,
+  macAgentDeveloperBin,
+  macAgentProfileOpts,
+  SIGN_IN_OPEN_INTERVAL_MS,
+} from './agent-cli';
 import {
   type HookServer,
   startHookServer,
@@ -46,7 +51,7 @@ import { tweakableDataRoot } from './app-location';
 import { REPRO_CLI_NAME } from './app-repro';
 import { uploadMaxMB } from './assistant';
 import { sendToAssistant } from './assistant-channel';
-import { writeFileAtomic } from './atomic-file';
+import { readFileBelow, writeFileBelow } from './atomic-file';
 import { type CallbackRelay, startCallbackRelay } from './callback-relay';
 import {
   type InstallResult,
@@ -115,7 +120,6 @@ import {
   grokTrustedFoldersWithTrust,
   grokUserHome,
   grokWinCageScope,
-  grokWinTempDir,
   isGrokSignInUrl,
   parseGrokModels,
   writeGrokMacZshrc,
@@ -124,6 +128,35 @@ import {
 import { checkGrok } from './grok-check';
 import { installGrok } from './grok-install';
 import { checkGrokChannel } from './grok-updates';
+import {
+  ANTIGRAVITY_BIND_PORTS,
+  ANTIGRAVITY_CONTEXT_HOOK,
+  ANTIGRAVITY_HOOK_SIGNALS,
+  ANTIGRAVITY_MODELS_ARGS,
+  ANTIGRAVITY_VERSION,
+  antigravityCageEnv,
+  antigravityCageScope,
+  antigravityEgressHosts,
+  antigravityEnv,
+  antigravityHookCommand,
+  antigravityMacCageScope,
+  antigravityWinCageScope,
+  antigravityMcpServerEntry,
+  antigravityPaths,
+  currentAntigravityPlatform,
+  findAntigravityBinary,
+  isAntigravitySignInUrl,
+  parseAntigravityModels,
+  writeAntigravityMacOpen,
+  type AntigravityModel,
+} from './antigravity';
+import { checkAntigravity } from './antigravity-check';
+import { installAntigravity } from './antigravity-install';
+import {
+  antigravityChannelDownload,
+  checkAntigravityChannel,
+  readAntigravityChannel,
+} from './antigravity-updates';
 import type { ContainmentScope } from './containment';
 import { linuxEgressSocketPath } from './egress-actions';
 import { start as startEgress } from './egress-broker';
@@ -212,15 +245,17 @@ function claudeActiveVersion(): string {
 /**
  * Claude Code follows Anthropic's `stable` tag (claude-code-updates.ts), Codex
  * the newest release out for a week (codex-updates.ts), Grok Build xAI's
- * `stable` pointer once it held a week (grok-updates.ts). After a terminal
- * start (at most once a day) or on "Check for updates": read the channel,
- * install a newer version side by side, TEST it in the cage
- * (claude-code-check.ts / codex-check.ts / grok-check.ts) and make it the one
- * the NEXT start uses - a running session keeps its binary. One run per agent
- * at a time; Settings > AI shows the state (`changedEvent`).
+ * `stable` pointer once it held a week (grok-updates.ts), Antigravity the
+ * release Google's manifest named for a week (antigravity-updates.ts). After a
+ * terminal start (at most once a day) or on "Check for updates": read the
+ * channel, install a newer version side by side, TEST it in the cage
+ * (claude-code-check.ts / codex-check.ts / grok-check.ts /
+ * antigravity-check.ts) and make it the one the NEXT start uses - a running
+ * session keeps its binary. One run per agent at a time; Settings > AI shows
+ * the state (`changedEvent`).
  * TWEAKABLE_CLAUDE_CODE_UPDATES=off / TWEAKABLE_CODEX_UPDATES=off /
- * TWEAKABLE_GROK_UPDATES=off turn the automatic run off (the e2e suite: no real
- * download).
+ * TWEAKABLE_GROK_UPDATES=off / TWEAKABLE_ANTIGRAVITY_UPDATES=off turn the
+ * automatic run off (the e2e suite: no real download).
  */
 interface AgentUpdater {
   /**
@@ -549,11 +584,12 @@ async function testClaudeVersion(installDir: string, binary: string): Promise<Ch
             extraRead: [hookDir],
             developerDir,
           });
-          const confined = macConfinedArgv(cage, file, args, {
-            denyTcp: true,
-            allowTcpPorts: [apiPort],
-            allowUnix: [hookDir],
-          });
+          const confined = macConfinedArgv(
+            cage,
+            file,
+            args,
+            macAgentProfileOpts(apiPort, [hookDir]),
+          );
           const developerBin = claudeMacDeveloperBin(developerDir);
           return { ...confined, env: developerBin ? withPathFirst(e, [developerBin]) : e };
         }
@@ -761,11 +797,12 @@ async function testCodexVersion(installDir: string, binary: string): Promise<Che
             extraRead: [hookDir],
             developerDir,
           });
-          const confined = macConfinedArgv(macCage, file, args, {
-            denyTcp: true,
-            allowTcpPorts: [apiPort],
-            allowUnix: [hookDir],
-          });
+          const confined = macConfinedArgv(
+            macCage,
+            file,
+            args,
+            macAgentProfileOpts(apiPort, [hookDir]),
+          );
           const developerBin = macAgentDeveloperBin(developerDir);
           return { ...confined, env: developerBin ? withPathFirst(e, [developerBin]) : e };
         }
@@ -913,7 +950,7 @@ async function testGrokVersion(installDir: string, binary: string): Promise<Chec
             configDir: checkDir,
             extraRead: [hookDir],
           });
-          fs.mkdirSync(grokWinTempDir(checkDir, winProfileName(cage)), { recursive: true });
+          fs.mkdirSync(agentWinTempDir(checkDir, winProfileName(cage)), { recursive: true });
           const api = await startPipeBridgeForProfile(INSTALL_DIR, profile, apiPort);
           const inCage = await freeLoopbackPort();
           const confined = winConfinedArgv(INSTALL_DIR, cage, file, args, {
@@ -938,11 +975,12 @@ async function testGrokVersion(installDir: string, binary: string): Promise<Chec
             extraRead: [hookDir],
             developerDir,
           });
-          const confined = macConfinedArgv(macCage, file, args, {
-            denyTcp: true,
-            allowTcpPorts: [apiPort],
-            allowUnix: [hookDir],
-          });
+          const confined = macConfinedArgv(
+            macCage,
+            file,
+            args,
+            macAgentProfileOpts(apiPort, [hookDir]),
+          );
           const developerBin = macAgentDeveloperBin(developerDir);
           return { ...confined, env: developerBin ? withPathFirst(e, [developerBin]) : e };
         }
@@ -988,23 +1026,280 @@ export async function grokModels(): Promise<GrokModels | null> {
   if (!bin || !hooks) return null;
   try {
     fs.mkdirSync(grokUserHome(dirs.configDir), { recursive: true });
-    const launch = await grokLaunchCommand(
-      bin,
-      GROK_MODELS_ARGS,
-      grokEnv(terminalEnv(process.env), dirs.configDir),
-      dirs.configDir,
-      dirs.installDir,
-      [],
-      [hooks.server.dir],
-      path.join(hooks.server.dir, 'grok-models.sock'),
+    const out = await probeAgentOutput(() =>
+      grokLaunchCommand(
+        bin,
+        GROK_MODELS_ARGS,
+        grokEnv(terminalEnv(process.env), dirs.configDir),
+        dirs.configDir,
+        dirs.installDir,
+        [],
+        [hooks.server.dir],
+        path.join(hooks.server.dir, 'grok-models.sock'),
+      ),
     );
-    const out = await agentStatusOutput(launch);
     const models = out === null ? null : parseGrokModels(out);
     if (!models) logShell('warn', 'terminal', 'could not read the Grok model list');
     else if (models.signedIn) grokModelsByVersion.set(version, models);
     return models;
   } catch (err) {
     logShell('warn', 'terminal', `could not read the Grok model list: ${errorText(err)}`);
+    return null;
+  }
+}
+
+// ---- Google's Antigravity CLI in the terminal (antigravity.ts) --------------
+/**
+ * Antigravity's private install folder + its home (<dataRoot>/tools/
+ * antigravity/<version>, <dataRoot>/antigravity-home - given to it as HOME;
+ * `configDir` for the shared start code); the version defaults to the one a
+ * start uses (antigravityUpdater).
+ */
+function antigravityDirs(version: string = antigravityActiveVersion()) {
+  const p = antigravityPaths(claudeDataRoot(), version);
+  return { toolsDir: p.toolsDir, installDir: p.installDir, configDir: p.homeDir };
+}
+
+function antigravityVersionInstalled(version: string): boolean {
+  return !!findAntigravityBinary(
+    antigravityPaths(claudeDataRoot(), version).installDir,
+    currentAntigravityPlatform(),
+  );
+}
+
+/**
+ * The version an Antigravity start uses: the last tested update, else the
+ * pinned one.
+ */
+function antigravityActiveVersion(): string {
+  const toolsDir = antigravityPaths(claudeDataRoot()).toolsDir;
+  return activeVersion(readUpdateState(toolsDir), ANTIGRAVITY_VERSION, antigravityVersionInstalled);
+}
+
+const antigravityUpdater: AgentUpdater = {
+  name: 'Antigravity',
+  pinned: ANTIGRAVITY_VERSION,
+  autoUpdatesEnv: 'TWEAKABLE_ANTIGRAVITY_UPDATES',
+  changedEvent: 'shell:antigravity-changed',
+  supported: () => !!currentAntigravityPlatform() && !!resolveNodeRuntime(INSTALL_DIR),
+  toolsDir: () => antigravityDirs().toolsDir,
+  installed: antigravityVersionInstalled,
+  active: antigravityActiveVersion,
+  fetchChannel: () =>
+    checkAntigravityChannel(antigravityDirs().toolsDir, currentAntigravityPlatform()!),
+  /**
+   * A download from Google, no npm (antigravity-install.ts): the pinned
+   * version from the core's own pin, a channel version from what the manifest
+   * said when the core first saw it (antigravity-updates.ts - the manifest
+   * forgets a release once a newer one is out). Checked against its SHA-512
+   * and Google's signature (its Developer ID on macOS, its Authenticode
+   * signer on Windows); a channel version first runs in its test.
+   */
+  install: (version, onOutput = () => {}) => {
+    const plat = currentAntigravityPlatform()!;
+    const dirs = antigravityDirs(version);
+    return installAntigravity({
+      installDir: dirs.installDir,
+      plat,
+      version,
+      onOutput,
+      download: antigravityChannelDownload(readAntigravityChannel(dirs.toolsDir), version, plat),
+    });
+  },
+  installDir: (version) => antigravityDirs(version).installDir,
+  test: (installDir, binary) => testAntigravityVersion(installDir, binary),
+};
+
+/**
+ * Test an installed Antigravity version in the cage (antigravity-check.ts) -
+ * for a version from the update channel, its FIRST run - with a throwaway
+ * home, work folder and scratch (never the user's antigravity-home: no login,
+ * no conversation touched). The same cage as a start - Linux:
+ * antigravityCageScope in its Landlock mode, all TCP denied but the fake API's
+ * port (an empty network namespace has no route to it); macOS:
+ * antigravityMacCageScope in Seatbelt, with the same two rules a session gets
+ * (antigravityLaunchCommand); Windows: antigravityWinCageScope in the
+ * AppContainer, the fake API (on the host's loopback, out of the cage's
+ * reach) through its own pipe bridge + the in-cage forwarder, as Grok's
+ * check. Where the terminal itself is offered.
+ */
+async function testAntigravityVersion(installDir: string, binary: string): Promise<CheckResult> {
+  const hooks = await getAgentHooks();
+  if (!hooks) return { ok: false, detail: 'the hook channel is unavailable' };
+  const scope = session.activeScope;
+  if (!scope) return { ok: false, detail: 'the sandbox is not ready yet' };
+  const mac = process.platform === 'darwin';
+  const win = process.platform === 'win32';
+  if (process.platform !== 'linux' && !mac && !win && !scope.unconfined) {
+    return { ok: false, notRun: true, detail: 'Antigravity is not available on this system' };
+  }
+  const hookDir = hooks.server.dir;
+  // Everything of the run lives in this folder: the cage gets it as the
+  // agent's home (read + write).
+  const checkDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tweakable-antigravity-check-'));
+  if (win && !scope.unconfined) {
+    // The cage's path lookups see the folders above its work and hook
+    // folders (as a terminal start: claudeWinAncestorDirs).
+    const g = await winGrantAncestors(INSTALL_DIR, [checkDir, hookDir], CLAUDE_WIN_CAPABILITY);
+    if (g.status !== 'ok') {
+      fs.rmSync(checkDir, { recursive: true, force: true });
+      return g.status === 'needs-admin'
+        ? { ok: false, notRun: true, detail: 'the one-time Windows permission is missing' }
+        : { ok: false, notRun: true, detail: `could not grant the parent folders: ${g.detail}` };
+    }
+  }
+  const work = path.join(checkDir, 'work');
+  const homeDir = path.join(checkDir, 'home');
+  const scratch = path.join(checkDir, 'scratch');
+  for (const dir of [work, homeDir, scratch]) fs.mkdirSync(dir);
+  const tag = crypto.randomBytes(8).toString('hex');
+  const instructionsMarker = `TWEAKABLE-CHECK-INSTRUCTIONS-${tag}`;
+  const contextMarker = `TWEAKABLE-CHECK-CONTEXT-${tag}`;
+  const events: string[] = [];
+  const prompts: string[] = [];
+  const reg = hooks.server.register((event, prompt) => {
+    events.push(event);
+    if (prompt !== undefined) prompts.push(prompt);
+    return event === ANTIGRAVITY_CONTEXT_HOOK ? contextMarker : undefined;
+  });
+  try {
+    const env = withPathFirst(
+      {
+        ...antigravityEnv(terminalEnv(process.env), homeDir),
+        ...antigravityCageEnv({}, scratch, homeDir),
+        ...reg.env,
+        npm_config_ignore_scripts: 'true',
+      },
+      hooks.pathDirs,
+    );
+    return await checkAntigravity({
+      binary,
+      version: path.basename(installDir),
+      cwd: work,
+      homeDir,
+      hookCommand: hooks.antigravityHookCommand,
+      mcpEntry: hooks.antigravityMcpEntry({ appDir: work, commandHome: scratch }),
+      instructions: `${instructionsMarker}\n`,
+      instructionsMarker,
+      contextMarker,
+      env,
+      events: () => events,
+      prompts: () => prompts,
+      launch: async (file, args, e, apiPort) => {
+        if (win) {
+          // The hook bridge as for a terminal start; its home stays the
+          // check's own (USERPROFILE + APPDATA, after the cage's profile
+          // folders - as a start: agentWinLaunchCommand).
+          const profile = claudeWinProfile(scope);
+          const hookEnv = await claudeWinHookEnv(profile);
+          if (scope.unconfined) return { file, args, env: { ...e, ...hookEnv } };
+          const cage = antigravityWinCageScope(scope, {
+            installDir,
+            homeDir: checkDir,
+            extraRead: [hookDir],
+          });
+          fs.mkdirSync(agentWinTempDir(scratch, winProfileName(cage)), { recursive: true });
+          const api = await startPipeBridgeForProfile(INSTALL_DIR, profile, apiPort);
+          const inCage = await freeLoopbackPort();
+          const confined = winConfinedArgv(INSTALL_DIR, cage, file, args, {
+            capName: CLAUDE_WIN_CAPABILITY,
+            loopbackProxy: { port: inCage, pipeName: api.pipeName },
+          });
+          return {
+            ...confined,
+            env: {
+              ...e,
+              ...hookEnv,
+              ...claudeWinCageEnv(scratch),
+              ...antigravityCageEnv({}, scratch, homeDir),
+            },
+            apiPort: inCage,
+            cleanup: () => api.close(),
+          };
+        }
+        if (scope.unconfined) return { file, args, env: e };
+        if (mac) {
+          const developerDir = macDeveloperDir();
+          const cage = antigravityMacCageScope(scope, {
+            installDir,
+            homeDir: checkDir,
+            extraRead: [hookDir],
+            developerDir,
+          });
+          const confined = macConfinedArgv(
+            cage,
+            file,
+            args,
+            macAgentProfileOpts(apiPort, [hookDir], true),
+          );
+          const developerBin = macAgentDeveloperBin(developerDir);
+          const openDir = writeAntigravityMacOpen(scratch);
+          return {
+            ...confined,
+            env: withPathFirst(e, developerBin ? [openDir, developerBin] : [openDir]),
+          };
+        }
+        const cage = antigravityCageScope(scope, {
+          installDir,
+          homeDir: checkDir,
+          extraRead: [hookDir],
+          isRealDir,
+        });
+        const confined = linuxConfinedArgv(INSTALL_DIR, cage, file, args, {
+          denyTcp: true,
+          allowTcpPorts: [apiPort],
+          allowTcpBindPorts: [...ANTIGRAVITY_BIND_PORTS],
+          allowUnix: [hookDir],
+        });
+        return { ...confined, env: e };
+      },
+    });
+  } finally {
+    reg.unregister();
+    fs.rmSync(checkDir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Antigravity's models for Settings > AI's model dropdown (antigravity.ts
+ * ANTIGRAVITY_MODELS_ARGS): the signed-in account's list, so `agy models` runs
+ * with the user's antigravity-home - IN THE CAGE, like a session (the same
+ * launch: its broker allows Google's hosts only). Kept per version once read;
+ * signed out there is no list (asked again next time). Null = not installed,
+ * signed out, no app session yet, or the read failed (the panel keeps the
+ * free-text field).
+ */
+const antigravityModelsByVersion = new Map<string, AntigravityModel[]>();
+
+export async function antigravityModels(): Promise<AntigravityModel[] | null> {
+  const plat = currentAntigravityPlatform();
+  if (!plat || !session.activeScope) return null;
+  const version = antigravityActiveVersion();
+  const cached = antigravityModelsByVersion.get(version);
+  if (cached) return cached;
+  const dirs = antigravityDirs(version);
+  const bin = findAntigravityBinary(dirs.installDir, plat);
+  const hooks = await getAgentHooks();
+  if (!bin || !hooks) return null;
+  try {
+    fs.mkdirSync(dirs.configDir, { recursive: true });
+    const out = await probeAgentOutput(() =>
+      antigravityLaunchCommand(
+        bin,
+        ANTIGRAVITY_MODELS_ARGS,
+        antigravityEnv(terminalEnv(process.env), dirs.configDir),
+        dirs.configDir,
+        dirs.installDir,
+        [],
+        [hooks.server.dir],
+        path.join(hooks.server.dir, 'antigravity-models.sock'),
+      ),
+    );
+    const models = out === null ? null : parseAntigravityModels(out);
+    if (models) antigravityModelsByVersion.set(version, models);
+    return models;
+  } catch (err) {
+    logShell('warn', 'terminal', `could not read the Antigravity model list: ${errorText(err)}`);
     return null;
   }
 }
@@ -1017,15 +1312,12 @@ export async function grokModels(): Promise<GrokModels | null> {
 export function writeClaudeTrust(configDir: string, dirs: string[]): void {
   const file = path.join(configDir, '.claude.json');
   try {
-    let text = '';
-    try {
-      text = fs.readFileSync(file, 'utf8');
-    } catch {
-      /* none yet: Claude Code's first start */
-    }
+    // (None yet: its first start. The agent can write this folder: a link
+    // there is refused, never read through - atomic-file.ts readFileBelow.)
+    const text = readFileBelow(configDir, file) ?? '';
     const next = claudeConfigWithTrust(text, [...new Set(dirs.map((d) => claudeTrustKey(d)))]);
     if (next === null) return;
-    writeFileAtomic(file, next, 0o600);
+    writeFileBelow(configDir, file, next, 0o600);
   } catch (err) {
     logShell(
       'warn',
@@ -1044,15 +1336,12 @@ export function writeClaudeTrust(configDir: string, dirs: string[]): void {
 export function writeGrokTrust(configDir: string, dir: string): void {
   const file = grokTrustFilePath(configDir);
   try {
-    let text = '';
-    try {
-      text = fs.readFileSync(file, 'utf8');
-    } catch {
-      /* none yet: Grok's first start */
-    }
+    // (None yet: its first start. The agent can write this folder: a link
+    // there is refused, never read through - atomic-file.ts readFileBelow.)
+    const text = readFileBelow(configDir, file) ?? '';
     const next = grokTrustedFoldersWithTrust(text, dir, Date.now() / 1000);
     if (next === null) return;
-    writeFileAtomic(file, next, 0o600);
+    writeFileBelow(configDir, file, next, 0o600);
   } catch (err) {
     logShell(
       'warn',
@@ -1221,6 +1510,21 @@ interface AgentHookSetup {
    * into its hook file at each start.
    */
   grokHookHandler: { command: string; args: string[]; env: Record<string, string> };
+  /**
+   * Antigravity's hook (antigravity.ts antigravityHookCommand: one shell
+   * string, `--antigravity`), written into its hooks.json at each start.
+   */
+  antigravityHookCommand: string;
+  /**
+   * Our command tool's server for Antigravity (antigravity.ts
+   * antigravityMcpServerEntry: the bundled node on antigravity-mcp.js), written
+   * into its mcp_config.json at each start: commands run in `appDir`, with
+   * `commandHome` as their HOME.
+   */
+  antigravityMcpEntry: (opts: {
+    appDir: string;
+    commandHome: string | null;
+  }) => Record<string, unknown>;
 }
 
 /**
@@ -1330,6 +1634,15 @@ export function getAgentHooks(): Promise<AgentHookSetup | null> {
         browserLauncher,
         bunPreload,
         grokHookHandler: grokHookHandler(node, hookScript),
+        antigravityHookCommand: antigravityHookCommand(node, hookScript),
+        // Like the hook program: run by the plain bundled node, never from
+        // inside a packaged core's app.asar.
+        antigravityMcpEntry: (opts: { appDir: string; commandHome: string | null }) =>
+          antigravityMcpServerEntry(
+            node,
+            asarUnpackedPath(path.join(__dirname, 'antigravity-mcp.js')),
+            opts,
+          ),
       };
     })().catch((err: unknown) => {
       logShell('warn', 'terminal', `the agent's turn hooks are unavailable: ${String(err)}`);
@@ -1383,6 +1696,16 @@ const GROK_SIGN_IN: SignInPages = {
   callbackPort: grokCallbackPort,
 };
 
+/**
+ * Google's sign-in hands a CODE to paste into the terminal (no loopback
+ * callback to relay).
+ */
+const ANTIGRAVITY_SIGN_IN: SignInPages = {
+  vendor: 'Google',
+  isSignInUrl: isAntigravitySignInUrl,
+  callbackPort: () => null,
+};
+
 export function openSignInUrl(
   url: string,
   inboundSocket: string | null,
@@ -1397,7 +1720,7 @@ export function openSignInUrl(
     return false;
   }
   const now = Date.now();
-  if (now - lastSignInOpen < 3000) return false;
+  if (now - lastSignInOpen < SIGN_IN_OPEN_INTERVAL_MS) return false;
   lastSignInOpen = now;
   const open = () => {
     logShell('info', 'terminal', `opening the ${signIn.vendor} sign-in page in the browser`);
@@ -1716,7 +2039,7 @@ async function grokLaunchCommand(
   session.agentEgressHosts = grokEgressHosts;
   if (process.platform === 'win32') {
     const cageScope = grokWinCageScope(scope, { installDir, configDir, extraRead });
-    fs.mkdirSync(grokWinTempDir(scratch, winProfileName(cageScope)), { recursive: true });
+    fs.mkdirSync(agentWinTempDir(scratch, winProfileName(cageScope)), { recursive: true });
     return agentWinLaunchCommand({
       name: 'Grok Build',
       bin,
@@ -1753,6 +2076,116 @@ async function grokLaunchCommand(
     inboundSocket,
     // Ephemeral ports only: its browser sign-in listens for the OAuth callback.
     bindPorts: [0],
+  });
+}
+
+/**
+ * How to launch Antigravity. It signs in INSIDE the cage on every OS.
+ * - Linux: agentLinuxLaunchCommand (scope = antigravity.ts
+ *   antigravityCageScope: its home is the cage's config folder). It listens on
+ *   ephemeral loopback ports only, for its own two halves - its sign-in hands
+ *   back a code to paste, nothing calls back; it needs no pseudo-terminal of
+ *   its own: commands go through our command tool.
+ * - macOS: agentMacLaunchCommand (scope = antigravityMacCageScope) with the one
+ *   rule no other signed-in agent session gets there: it may LISTEN on
+ *   loopback - it exits at once otherwise, and Seatbelt cannot keep that
+ *   listener on loopback, which is why the user is warned (antigravity.ts
+ *   ANTIGRAVITY_PLATFORMS). Its own `open` comes first on the PATH
+ *   (antigravity.ts writeAntigravityMacOpen).
+ * - Windows: agentWinLaunchCommand (scope = antigravity.ts
+ *   antigravityWinCageScope), USERPROFILE + APPDATA = its home (it has no home
+ *   variable of its own: those two move it - measured), the AppContainer's
+ *   temp folder created first (as Grok's). Its token goes to a file in its
+ *   home (the Credential Manager is out of the cage's reach), and it cannot
+ *   open the browser itself: the core opens the link it prints.
+ * Uncaged only at the Unconfined level (its env still redirects its home:
+ * antigravity.ts antigravityEnv). Elsewhere a start is refused rather than run
+ * uncaged.
+ */
+async function antigravityLaunchCommand(
+  bin: string,
+  args: string[],
+  env: Record<string, string>,
+  configDir: string,
+  installDir: string,
+  extraRead: string[],
+  allowUnix: string[],
+  inboundSocket: string | null,
+): Promise<{
+  file: string;
+  args: string[];
+  env: Record<string, string>;
+  caged: boolean;
+  inboundSocket: string | null;
+  forwarderRetry?: boolean;
+}> {
+  const scope = session.activeScope;
+  if (!scope) throw new Error('the containment scope is not ready yet');
+  if (scope.unconfined) {
+    // Windows: its hooks still reach the core (the hook server's pipe bridge).
+    const hookEnv =
+      process.platform === 'win32' ? await claudeWinHookEnv(claudeWinProfile(scope)) : {};
+    return { file: bin, args, env: { ...env, ...hookEnv }, caged: false, inboundSocket: null };
+  }
+  if (!['linux', 'darwin', 'win32'].includes(process.platform)) {
+    throw new Error('Antigravity is not available on this system');
+  }
+  if (!session.runScratchDir) throw new Error('the agent scratch folder is not ready yet');
+  const scratch = session.runScratchDir;
+  session.agentEgressHosts = antigravityEgressHosts;
+  if (process.platform === 'win32') {
+    const cageScope = antigravityWinCageScope(scope, {
+      installDir,
+      homeDir: configDir,
+      extraRead,
+    });
+    fs.mkdirSync(agentWinTempDir(scratch, winProfileName(cageScope)), { recursive: true });
+    return agentWinLaunchCommand({
+      name: 'Antigravity',
+      bin,
+      args,
+      env,
+      configDir,
+      cageScope,
+      cageEnv: (proxyEnv, scratchDir) => antigravityCageEnv(proxyEnv, scratchDir, configDir),
+    });
+  }
+  if (process.platform === 'darwin') {
+    const developerDir = macDeveloperDir();
+    const launch = await agentMacLaunchCommand({
+      bin,
+      args,
+      env,
+      cageScope: antigravityMacCageScope(scope, {
+        installDir,
+        homeDir: configDir,
+        extraRead,
+        developerDir,
+      }),
+      cageEnv: (proxyEnv) => antigravityCageEnv(proxyEnv, scratch, configDir),
+      developerDir,
+      allowUnix,
+      allowLoopbackListen: true,
+    });
+    return { ...launch, env: withPathFirst(launch.env, [writeAntigravityMacOpen(scratch)]) };
+  }
+  return agentLinuxLaunchCommand({
+    name: 'Antigravity',
+    bin,
+    args,
+    env,
+    cageScope: antigravityCageScope(scope, {
+      installDir,
+      homeDir: configDir,
+      extraRead,
+      isRealDir,
+    }),
+    // HOME stays its own home in the cage (the other agents get the run
+    // scratch there): its whole state lives under it.
+    cageEnv: (proxyEnv) => antigravityCageEnv(proxyEnv, scratch, configDir),
+    allowUnix,
+    inboundSocket,
+    bindPorts: [...ANTIGRAVITY_BIND_PORTS],
   });
 }
 
@@ -1800,8 +2233,10 @@ async function claudeMacLaunchCommand(
  * `cageScope` (agent-cli.ts macAgentCageScope), all network denied but its
  * broker's loopback port (HTTPS_PROXY, in `cageEnv`) and the core's own
  * sockets' folders (`allowUnix`); the developer folder's tools first on its
- * PATH. `allowLoopbackListen`: a signed-out Claude Code's own sign-in (never a
- * signed-in session).
+ * PATH; its processes may signal each other, so it can stop the commands it
+ * started (agent-cli.ts macAgentProfileOpts). `allowLoopbackListen`: a
+ * signed-out Claude Code's own sign-in, and Antigravity (no other signed-in
+ * session; sandbox.ts HelperNetOpts).
  */
 async function agentMacLaunchCommand(o: {
   bin: string;
@@ -1832,12 +2267,12 @@ async function agentMacLaunchCommand(o: {
     session.agentBroker.setHosts(o.cageScope.hosts);
   }
   fs.mkdirSync(session.runScratchDir, { recursive: true });
-  const confined = macConfinedArgv(o.cageScope, o.bin, o.args, {
-    denyTcp: true,
-    allowTcpPorts: [session.agentBroker.address.port],
-    allowUnix: o.allowUnix,
-    allowLoopbackListen: o.allowLoopbackListen,
-  });
+  const confined = macConfinedArgv(
+    o.cageScope,
+    o.bin,
+    o.args,
+    macAgentProfileOpts(session.agentBroker.address.port, o.allowUnix, o.allowLoopbackListen),
+  );
   const cagedEnv = { ...o.env, ...o.cageEnv({ ...session.agentBroker.proxyEnv() }) };
   const developerBin = macAgentDeveloperBin(o.developerDir);
   return {
@@ -1871,6 +2306,36 @@ export function claudeSignedIn(launch: {
     cp.on('error', () => resolve(null));
     cp.on('close', () => resolve(parseClaudeAuthStatus(out)));
   });
+}
+
+/**
+ * The output of a short run of an agent that is not the panel's session (its
+ * model list), launched as its sessions are. The launch gives the agents'
+ * shared egress broker that agent's allow-list; a session running meanwhile
+ * keeps its own hosts too, and gets its list back alone once the run is over
+ * (unless a new session set its own meanwhile).
+ */
+async function probeAgentOutput(
+  launch: () => ReturnType<typeof antigravityLaunchCommand>,
+): Promise<string | null> {
+  const sessionHosts = session.agentEgressHosts;
+  let probeHosts: typeof sessionHosts | null = null;
+  try {
+    const started = await launch();
+    if (session.agentEgressHosts !== sessionHosts) {
+      probeHosts = session.agentEgressHosts;
+      session.agentEgressHosts = sessionHosts;
+      const scopeHosts = session.activeScope?.hosts ?? [];
+      session.agentBroker?.setHosts([
+        ...new Set([...sessionHosts(scopeHosts), ...probeHosts(scopeHosts)]),
+      ]);
+    }
+    return await agentStatusOutput(started);
+  } finally {
+    if (probeHosts && session.agentEgressHosts === sessionHosts && session.activeScope) {
+      session.agentBroker?.setHosts(sessionHosts(session.activeScope.hosts));
+    }
+  }
 }
 
 /**
@@ -2157,14 +2622,17 @@ async function agentWinLaunchCommand(opts: {
   return {
     file: confined.file,
     args: confined.args,
+    // The agent's own cage env last: it may keep its home where it is
+    // (Antigravity: USERPROFILE + APPDATA = its home, which holds its login);
+    // Claude Code's and Grok's set none of claudeWinCageEnv's names.
     env: {
       ...env,
       ...hookEnv,
+      ...claudeWinCageEnv(session.runScratchDir),
       ...opts.cageEnv(
         proxyEnvAtPort({ ...session.agentBroker.proxyEnv() }, proxyPort),
         session.runScratchDir,
       ),
-      ...claudeWinCageEnv(session.runScratchDir),
     },
     caged: true,
     inboundSocket: inboundPath,
@@ -2181,12 +2649,12 @@ export const terminalUploadsDir = (): string =>
   path.join(session.appStoreDir, TERMINAL_UPLOADS_DIRNAME);
 
 /**
- * The two coding-agent CLIs of the terminal, as data: what the IPC handlers and
- * the terminal start look up by the panel's `agent` id. Their sign-in flows
- * (macOS) and Claude Code's Windows console restart differ in behaviour, so the
- * start handler keeps those as explicit branches.
+ * The coding-agent CLIs of the terminal, as data: what the IPC handlers and the
+ * terminal start look up by the panel's `agent` id. Their sign-in flows, ready
+ * states and Claude Code's Windows console restart differ in behaviour, so the
+ * start handler (main.ts startTerminal) keeps those as explicit branches.
  */
-export type TerminalAgentId = 'claude-code' | 'codex' | 'grok-build';
+export type TerminalAgentId = 'claude-code' | 'codex' | 'grok-build' | 'antigravity';
 export interface TerminalAgent {
   /**
    * also the prefix of its IPC channels (shell:<id>-status, shell:<id>-install,
@@ -2196,21 +2664,21 @@ export interface TerminalAgent {
   name: string;
   /**
    * Its AI choice in Settings > AI (ai-pro.ts: Claude Code is a Pro choice,
-   * Codex and Grok Build are free).
+   * Codex, Grok Build and Antigravity are free).
    */
-  provider: 'anthropic' | 'openai' | 'xai';
-  billing: 'claude-code' | 'codex' | 'grok-build';
+  provider: 'anthropic' | 'openai' | 'xai' | 'google';
+  billing: 'claude-code' | 'codex' | 'grok-build' | 'antigravity';
   updater: AgentUpdater;
   signIn: SignInPages;
   hookSignals: Readonly<Record<string, TurnSignal>>;
   /**
    * What it installs on this machine, for the install log (its npm package,
-   * Grok's build name), undefined where it is not offered.
+   * Grok's or Antigravity's build name), undefined where it is not offered.
    */
   pkg: () => string | undefined;
   /**
-   * Not offered here "yet" (Codex on Windows waits for an upstream fix)
-   * rather than not at all.
+   * Not offered here "yet" (Codex on Windows waits for an upstream fix) rather
+   * than not at all: only the wording of the "not available" install error.
    */
   notYet: boolean;
   dirs: () => { installDir: string; configDir: string };
@@ -2225,7 +2693,8 @@ export interface TerminalAgent {
     winPreload: string | null,
   ) => Record<string, string>;
   /**
-   * Its caged launch (Codex has no sign-in cage: it ignores the last argument).
+   * Its caged launch (only Claude Code has a sign-in cage, on macOS: the
+   * others ignore the last argument).
    */
   launchCommand: typeof claudeLaunchCommand;
 }
@@ -2282,13 +2751,37 @@ export const TERMINAL_AGENTS: Readonly<Record<TerminalAgentId, TerminalAgent>> =
     env: (base, configDir) => grokEnv(base, configDir),
     launchCommand: grokLaunchCommand,
   },
+  antigravity: {
+    id: 'antigravity',
+    name: 'Antigravity',
+    provider: 'google',
+    billing: 'antigravity',
+    updater: antigravityUpdater,
+    signIn: ANTIGRAVITY_SIGN_IN,
+    hookSignals: ANTIGRAVITY_HOOK_SIGNALS,
+    /**
+     * Not an npm package: Google's build for this machine
+     * (antigravity-install.ts).
+     */
+    pkg: () => {
+      const plat = currentAntigravityPlatform();
+      return plat ? `antigravity-${plat.manifest}` : undefined;
+    },
+    notYet: false,
+    dirs: () => antigravityDirs(),
+    findBinary: (installDir) => findAntigravityBinary(installDir, currentAntigravityPlatform()),
+    env: (base, configDir) => antigravityEnv(base, configDir),
+    launchCommand: antigravityLaunchCommand,
+  },
 };
 
 /**
  * The agent the panel asked for, or null for an unknown id.
  */
 export function terminalAgent(id: unknown): TerminalAgent | null {
-  return id === 'claude-code' || id === 'codex' || id === 'grok-build' ? TERMINAL_AGENTS[id] : null;
+  return id === 'claude-code' || id === 'codex' || id === 'grok-build' || id === 'antigravity'
+    ? TERMINAL_AGENTS[id]
+    : null;
 }
 
 /**
@@ -2333,10 +2826,12 @@ export function installTerminalAgent(
  * its stable channel, tested before use, own config folder) or OpenAI's
  * unmodified Codex (codex.ts: a private copy on its channel, tested before
  * use - Linux + macOS) or xAI's unmodified Grok Build (grok.ts: the same
- * pattern, a download instead of npm - Linux, macOS + Windows), inside the
- * agent's cage (TERMINAL_AGENTS); the `agent` id says which. Never a plain
- * shell. A packaged core offers it only where that cage exists
- * (terminalOffered); elsewhere it answers "unavailable" and starts nothing.
+ * pattern, a download instead of npm - Linux, macOS + Windows) or Google's
+ * unmodified Antigravity (antigravity.ts: the same pattern - Linux, macOS +
+ * Windows), inside the agent's cage (TERMINAL_AGENTS); the `agent` id says
+ * which. Never a plain shell. A packaged core offers it only where that cage
+ * exists (terminalOffered); elsewhere it answers "unavailable" and starts
+ * nothing.
  */
 export const terminalAvailable = (): boolean =>
   terminalOffered({

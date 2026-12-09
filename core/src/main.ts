@@ -154,6 +154,7 @@ import {
   claudeSignedIn,
   claudeWinBridge,
   claudeWinBridges,
+  antigravityModels,
   clipboardEntries,
   clipboardFilePaths,
   clipboardImagePng,
@@ -360,6 +361,7 @@ import {
   createOnboardingRestartWatch,
 } from './claude-code';
 import { signInPromptKey } from './agent-cli';
+import { readFileBelow, writeFileBelow } from './atomic-file';
 import {
   CODEX_AUTH_FILE,
   CODEX_LOGIN_ARGS,
@@ -373,7 +375,20 @@ import {
   codexEnv,
   codexLaunchArgs,
   codexTrustRoot,
+  watchCodexSignInEnd,
 } from './codex';
+import {
+  ANTIGRAVITY_CONTEXT_HOOK,
+  ANTIGRAVITY_RULES_FILE_MAX_BYTES,
+  antigravityLaunchArgs,
+  antigravityOpensOnPrompt,
+  antigravitySignInLinkWatcher,
+  watchAntigravityReady,
+  writeAntigravityHookFile,
+  writeAntigravityMcpFile,
+  writeAntigravityRulesFile,
+  writeAntigravitySessionRulesFile,
+} from './antigravity';
 import {
   GROK_AUTH_FILE,
   GROK_CONTEXT_HOOK,
@@ -429,6 +444,7 @@ import { formatAppLog } from './app-log-file';
 import {
   startChat,
   getPublicConfig,
+  buildAntigravityRules,
   buildClaudeCodePrompt,
   buildCodexPrompt,
   buildGrokPrompt,
@@ -507,10 +523,10 @@ if (handOverToKitExe) {
 if (!runAppDistDir) app.commandLine.appendSwitch('enable-unsafe-swiftshader');
 // Windows, the APP process only: no native window occlusion tracking. An app
 // window reloaded while fully covered (behind the maximized assistant, an
-// Apply / a restore) was seen to stay all white once brought to the front, its
-// page served, until it lost and regained the focus (windows-vm-testing.md
-// item 43). The cost: a covered, not minimized app window is no longer
-// throttled. Merged into any disable-features the launcher passed.
+// Apply / a restore) otherwise stays all white once brought to the front, its
+// page served, until it loses and regains the focus. The cost: a covered, not
+// minimized app window is not throttled. Merged into any disable-features the
+// launcher passed.
 if (process.platform === 'win32' && runAppDistDir) {
   const disabled = app.commandLine.getSwitchValue('disable-features');
   app.commandLine.appendSwitch(
@@ -593,6 +609,13 @@ protocol.registerSchemesAsPrivileged([
 
 // --- The terminal session as the apply pipeline sees it (the agents
 //     themselves: terminal-agents.ts).
+
+/**
+ * Settled once the last terminal session's agent process has ended (a stop
+ * only asks for it: the pty's exit comes later). What a start of Antigravity
+ * waits for (startTerminal).
+ */
+let terminalAgentEnded: Promise<void> = Promise.resolve();
 
 function stopTerminalPreview(): void {
   const t = session.terminalPreview;
@@ -4167,11 +4190,13 @@ async function startTerminal(
     return { ok: false, error: 'pro-required' };
   }
   // The agent: Anthropic's Claude Code, OpenAI's Codex (codex.ts - Linux +
-  // macOS) or xAI's Grok Build (grok.ts - Linux, macOS + Windows); the macOS
-  // sign-in cage and the Windows console restart below are Claude Code's alone,
-  // the macOS sign-in run outside the cage Codex's and Grok's.
+  // macOS), xAI's Grok Build (grok.ts) or Google's Antigravity
+  // (antigravity.ts) - both Linux, macOS + Windows; the macOS sign-in cage and
+  // the Windows console restart below are Claude Code's alone, the macOS
+  // sign-in run outside the cage Codex's and Grok's.
   const codex = a.id === 'codex';
   const grok = a.id === 'grok-build';
+  const antigravity = a.id === 'antigravity';
   const claude = a.id === 'claude-code';
   const dirs = a.dirs();
   const bin = a.findBinary(dirs.installDir);
@@ -4181,8 +4206,21 @@ async function startTerminal(
   const sender = e.sender;
   // Every event carries its session id, so a replaced session's late output /
   // exit (a Restart kills the old pty asynchronously) never lands in the new
-  // one.
+  // one. Taken before any wait: a start still under way elsewhere sees it is
+  // replaced, and a Stop during the wait below is seen.
   const id = ++session.terminalPreviewSeq;
+  // Antigravity keeps a lock on a conversation while its process lives, and
+  // warns ("Conversation already open in another CLI instance") when a new
+  // one opens it meanwhile (measured with its 1.5.25: History right after a
+  // stop). So its start waits for the previous session's process to be gone,
+  // a few seconds at most.
+  if (antigravity) {
+    await Promise.race([
+      terminalAgentEnded,
+      new Promise<void>((resolve) => setTimeout(resolve, 3000)),
+    ]);
+    if (id !== session.terminalPreviewSeq) return { ok: false, error: 'superseded' };
+  }
   const size = clampSize(cols, rows);
   // This session's turn tracking: its hooks (via its own token) + keystrokes +
   // output.
@@ -4205,10 +4243,20 @@ async function startTerminal(
   // CLAUDE_READY_HOOK, grok.ts GROK_READY_HOOK); Codex has no such event (its
   // SessionStart comes with the first prompt, measured 0.162.1), but with the
   // core's settings it opens straight on its prompt once signed in - so a
-  // signed-in start is ready at once. All: any prompt. Reset at every new
-  // attempt (a restart after the sign-in, the Windows console fix).
+  // signed-in start is ready at once; a signed-out one once the user has left
+  // its sign-in screen in the panel (codex.ts watchCodexSignInEnd: the Enter on
+  // "Signed in"). Antigravity has none either (its SessionStart also comes
+  // with the first prompt): a start that is signed in and past its first-run
+  // screens is ready at once (antigravity.ts antigravityOpensOnPrompt); any
+  // other start is watched until the user has got through them in the panel
+  // (watchAntigravityReady). All: any prompt. Reset at every new attempt (a
+  // restart after the sign-in, the Windows console fix).
   let ready = false;
+  let stopReadyWatch = (): void => {};
+  // Codex signing in on its own screen: what the user types goes to it too.
+  let codexSignInKey: ((data: string) => void) | null = null;
   const setReady = (r: boolean): void => {
+    stopReadyWatch();
     if (r === ready) return;
     ready = r;
     if (!sender.isDestroyed()) sender.send('shell:terminal-ready', id, r);
@@ -4221,6 +4269,11 @@ async function startTerminal(
   // Grok drops a prompt hook's context: it goes out on the turn's first tool
   // call instead (grok.ts GROK_CONTEXT_HOOK, agent-turn.ts).
   const deferredContext = grok ? createDeferredTurnContext() : null;
+  // The hook event that starts a turn and carries the user's prompt:
+  // Antigravity's is the turn's first PreInvocation (the only one its hook
+  // program forwards), and what our hook answers reaches the model as an
+  // injected system message.
+  const promptEvent = antigravity ? ANTIGRAVITY_CONTEXT_HOOK : 'UserPromptSubmit';
   const hookReg = hooks?.server.register(
     (event, prompt) => {
       const signal = a.hookSignals[event];
@@ -4228,12 +4281,12 @@ async function startTerminal(
       if (signal === 'turn-end') deferredContext?.turnEnd();
       if (deferredContext && event === GROK_CONTEXT_HOOK) return deferredContext.toolUse();
       if (
-        event === 'UserPromptSubmit' ||
+        event === promptEvent ||
         (claude && event === CLAUDE_READY_HOOK) ||
         (grok && event === GROK_READY_HOOK)
       )
         setReady(true);
-      if (event !== 'UserPromptSubmit') return;
+      if (event !== promptEvent) return;
       onboardingWatch?.promptSubmitted();
       terminalPromptSubmitted(prompt ?? '');
       // This turn's context: the apply mode when it changed during the session
@@ -4286,7 +4339,7 @@ async function startTerminal(
     );
     let sessionArgs: string[];
     // The folder the agent trusts without asking (no "Trust this folder?"
-    // screen - it is caged anyway). The real path: both agents key the trust on
+    // screen - it is caged anyway). The real path: the agents key the trust on
     // it - a symlink would bring the screen back.
     let trustFrom = session.appDir || os.homedir();
     try {
@@ -4297,15 +4350,12 @@ async function startTerminal(
     if (codex) {
       // Its config file gets what Codex reads nowhere else: the app folder
       // trusted (codex.ts codexConfigWithDefaults - only added when missing).
+      // (None yet: its first start. The agent can write this folder: a link
+      // there is refused, never read or written through - atomic-file.ts.)
       const configFile = path.join(dirs.configDir, 'config.toml');
-      let configText = '';
-      try {
-        configText = fs.readFileSync(configFile, 'utf8');
-      } catch {
-        /* none yet: Codex's first start */
-      }
+      const configText = readFileBelow(dirs.configDir, configFile) ?? '';
       const withDefaults = codexConfigWithDefaults(configText, codexTrustRoot(trustFrom));
-      if (withDefaults !== configText) fs.writeFileSync(configFile, withDefaults);
+      if (withDefaults !== configText) writeFileBelow(dirs.configDir, configFile, withDefaults);
       // Codex: our instructions as its developer instructions (it reads the
       // app's AGENTS.md itself), the hooks + its settings as command-line
       // overrides (codex.ts codexLaunchArgs).
@@ -4354,6 +4404,58 @@ async function startTerminal(
           ? grokLastPromptedSession(dirs.configDir, [session.appDir, trustFrom])
           : null,
       });
+    } else if (antigravity) {
+      // Antigravity loads its hooks, its MCP servers and its rules only from
+      // files in its home: ours are rewritten at every start (antigravity.ts).
+      // It does not start without the hook channel: our hook is what answers
+      // every tool call (its own command tool cannot run in the cage - ours
+      // takes its place), and the command tool's server runs on the bundled
+      // node, as the hook program does.
+      if (!hooks) {
+        throw new Error("Antigravity needs the Assistant's hook channel, which is unavailable");
+      }
+      writeAntigravityHookFile(dirs.configDir, hooks.antigravityHookCommand);
+      // Commands run in the app folder, with the run scratch as their HOME
+      // (never Antigravity's own home, where its login is).
+      writeAntigravityMcpFile(
+        dirs.configDir,
+        hooks.antigravityMcpEntry({
+          appDir: trustFrom,
+          commandHome: session.runScratchDir || null,
+        }),
+      );
+      // Our instructions as its two global rules files (it has no flag for
+      // them, and reads the app's AGENTS.md itself), fitted to the sizes it
+      // cuts at without a word (assistant.ts buildAntigravityRules).
+      const rules = buildAntigravityRules(
+        session.appDir,
+        session.applyMode,
+        session.activeScope?.grants ?? [],
+        appLogFile(),
+        reproPrompt(reproAvailable()),
+      );
+      writeAntigravityRulesFile(dirs.configDir, rules.contract);
+      writeAntigravitySessionRulesFile(dirs.configDir, rules.session.text);
+      if (Buffer.byteLength(rules.contract, 'utf8') > ANTIGRAVITY_RULES_FILE_MAX_BYTES) {
+        logShell(
+          'warn',
+          'terminal',
+          `the Antigravity contract is over ${ANTIGRAVITY_RULES_FILE_MAX_BYTES} bytes: Antigravity cuts its end`,
+        );
+      }
+      if (rules.session.blocksLeftOut || rules.session.importsLeftOut.length) {
+        logShell(
+          'warn',
+          'terminal',
+          `Antigravity's rules are full: ${rules.session.blocksLeftOut} part(s) left out, ` +
+            `${rules.session.importsLeftOut.length} imported file(s) only named for it to read`,
+        );
+      }
+      // The app folder trusted for this launch (no "Do you trust the contents
+      // of this project?" question - it is caged anyway), its off settings,
+      // the Model / Effort; History = its own "continue", which resumes this
+      // FOLDER's last conversation (antigravity.ts antigravityLaunchArgs).
+      sessionArgs = antigravityLaunchArgs({ appDir: trustFrom, model, effort, resume });
     } else {
       // The pasted / dropped files + the run scratch (the repro screenshots,
       // the app log): both read without its "allow?" prompt (--add-dir).
@@ -4503,6 +4605,7 @@ async function startTerminal(
           if (key) signInGate(key === 'go');
           return;
         }
+        codexSignInKey?.(data);
         current?.write(data);
       },
       resize: (cols, rows) => {
@@ -4512,16 +4615,27 @@ async function startTerminal(
       kill: () => {
         killed = true;
         stopSignInWatch();
+        stopReadyWatch();
         signInGate?.(false);
         current?.kill();
       },
+    };
+    let agentEnded = () => {};
+    let endTracked = false;
+    // The panel's window closed: its session goes (removed again when the
+    // session ends, so restarts do not pile listeners up on the window).
+    const onSenderGone = () => {
+      if (session.terminalPreview === panelSession) stopTerminalPreview();
     };
     const ended = (
       launch: { inboundSocket: string | null },
       code: number,
       error: string | undefined,
     ) => {
+      agentEnded();
+      if (!sender.isDestroyed()) sender.removeListener('destroyed', onSenderGone);
       stopSignInWatch();
+      stopReadyWatch();
       hookReg?.unregister();
       closeTerminalCallbackRelay();
       // (A Windows inbound pipe goes away with the cage; only the Linux socket
@@ -4550,7 +4664,14 @@ async function startTerminal(
       clearNext = false;
       const signingIn = phase === 'login';
       setReady(false);
-      let cwd = session.appDir || os.homedir();
+      // Antigravity starts in the folder's REAL path: its workspace is the
+      // folder it was started in, as named, and it compares that as text with
+      // the folder trusted for this launch and with every file it edits - our
+      // rules and our command tool name the real path. Started under another
+      // name of the same folder (a link on the way: macOS's temp folder), it
+      // asks to trust the folder, then for each file written in it
+      // (measured).
+      let cwd = antigravity ? trustFrom : session.appDir || os.homedir();
       let launch: Awaited<ReturnType<typeof launchCommand>>;
       if (signingIn && !signInConfirmed) {
         // Ask first: Enter runs the sign-in (the browser opens), Ctrl+C ends
@@ -4619,8 +4740,15 @@ async function startTerminal(
       // Windows, caged Grok: it opens no browser for its sign-in (it ignores
       // $BROWSER there), so the core opens xAI's device page for the code on
       // its screen (grok.ts grokDeviceCodeWatcher) - the same guarded opener.
+      // Caged Antigravity: it never uses $BROWSER - the core opens Google's
+      // sign-in page when its link shows on the screen (antigravity.ts
+      // antigravitySignInLinkWatcher). Uncaged it opens the page itself.
       const deviceWatch =
-        grok && launch.caged && process.platform === 'win32' ? grokDeviceCodeWatcher() : null;
+        grok && launch.caged && process.platform === 'win32'
+          ? grokDeviceCodeWatcher()
+          : antigravity && launch.caged
+            ? antigravitySignInLinkWatcher()
+            : null;
       const started = await getPtyHost().start({
         file: launch.file,
         args: launch.args,
@@ -4716,16 +4844,46 @@ async function startTerminal(
         },
       });
       current = started;
+      // (One promise per session, from its first process on: a restart inside
+      // it - a sign-in run, the Windows console fix - is not its end.)
+      if (!endTracked) {
+        endTracked = true;
+        terminalAgentEnded = new Promise<void>((resolve) => {
+          agentEnded = resolve;
+        });
+      }
       if (killed) started.kill();
       // Codex signed in (its file-store login): its prompt is its first screen
-      // (setReady above).
-      if (
-        codex &&
-        !signingIn &&
-        !killed &&
-        fs.existsSync(path.join(dirs.configDir, CODEX_AUTH_FILE))
-      )
-        setReady(true);
+      // (setReady above). Else it is on its own sign-in screen: ready once the
+      // user has left it (a request sent meanwhile is held: theirs to paste).
+      if (codex && !signingIn && !killed) {
+        if (fs.existsSync(path.join(dirs.configDir, CODEX_AUTH_FILE))) setReady(true);
+        else {
+          const watch = watchCodexSignInEnd(dirs.configDir, () => {
+            if (killed || id !== session.terminalPreviewSeq) return;
+            logShell('info', 'terminal', `${a.name} is signed in: ready for a request`);
+            setReady(true);
+          });
+          codexSignInKey = watch.key;
+          stopReadyWatch = () => {
+            watch.stop();
+            codexSignInKey = null;
+          };
+        }
+      }
+      // Antigravity signed in and past its first-run screens: the same. Else
+      // it is on its sign-in menu or those screens: ready once the user has
+      // got through them (a request sent meanwhile is held: theirs to paste).
+      if (antigravity && !killed) {
+        if (antigravityOpensOnPrompt(dirs.configDir)) setReady(true);
+        else {
+          stopReadyWatch = watchAntigravityReady(dirs.configDir, () => {
+            if (killed || id !== session.terminalPreviewSeq) return;
+            logShell('info', 'terminal', `${a.name} reached its prompt: ready for a request`);
+            setReady(true);
+          });
+        }
+      }
       // (The sign-in run is not the agent: the session it leads to is caged.)
       return launch.caged || signingIn;
     };
@@ -4790,9 +4948,7 @@ async function startTerminal(
     }
     session.terminalPreview = panelSession;
     session.terminalTurns = tracker;
-    sender.once('destroyed', () => {
-      if (session.terminalPreview === panelSession) stopTerminalPreview();
-    });
+    sender.once('destroyed', onSenderGone);
     // Keep the agent on its channel (at most once a day; the new version, once
     // tested, is used from the NEXT start).
     if (agentAutoUpdates(a.updater)) void updateAgent(a.updater, false);
@@ -4846,6 +5002,11 @@ function registerTerminalIpc(): void {
   // models`).
   ipcMain.handle('shell:grok-build-models', (e) =>
     isShellSender(e) && terminalAvailable() ? grokModels() : null,
+  );
+  // Antigravity's models for Settings > AI (the signed-in account's: a caged
+  // `agy models`).
+  ipcMain.handle('shell:antigravity-models', (e) =>
+    isShellSender(e) && terminalAvailable() ? antigravityModels() : null,
   );
   ipcMain.handle('shell:terminal-start', startTerminal);
   // The panel is about to paste a hand-off (fix the build, failing tests...)

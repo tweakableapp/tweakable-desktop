@@ -523,6 +523,10 @@ export function macProfile(scope: ContainmentScope, opts: HelperNetOpts = {}): s
   lines.push('(allow process-fork)');
   lines.push('(allow process-exec*)');
   lines.push('(allow signal (target self))');
+  // A program that must stop the commands it started - every terminal agent
+  // (see HelperNetOpts.signalSameSandbox): `self` alone refuses a kill of its
+  // own child.
+  if (opts.signalSameSandbox) lines.push('(allow signal (target same-sandbox))');
   lines.push('(allow sysctl-read)');
   // Read-only system libraries (no user secrets live here).
   lines.push('(allow file-read*');
@@ -635,8 +639,8 @@ export function macProfile(scope: ContainmentScope, opts: HelperNetOpts = {}): s
     );
     lines.push(`(allow network-outbound (remote unix-socket (subpath "${sbplPath(dir)}")))`);
   }
-  // Login runs only (see HelperNetOpts.allowLoopbackListen): listening needs
-  // bind AND inbound.
+  // A signed-out Claude Code's sign-in, and Antigravity (see
+  // HelperNetOpts.allowLoopbackListen): listening needs bind AND inbound.
   if (opts.allowLoopbackListen) {
     lines.push('(allow network-bind network-inbound (local ip "localhost:*"))');
   }
@@ -858,13 +862,28 @@ export function enforcementStatus(
  *                   macProfile emits a `remote unix-socket` subpath rule).
  *   allowLoopbackListen : macOS only - let the tree listen on a loopback TCP
  *                   port (Claude Code's sign-in callback). Seatbelt cannot tell
- *                   a 127.0.0.1 bind from a 0.0.0.0 one (`(local ip
- *                   "localhost:*")` admits both, and a 0.0.0.0 listener accepts
- *                   a LAN connection), so this is only for a Claude Code that
- *                   is SIGNED OUT (it cannot reach any model: its own sign-in
- *                   screens only - main.ts restarts it in the strict cage once
- *                   signed in), never for an agent session. allowTcpBindPorts
- *                   is not applied on macOS for the same reason.
+ *                   a 127.0.0.1 bind from any other: `(local ip
+ *                   "localhost:*")` admits every local address (0.0.0.0, the
+ *                   LAN address itself), and such a listener accepts a LAN
+ *                   connection. So an agent session does not get it: only a
+ *                   Claude Code that is SIGNED OUT (it cannot reach any
+ *                   model: its own sign-in screens only - main.ts restarts it
+ *                   in the strict cage once signed in). The ONE exception is
+ *                   Antigravity, which exits at every start unless it may
+ *                   listen on two loopback ports and has no option for it: its
+ *                   sessions get the rule, and the user is warned before using
+ *                   it on macOS (antigravity.ts ANTIGRAVITY_PLATFORMS).
+ *                   allowTcpBindPorts is not applied on macOS for the same
+ *                   reason.
+ *   signalSameSandbox : macOS only - let the tree's processes signal each
+ *                   other (`(target same-sandbox)`; its parent, any other
+ *                   process outside the cage and a process of ANOTHER cage
+ *                   built from the same profile stay out of reach). The
+ *                   profile's `(target self)` alone refuses a kill of one's
+ *                   own child, so a program whose job is to stop the commands
+ *                   it started gets this: every terminal agent (agent-cli.ts
+ *                   macAgentProfileOpts), Antigravity's command tool
+ *                   (antigravity-mcp.ts) included.
  *   privateProc   : Linux - run in the helper's own PID namespace with a fresh
  *                   /proc (--pidns --private-proc): other programs' command
  *                   lines are out of sight, and every process of the caged
@@ -885,6 +904,7 @@ export interface HelperNetOpts {
   emptyNetns?: boolean;
   allowUnix?: string[];
   allowLoopbackListen?: boolean;
+  signalSameSandbox?: boolean;
   privateProc?: boolean;
   /**
    * macOS only - the assistant's throwaway app copy (app-repro.ts

@@ -3,17 +3,23 @@
 //==============================================================================
 // agent-cli.ts - what every terminal coding-agent CLI shares: the private npm
 // install of a pinned version, the Linux + macOS cage scopes around the whole
-// process, its cage env, the sign-in callback port, and TOML strings for config
-// overrides. The per-vendor parts live in claude-code.ts (Anthropic's Claude
-// Code) and codex.ts (OpenAI's Codex CLI). Electron-free.
+// process, its cage env, the sign-in callback port, the Developer ID check of
+// a downloaded macOS build, the Authenticode check of a downloaded Windows
+// build, and TOML strings for config overrides. The per-vendor parts live in
+// claude-code.ts (Anthropic's Claude Code), codex.ts (OpenAI's Codex CLI),
+// grok.ts (xAI's Grok Build) and antigravity.ts (Google's Antigravity).
+// Electron-free.
 //==============================================================================
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { nodeInvocation, type NodeRuntime } from './node-runtime';
 import { scrubSecretEnv } from './env-scrub';
+import { errorText } from './error-text';
+import { copyFileAtomic } from './atomic-file';
 import type { ContainmentScope } from './containment';
+import { windowsPowerShellPath, type HelperNetOpts } from './sandbox';
 
 export interface InstallResult {
   ok: boolean;
@@ -99,24 +105,46 @@ export function installAgentPackage(opts: {
         return finish({ ok: false, error: `npm did not install ${opts.missing}` });
       }
       fs.rmSync(cacheDir, { recursive: true, force: true });
-      const other = opts.findBinary(installDir);
-      if (other) {
-        fs.rmSync(staging, { recursive: true, force: true });
-        return resolve({ ok: true, binary: other });
-      }
-      try {
-        fs.rmSync(installDir, { recursive: true, force: true });
-        fs.renameSync(staging, installDir);
-      } catch (err) {
-        return finish({
-          ok: false,
-          error: `could not move the install into place: ${String(err)}`,
-        });
-      }
-      const binary = opts.findBinary(installDir);
-      finish(binary ? { ok: true, binary } : { ok: false, error: `${opts.missing} went missing` });
+      resolve(commitStagedInstall(staging, installDir, opts.findBinary, opts.missing));
     });
   });
+}
+
+/**
+ * Move a finished install (`staging`, the binary in it) into `installDir`.
+ * Several cores share the tools folder: when another one installed the same
+ * version meanwhile, its install is kept and ours dropped - also when it
+ * lands, or is already running (Windows refuses to remove it), between our
+ * look and our move.
+ */
+export function commitStagedInstall(
+  staging: string,
+  installDir: string,
+  findBinary: (dir: string) => string | null,
+  missing: string,
+): InstallResult {
+  const installed = (): InstallResult | null => {
+    const binary = findBinary(installDir);
+    return binary ? { ok: true, binary } : null;
+  };
+  const other = installed();
+  if (other) {
+    fs.rmSync(staging, { recursive: true, force: true });
+    return other;
+  }
+  try {
+    fs.rmSync(installDir, { recursive: true, force: true });
+    fs.renameSync(staging, installDir);
+  } catch (err) {
+    fs.rmSync(staging, { recursive: true, force: true });
+    return (
+      installed() ?? {
+        ok: false,
+        error: `could not move the install into place: ${errorText(err)}`,
+      }
+    );
+  }
+  return installed() ?? { ok: false, error: `${missing} went missing` };
 }
 
 const NPM_CACHE_DIR = '.npm-cache';
@@ -266,6 +294,73 @@ export function macAgentCageScope(
 }
 
 /**
+ * An agent's egress allow-list: the active scope's hosts + the vendor's own.
+ */
+export function withVendorHosts(
+  scopeHosts: readonly string[],
+  vendorHosts: readonly string[],
+): string[] {
+  return [...new Set([...scopeHosts, ...vendorHosts])];
+}
+
+/**
+ * `file` when it is there as a plain file (an agent's installed binary), else
+ * null.
+ */
+export function fileOrNull(file: string): string | null {
+  try {
+    return fs.statSync(file).isFile() ? file : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The Windows cage scope (the AppContainer) for an agent CLI: the active scope
+ * + its install (read; read-only, which also keeps a self-update out), its
+ * config folder (read + write: its login and settings) and the core-owned
+ * folders it must read (the hook folder, pasted files); `hosts` = the egress
+ * allow-list (the scope's hosts + the vendor's). No system folders to add:
+ * an AppContainer reads them already.
+ */
+export function winAgentCageScope(
+  base: ContainmentScope,
+  extra: { installDir: string; configDir: string; extraRead?: string[]; hosts: string[] },
+): ContainmentScope {
+  const dedupe = (a: string[]) => [...new Set(a)];
+  return {
+    ...base,
+    read: dedupe([...base.read, extra.installDir, extra.configDir, ...(extra.extraRead ?? [])]),
+    write: dedupe([...base.write, extra.configDir]),
+    hosts: extra.hosts,
+  };
+}
+
+/**
+ * macOS: the Seatbelt options (sandbox.ts macProfile) of every caged agent
+ * CLI, session or self-test: no network but `port` (its egress broker, or the
+ * self-test's fake API) and the core's own sockets' folders (`allowUnix`),
+ * and its processes may signal each other - an agent must stop the commands
+ * it started (Esc, a timeout, its own end), which the profile's `(target
+ * self)` alone refuses, in or out of the command's own process group.
+ * `allowLoopbackListen`: the two cases sandbox.ts HelperNetOpts
+ * names, nobody else.
+ */
+export function macAgentProfileOpts(
+  port: number,
+  allowUnix: string[],
+  allowLoopbackListen = false,
+): HelperNetOpts {
+  return {
+    denyTcp: true,
+    allowTcpPorts: [port],
+    allowUnix,
+    allowLoopbackListen,
+    signalSameSandbox: true,
+  };
+}
+
+/**
  * macOS: the folder to put FIRST on a caged agent's PATH - the developer
  * folder's usr/bin. /usr/bin/git & co are xcrun stubs that write a cache into
  * the user's own temp folder (outside the cage: "couldn't create cache file" on
@@ -273,6 +368,174 @@ export function macAgentCageScope(
  */
 export function macAgentDeveloperBin(developerDir: string | null | undefined): string | null {
   return developerDir ? path.join(developerDir, 'usr', 'bin') : null;
+}
+
+// ---- Who signed a downloaded build (macOS) ----------------------------------
+/**
+ * The code requirement a vendor's downloaded macOS build must satisfy: signed
+ * through Apple's Developer ID chain (its CA + a Developer ID Application
+ * leaf) by the vendor's team - an unsigned, tampered or other-team file
+ * fails.
+ */
+export function macDeveloperIdRequirement(teamId: string): string {
+  if (!/^[A-Z0-9]{10}$/.test(teamId)) throw new Error(`not an Apple team id: ${teamId}`);
+  return (
+    'anchor apple generic' +
+    ' and certificate 1[field.1.2.840.113635.100.6.2.6] exists' +
+    ' and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' +
+    ` and certificate leaf[subject.OU] = "${teamId}"`
+  );
+}
+
+/**
+ * The argv of `codesign` checking `file` against macDeveloperIdRequirement.
+ */
+export function macSignerArgs(file: string, teamId: string): string[] {
+  return ['--verify', '--strict', `-R=${macDeveloperIdRequirement(teamId)}`, file];
+}
+
+const CODESIGN = '/usr/bin/codesign';
+
+/**
+ * macOS: is `file` signed by `vendor`'s team (codesign, well under a second)?
+ * Null = it is, else why not.
+ */
+export function checkMacSigner(
+  file: string,
+  teamId: string,
+  vendor: string,
+): Promise<string | null> {
+  return new Promise((resolve) => {
+    execFile(CODESIGN, macSignerArgs(file, teamId), { timeout: 60_000 }, (err, _out, stderr) => {
+      if (!err) return resolve(null);
+      const said = String(stderr || err.message)
+        .trim()
+        .split('\n')
+        .pop();
+      resolve(`it is not signed by ${vendor} (Developer ID ${teamId}): ${said}`);
+    });
+  });
+}
+
+// ---- Who signed a downloaded Windows build ----------------------------------
+// Authenticode, read by the system's Windows PowerShell: the signature must be
+// Valid (Windows checks the chain up to a trusted root and the file's hash),
+// and its signer's subject must name the vendor - exactly one CN and one O,
+// both equal to the expected name. The names, not a thumbprint: a renewed
+// certificate keeps them. The issuing CA is not pinned (a renewal may come
+// from another one). Used by grok-install.ts (X Corp.) and
+// antigravity-install.ts (Google LLC).
+
+/**
+ * The PowerShell that reads a file's Authenticode signature: its status, then
+ * its signer's subject, one per line. The file comes in through
+ * TWEAKABLE_SIGNED_FILE (no quoting); plain strings only, so it also runs in
+ * PowerShell's Constrained Language Mode.
+ */
+const WIN_SIGNATURE_SCRIPT =
+  '$s = Get-AuthenticodeSignature -LiteralPath $env:TWEAKABLE_SIGNED_FILE; ' +
+  '[string]$s.Status; [string]$s.SignerCertificate.Subject';
+
+/**
+ * The attributes of a distinguished name ("CN=X Corp., O=X Corp., C=US"), a
+ * quoted value kept whole (quotes removed); an attribute given twice keeps
+ * every value.
+ */
+export function parseDistinguishedName(dn: string): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  const parts: string[] = [];
+  let cur = '';
+  let quoted = false;
+  for (const ch of dn) {
+    if (ch === '"') quoted = !quoted;
+    if (ch === ',' && !quoted) {
+      parts.push(cur);
+      cur = '';
+    } else cur += ch;
+  }
+  parts.push(cur);
+  for (const part of parts) {
+    const eq = part.indexOf('=');
+    if (eq < 1) continue;
+    const key = part.slice(0, eq).trim().toUpperCase();
+    let value = part.slice(eq + 1).trim();
+    if (value.length >= 2 && value.startsWith('"') && value.endsWith('"'))
+      value = value.slice(1, -1);
+    out.set(key, [...(out.get(key) ?? []), value]);
+  }
+  return out;
+}
+
+/**
+ * Judge WIN_SIGNATURE_SCRIPT's output (pure, for the tests): null = a valid
+ * signature by `signer` (its CN and O), else why not, naming `vendor`.
+ */
+export function judgeWinSignature(output: string, signer: string, vendor: string): string | null {
+  const [status = '', subject = ''] = output
+    .replace(/^\uFEFF/, '')
+    .trim()
+    .split(/\r?\n/);
+  if (status.trim() !== 'Valid') {
+    return `its signature is not valid (${status.trim() || 'no answer'})`;
+  }
+  const dn = parseDistinguishedName(subject.trim());
+  const only = (key: string) => {
+    const v = dn.get(key);
+    return v?.length === 1 ? v[0] : null;
+  };
+  if (only('CN') !== signer || only('O') !== signer) {
+    return `it is not signed by ${vendor} (${signer}): ${subject.trim() || 'no signer'}`;
+  }
+  return null;
+}
+
+/**
+ * A code signature check of a downloaded binary: null when it passed, else
+ * why not.
+ */
+export type SignerCheck = (file: string) => Promise<string | null>;
+
+/**
+ * The signature check a download for `buildFor` gets by default: the system's
+ * own check, run only on that system (macOS: `codesign`; Windows:
+ * Authenticode), none for a build of another system or for Linux (whose
+ * builds carry no signature).
+ */
+export function defaultSignerCheck(
+  buildFor: 'darwin' | 'win32' | 'linux',
+  checks: { mac: SignerCheck; win: SignerCheck },
+): SignerCheck | null {
+  if (buildFor !== process.platform) return null;
+  return buildFor === 'darwin' ? checks.mac : buildFor === 'win32' ? checks.win : null;
+}
+
+/**
+ * Windows: is `file` signed by `signer` (Get-AuthenticodeSignature through
+ * the system's Windows PowerShell, ~1 s; a 268 MB file a little more)? Null
+ * = it is, else why not.
+ */
+export function checkWinSigner(
+  file: string,
+  signer: string,
+  vendor: string,
+): Promise<string | null> {
+  const powershell = windowsPowerShellPath();
+  const encoded = Buffer.from(WIN_SIGNATURE_SCRIPT, 'utf16le').toString('base64');
+  return new Promise((resolve) => {
+    execFile(
+      powershell,
+      ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
+      {
+        timeout: 60_000,
+        windowsHide: true,
+        env: { ...process.env, TWEAKABLE_SIGNED_FILE: file },
+      },
+      (err, stdout) => {
+        if (err) return resolve(`its signature could not be read: ${errorText(err)}`);
+        resolve(judgeWinSignature(String(stdout), signer, vendor));
+      },
+    );
+  });
 }
 
 // ---- Signing in OUTSIDE the cage (macOS) ------------------------------------
@@ -331,8 +594,9 @@ export function moveLoginFile(loginHome: string, configDir: string, fileName: st
     try {
       fs.renameSync(from, to);
     } catch {
-      // Another volume: copy, then drop the original.
-      fs.copyFileSync(from, to);
+      // Another volume: copy (in one step, a link at `to` replaced, never
+      // written through), then drop the original.
+      copyFileAtomic(from, to);
     }
     fs.chmodSync(to, 0o600);
     return true;
@@ -342,6 +606,30 @@ export function moveLoginFile(loginHome: string, configDir: string, fileName: st
     fs.rmSync(loginHome, { recursive: true, force: true });
   }
 }
+
+/**
+ * `raw` as a URL when it may be an agent's sign-in page for the user's
+ * browser at all: plain https, no user or password in it, the default port,
+ * of a sane length; else null. Each agent's own check then wants its
+ * vendor's host and path (isClaudeSignInUrl, isCodexSignInUrl, ...).
+ */
+export function plainHttpsUrl(raw: string): URL | null {
+  if (typeof raw !== 'string' || raw.length > 4000) return null;
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (u.protocol !== 'https:' || u.username || u.password || u.port !== '') return null;
+  return u;
+}
+
+/**
+ * The core opens at most one agent sign-in page in this long (an agent - or a
+ * screen redrawn - asking again and again opens no flood of browser tabs).
+ */
+export const SIGN_IN_OPEN_INTERVAL_MS = 3000;
 
 /**
  * What a keystroke means at the panel's "Press Enter to sign in" prompt (the
@@ -371,6 +659,21 @@ export function agentCageEnv(
     TMPDIR: scratchDir,
     npm_config_ignore_scripts: 'true',
   };
+}
+
+/**
+ * Windows: the temp folder a program in the AppContainer falls back to - the
+ * system temp folder, which in an AppContainer is
+ * %LOCALAPPDATA%\Packages\<profile>\AC\Temp - and the cage points
+ * LOCALAPPDATA into the run scratch, where it does not exist. Grok 1.0.97,
+ * for one: its per-session folder is a hard-coded /tmp\sessions\<id> (the
+ * drive root: denied in the cage), so it falls back there, and without the
+ * folder EVERY tool call fails ("workspace session not found"). The core
+ * creates it before each start of a caged agent (Grok, Antigravity;
+ * `profile` = sandbox.ts winProfileName of the cage scope).
+ */
+export function agentWinTempDir(scratchDir: string, profile: string): string {
+  return path.join(scratchDir, 'AppData', 'Local', 'Packages', profile, 'AC', 'Temp');
 }
 
 /**

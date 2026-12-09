@@ -3,10 +3,11 @@
 //==============================================================================
 // End-to-end flow: a fresh install with no AI. The panel must not leave a
 // beginner with an error on their first message: it opens on the "Connect an
-// AI" screen (shell ConnectAi.svelte) - three paths in a fixed order, the free
-// one fitting this computer - and a key path saves the key only once a real
-// call worked (assistant.ts connectWithKey). "Not now" falls back to the setup
-// banner, which can reopen the screen ("Guided setup") or open Settings > AI.
+// AI" screen (shell ConnectAi.svelte) - up to five paths in a fixed order,
+// the free one fitting this computer - and a key path saves the key only once
+// a real call worked (assistant.ts connectWithKey). "Not now" falls back to
+// the setup banner, which can reopen the screen ("Guided setup") or open
+// Settings > AI.
 //
 // The core-launch harness boots with an isolated, throwaway HOME (no core.db,
 // no saved key, no ~/.claude credentials), so nothing AI was ever chosen. A DEV
@@ -35,6 +36,8 @@ import {
   poll,
   closeCore,
 } from './core-harness';
+import { currentAntigravityPlatform } from '../../src/antigravity';
+import { currentCodexPlatform } from '../../src/codex';
 
 type Bridge = {
   assistant: {
@@ -187,14 +190,20 @@ test('ai guard: a fresh install opens on "Connect an AI", and a working key conn
     await expect(a.locator('.a-body')).toBeHidden();
     await expect(a.locator('.a-setup[role="alert"]')).toHaveCount(0);
 
-    // Four paths, in order: the recommended Claude subscription (the Claude
-    // Code terminal, a free trial on a fresh install - its end is
+    // Up to five paths, in order: the recommended Claude subscription (the
+    // Claude Code terminal, a free trial on a fresh install - its end is
     // claude-code-trial.spec.ts), a Claude key, a Grok subscription (the Grok
-    // Build terminal, offered on all three OSes - no Pro), the free start - a
-    // ChatGPT account where the core offers Codex, a free Gemini key on
-    // Windows.
+    // Build terminal, offered on all three OSes - no Pro), a Google account
+    // (the Antigravity terminal, where the core offers it: antigravity.ts
+    // currentAntigravityPlatform), the free start - a ChatGPT account where the
+    // core offers Codex (codex.ts currentCodexPlatform); where it does not
+    // (Windows) that Google account IS the free start, one card tagged Free
+    // (else a free Gemini key).
+    const codex = !!currentCodexPlatform();
+    const google = !!currentAntigravityPlatform();
+    const googleCard = google && codex;
     const cards = screen.locator('button.cx-card');
-    await expect(cards).toHaveCount(4);
+    await expect(cards).toHaveCount(googleCard ? 5 : 4);
     await expect(cards.nth(0)).toContainText('A Claude subscription');
     await expect(cards.nth(0)).toContainText('Recommended');
     await expect(cards.nth(0)).toContainText('Free 14-day trial');
@@ -202,9 +211,19 @@ test('ai guard: a fresh install opens on "Connect an AI", and a working key conn
     await expect(cards.nth(1)).toContainText('A Claude API key');
     await expect(cards.nth(2)).toContainText('A Grok subscription');
     await expect(cards.nth(2)).toContainText('No Pro needed');
-    await expect(cards.nth(3)).toContainText(
-      process.platform === 'win32' ? 'A free Google Gemini key' : 'A free ChatGPT account',
+    if (googleCard) {
+      await expect(cards.nth(3)).toContainText('A Google account');
+      await expect(cards.nth(3)).toContainText('No Pro needed');
+      await expect(cards.nth(3)).toContainText('Free with any Google account');
+    }
+    await expect(cards.last()).toContainText('Free');
+    await expect(cards.last()).toContainText(
+      codex ? 'A free ChatGPT account' : google ? 'A Google account' : 'A free Google Gemini key',
     );
+    if (!codex && google) {
+      await expect(cards.last()).toContainText('Free with any Google account');
+      await expect(cards.last()).not.toContainText('No Pro needed');
+    }
 
     // The subscription path: its trial, then the terminal or a Claude plan.
     await cards.nth(0).click();
@@ -218,6 +237,14 @@ test('ai guard: a fresh install opens on "Connect an AI", and a working key conn
     await cards.nth(2).click();
     await expect(cards.nth(0)).toHaveAttribute('aria-expanded', 'false');
     await expect(screen.getByRole('button', { name: 'Use my Grok subscription' })).toBeVisible();
+    if (google) {
+      // The Google account path names Antigravity and the pasted code; its
+      // button picks the terminal.
+      await (googleCard ? cards.nth(3) : cards.last()).click();
+      await expect(cards.nth(2)).toHaveAttribute('aria-expanded', 'false');
+      await expect(screen).toContainText('paste a code from your browser');
+      await expect(screen.getByRole('button', { name: 'Use my Google account' })).toBeVisible();
+    }
 
     // "Not now": the setup banner takes over, and its "Guided setup" brings the
     // screen back.

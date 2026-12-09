@@ -116,6 +116,7 @@ if (hasEnvelopeTrailer(exePath)) {
  */
 const UNPACKED_PROGRAMS = [
   'claude-hook.js',
+  'antigravity-mcp.js',
   'repro-cli.js',
   'repro-tree-reader.js',
   'tree-copy.js',

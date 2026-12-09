@@ -56,6 +56,73 @@ export function grokChoiceDefaults(current: EffortLevel | undefined): {
 }
 
 /**
+ * One model of Antigravity's list as Settings > AI offers it: `id` is what
+ * --model takes, `efforts` the levels the account's list names for it (none
+ * known for a row that carries no level).
+ */
+export interface AntigravityModelChoice {
+  id: string;
+  name: string;
+  efforts: EffortLevel[];
+}
+
+/**
+ * Antigravity's own list (`agy models`) holds one row per model AND level
+ * ("gemini-4-hydrogen-high" = "Gemini 4 Hydrogen (High)"), and it refuses such
+ * a row beside another --effort ("--model ...-high conflicts with
+ * --effort=low"). The id without its level takes any of the model's levels,
+ * so the rows are grouped: one choice per model, its levels for the Effort
+ * field. A row whose id ends with no level stays a choice of its own.
+ */
+export function antigravityModelChoices(
+  rows: readonly { id: string; label: string }[],
+): AntigravityModelChoice[] {
+  const choices: AntigravityModelChoice[] = [];
+  for (const row of rows) {
+    const m = /^(.+)-(low|medium|high|xhigh|max)$/.exec(row.id);
+    const id = m ? m[1] : row.id;
+    const level = m ? (m[2] as EffortLevel) : null;
+    let choice = choices.find((c) => c.id === id);
+    if (!choice) {
+      // Google's name without its "(High)".
+      const name = level ? row.label.replace(/\s*\([^()]*\)\s*$/, '') : row.label;
+      choice = { id, name: name || row.label, efforts: [] };
+      choices.push(choice);
+    }
+    if (level && !choice.efforts.includes(level)) choice.efforts.push(level);
+  }
+  for (const c of choices) {
+    c.efforts.sort((a, b) => EFFORT_LEVELS.indexOf(a) - EFFORT_LEVELS.indexOf(b));
+  }
+  return choices;
+}
+
+/**
+ * The Effort levels to offer while Antigravity picks the model itself (an
+ * empty model): every level that one of the account's models has (which model
+ * it picks is not known here), or Antigravity's five while no list is known.
+ */
+export function antigravityDefaultEfforts(
+  choices: readonly AntigravityModelChoice[],
+): readonly EffortLevel[] {
+  const known = STANDARD_EFFORT_LEVELS.filter((e) => choices.some((c) => c.efforts.includes(e)));
+  return known.length ? known : STANDARD_EFFORT_LEVELS;
+}
+
+/**
+ * What picking the Antigravity terminal saves besides the choice (Settings >
+ * AI, the "Connect an AI" screen): Antigravity's own default model (empty -
+ * another provider's model id left there would be refused at its start) and
+ * the effort within its five levels (Codex's Ultra becomes Max).
+ */
+export function antigravityChoiceDefaults(current: EffortLevel | undefined): {
+  model: string;
+  effort: EffortLevel;
+} {
+  return { model: '', effort: effortForModel(current ?? 'high', STANDARD_EFFORT_LEVELS) };
+}
+
+/**
  * The effort to keep when switching to a Codex model that supports `efforts`
  * (in EFFORT_LEVELS order): the current one when it is supported (or nothing is
  * known about the model), else the nearest supported level BELOW it (a model

@@ -13,6 +13,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { getAssistantContext } from './context.svelte';
+  import { frOf } from './ai-text';
   import Modal from './Modal.svelte';
   import type { AppScreenshot } from '../../src/shell-bridge';
 
@@ -128,7 +129,7 @@
         {terminalAgentName
           ? context.t(
               `Its file is pasted into ${terminalAgentName}'s prompt: it is sent when you press Enter there.`,
-              `Son fichier est collé dans l'invite de ${terminalAgentName} : il est envoyé quand vous y appuyez sur Entrée.`,
+              `Son fichier est collé dans l'invite ${frOf(terminalAgentName)} : il est envoyé quand vous y appuyez sur Entrée.`,
             )
           : context.t(
               'It is attached to your next message: you can still remove it before you send.',

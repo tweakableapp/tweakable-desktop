@@ -28,6 +28,7 @@ function listen<A extends unknown[]>(channel: string, cb: (...args: A) => void):
 
 contextBridge.exposeInMainWorld('shell', {
   platform: process.platform,
+  arch: process.arch,
   hideAssistant: () => ipcRenderer.invoke('shell:hide-assistant'),
   onFocusComposer: (cb) => listen('shell:focus-composer', () => cb()),
 
@@ -90,6 +91,15 @@ contextBridge.exposeInMainWorld('shell', {
     onChanged: (cb) => listen('shell:grok-build-changed', () => cb()),
     install: () => ipcRenderer.invoke('shell:grok-build-install'),
     onInstallOutput: (cb) => listen('shell:grok-build-install-output', cb),
+  },
+  antigravity: {
+    status: () => ipcRenderer.invoke('shell:antigravity-status'),
+    models: () => ipcRenderer.invoke('shell:antigravity-models'),
+    checkUpdate: () => ipcRenderer.invoke('shell:antigravity-check-update'),
+    rollback: () => ipcRenderer.invoke('shell:antigravity-rollback'),
+    onChanged: (cb) => listen('shell:antigravity-changed', () => cb()),
+    install: () => ipcRenderer.invoke('shell:antigravity-install'),
+    onInstallOutput: (cb) => listen('shell:antigravity-install-output', cb),
   },
 
   // The assistant window: theme, language, window controls, pin, zoom, toolbar

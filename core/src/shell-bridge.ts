@@ -87,6 +87,11 @@ export interface ShellBridge {
    */
   platform: string;
   /**
+   * The CPU architecture (process.arch): the Antigravity consent card names
+   * the size of the download for it (ai-text.ts antigravityDownloadSize).
+   */
+  arch: string;
+  /**
    * Close (hide) the assistant window - the conversation survives; the app's
    * Assistant button / the global shortcut re-summon it.
    */
@@ -277,6 +282,26 @@ export interface ShellBridge {
      * installed, or not readable).
      */
     models(): Promise<GrokModelsInfo | null>;
+    checkUpdate(): Promise<AgentCliStatus>;
+    rollback(): Promise<{ ok: boolean; error?: string }>;
+    onChanged(cb: () => void): () => void;
+    install(): Promise<{ ok: boolean; binary?: string; error?: string }>;
+    onInstallOutput(cb: (text: string) => void): () => void;
+  };
+  /**
+   * Google's Antigravity for the terminal (antigravity.ts): its private copy
+   * (a download from Google, checked - antigravity-install.ts) + its version
+   * state, like Grok Build's (the release Google's manifest named for a week,
+   * each version tested in the sandbox before use - antigravity-updates.ts).
+   * The install's progress streams to onInstallOutput.
+   */
+  antigravity: {
+    status(): Promise<AgentCliStatus>;
+    /**
+     * The signed-in account's models (a caged `agy models`; null = not
+     * installed, signed out, or not readable).
+     */
+    models(): Promise<AntigravityModelInfo[] | null>;
     checkUpdate(): Promise<AgentCliStatus>;
     rollback(): Promise<{ ok: boolean; error?: string }>;
     onChanged(cb: () => void): () => void;
@@ -1257,9 +1282,9 @@ export interface ContainmentInfo {
 export type RunNetMode = 'broker' | 'none' | 'open' | 'refuse';
 /**
  * The coding-agent CLI the terminal panel runs: Anthropic's Claude Code,
- * OpenAI's Codex or xAI's Grok Build.
+ * OpenAI's Codex, xAI's Grok Build or Google's Antigravity.
  */
-export type TerminalAgent = 'claude-code' | 'codex' | 'grok-build';
+export type TerminalAgent = 'claude-code' | 'codex' | 'grok-build' | 'antigravity';
 /**
  * A terminal agent's private copy + its version state (Claude Code: Anthropic's
  * stable channel; Codex: the newest release out for a week - each version
@@ -1323,6 +1348,15 @@ export interface GrokModelsInfo {
   signedIn: boolean;
   models: string[];
   defaultModel: string | null;
+}
+/**
+ * One model of Antigravity's own list (antigravity.ts AntigravityModel, from a
+ * caged `agy models`): its --model id and Google's name for it. The list is
+ * the signed-in account's.
+ */
+export interface AntigravityModelInfo {
+  id: string;
+  label: string;
 }
 export interface NetConfinementInfo {
   /**
@@ -1461,9 +1495,10 @@ export interface AssistantChunkMessage {
  * 'claude-code' = Anthropic's Claude Code in the assistant's terminal instead
  * of the chat. With the OpenAI provider: an API key, or 'codex' = OpenAI's
  * Codex in the terminal the same way; with xAI: an API key, or 'grok-build' =
- * xAI's Grok Build in the terminal.
+ * xAI's Grok Build in the terminal; with Google: a Gemini API key, or
+ * 'antigravity' = Google's Antigravity in the terminal.
  */
-export type AiBilling = 'key' | 'claude-code' | 'codex' | 'grok-build';
+export type AiBilling = 'key' | 'claude-code' | 'codex' | 'grok-build' | 'antigravity';
 export type ClaudePermissionMode = 'acceptEdits' | 'auto' | 'ask' | 'bypass';
 
 export interface AssistantPublicConfig {

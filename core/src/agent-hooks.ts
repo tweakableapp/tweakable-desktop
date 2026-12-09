@@ -55,7 +55,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { MAX_FORWARDED_PROMPT } from './agent-prompts';
-import { CAGED_REALPATH_FLAGS } from './node-runtime';
+import { CAGED_REALPATH_FLAGS, type NodeInvocation } from './node-runtime';
 import { errorText } from './error-text';
 
 export const HOOK_SOCKET_ENV = 'TWEAKABLE_HOOK_SOCKET';
@@ -278,9 +278,7 @@ export function posixQuote(s: string): string {
  * loader + --library-path + node [+ npm's cli.js]) as one POSIX command line,
  * with the env the bundled node needs set inline, plus `extraArgs`.
  */
-type NodeInvocationLike = { file: string; prefixArgs: string[]; env: Record<string, string> };
-
-function posixCommandLine(inv: NodeInvocationLike, extraArgs: string[]): string {
+function posixCommandLine(inv: NodeInvocation, extraArgs: string[]): string {
   const env = Object.entries(inv.env).map(([k, v]) => `${k}=${posixQuote(v)}`);
   const argv = [inv.file, ...inv.prefixArgs, ...extraArgs].map(posixQuote);
   return [...env, ...argv].join(' ');
@@ -300,7 +298,7 @@ export function asarUnpackedPath(p: string, sep: string = path.sep): string {
 /**
  * The hook command line: the bundled node running `script`.
  */
-export function hookCommand(node: NodeInvocationLike, script: string): string {
+export function hookCommand(node: NodeInvocation, script: string): string {
   return posixCommandLine(node, [script]);
 }
 
@@ -312,7 +310,7 @@ export function hookCommand(node: NodeInvocationLike, script: string): string {
  * (OPENSSL_CONF) is not needed: the hook program uses no crypto.
  */
 export function hookExecCommand(
-  node: NodeInvocationLike,
+  node: NodeInvocation,
   script: string,
 ): { command: string; args: string[] } {
   return { command: node.file, args: [...CAGED_REALPATH_FLAGS, ...node.prefixArgs, script] };
@@ -333,7 +331,7 @@ function cmdQuote(s: string): string {
  * folder put on the PATH directly. %* passes the agent's arguments through
  * (cmd.exe still reads & ^ | in them - fine for npm arguments).
  */
-export function cmdLauncherScript(inv: NodeInvocationLike): string {
+export function cmdLauncherScript(inv: NodeInvocation): string {
   const sets = Object.entries(inv.env).map(([k, v]) => `set ${cmdQuote(`${k}=${v}`)}\r\n`);
   // A direct launch (node.exe, then node flags + npm's cli.js): more node flags
   // may lead.
@@ -348,7 +346,7 @@ export function cmdLauncherScript(inv: NodeInvocationLike): string {
  * instead of needing a system Node. `exec` keeps the pid (signals, exit code)
  * and "$@" passes the agent's arguments through untouched.
  */
-export function launcherScript(inv: NodeInvocationLike): string {
+export function launcherScript(inv: NodeInvocation): string {
   const exports = Object.entries(inv.env).map(([k, v]) => `export ${k}=${posixQuote(v)}\n`);
   const argv = [inv.file, ...inv.prefixArgs].map(posixQuote).join(' ');
   return `#!/bin/sh\n${exports.join('')}exec ${argv} "$@"\n`;
@@ -360,7 +358,7 @@ export function launcherScript(inv: NodeInvocationLike): string {
  * as the one argument). Exits 0 only when the core opened it, so the agent
  * otherwise shows its own "open this URL yourself" fallback.
  */
-export function openUrlLauncherScript(inv: NodeInvocationLike, script: string): string {
+export function openUrlLauncherScript(inv: NodeInvocation, script: string): string {
   const exports = Object.entries(inv.env).map(([k, v]) => `export ${k}=${posixQuote(v)}\n`);
   const argv = [inv.file, ...inv.prefixArgs, script, '--open-url'].map(posixQuote).join(' ');
   return `#!/bin/sh\n${exports.join('')}exec ${argv} "$1"\n`;

@@ -5,19 +5,21 @@
   //============================================================================
   // The embedded agent terminal: an xterm.js view of a pty the core hosts
   // (terminal-preview.ts), in the app's work tree - how the user's own Claude,
-  // ChatGPT or X Subscription plan drives the assistant. It runs a coding-agent
-  // CLI and nothing else (never a plain shell): Anthropic's unmodified Claude
-  // Code, OpenAI's unmodified Codex or xAI's unmodified Grok Build (`agent` - a
-  // private copy the core installs on first use, after the consent card below
-  // - claude-code.ts, codex.ts, grok.ts). Caged;
-  // the Unconfined level (or a dev launch on a platform without a cage) runs it
+  // ChatGPT or X Subscription plan, or their Google account, drives the
+  // assistant. It runs a coding-agent CLI and nothing else (never a plain
+  // shell): Anthropic's unmodified Claude Code, OpenAI's unmodified Codex,
+  // xAI's unmodified Grok Build or Google's unmodified Antigravity (`agent` -
+  // a private copy the core installs on first use, after the consent card
+  // below - claude-code.ts, codex.ts, grok.ts, antigravity.ts). Caged; the
+  // Unconfined level (or a dev launch on a platform without a cage) runs it
   // uncaged, which the panel then warns about.
   // Only bytes cross the shell bridge; the renderer stays caged.
   //
-  // Shown while Settings > AI has "Claude Code terminal", "Codex terminal" or
-  // "Grok Build terminal" selected (ai.svelte.ts terminalMode) - it replaces
-  // the chat until the user picks another option there; unmounting it stops the
-  // agent (App.svelte remounts it when the agent changes).
+  // Shown while Settings > AI has "Claude Code terminal", "Codex terminal",
+  // "Grok Build terminal" or "Antigravity terminal" selected (ai.svelte.ts
+  // terminalMode) - it replaces the chat until the user picks another option
+  // there; unmounting it stops the agent (App.svelte remounts it when the
+  // agent changes).
   // Exit: the panel stays, with the last output and a Start button over it (a
   // clean `/exit` too - the user leaves this mode in Settings, not by quitting
   // the agent), so a crash or a failed start stays readable. No Restart button:
@@ -35,8 +37,15 @@
   import { WebglAddon } from '@xterm/addon-webgl';
   import '@xterm/xterm/css/xterm.css';
   import { getAssistantContext } from './context.svelte';
-  import { ai } from './ai.svelte';
-  import { agentLabel } from './ai-text';
+  import { ai, agentBridge } from './ai.svelte';
+  import {
+    agentLabel,
+    antigravityDownloadSize,
+    antigravityMacWarning,
+    frOf,
+    frThat,
+  } from './ai-text';
+  import { isMac } from './platform';
   import { claudeAdminExplanation, claudeAdminFailure } from './claudeAdmin';
   import { panel } from './panel.svelte';
   import type { TerminalAgent, TerminalAttachResult } from '../../src/shell-bridge';
@@ -55,15 +64,10 @@
    */
   const agentName = $derived(agentLabel(agent));
   /**
-   * Its install state + install, through the core (the Claude Code / Codex /
-   * Grok Build bridges answer alike).
+   * Its install state + install, through the core (the agents' bridges answer
+   * alike: ai.svelte.ts agentBridge).
    */
-  const bridge = () =>
-    agent === 'codex'
-      ? window.shell.codex
-      : agent === 'grok-build'
-        ? window.shell.grokBuild
-        : window.shell.claudeCode;
+  const bridge = () => agentBridge(agent);
   const agentStatus = (): Promise<{ supported: boolean; installed: boolean; version: string }> =>
     bridge().status();
   const agentInstall = () => bridge().install();
@@ -258,9 +262,10 @@
    * session, or the agent's own picker of its past sessions here (Claude Code's
    * `--resume`, `codex resume`; Grok Build has none: its last conversation
    * here, `--resume <id>` - else `--continue` -, and its own /resume picker
-   * inside, grok.ts grokLastPromptedSession). Both restart the
-   * agent (the current session stays in its history, so History brings it
-   * back).
+   * inside, grok.ts grokLastPromptedSession; Antigravity: its last
+   * conversation here, `--conversation <id>` - else `--continue`). Both
+   * restart the agent (the current session stays in its history, so History
+   * brings it back).
    */
   export function newSession(): void {
     restart(false);
@@ -653,7 +658,7 @@
       <div class="a-term-card">
         {#if installPhase === 'unsupported'}
           <p>
-            {agent === 'codex' || agent === 'grok-build'
+            {agent !== 'claude-code'
               ? context.t(
                   `${agentName} is not available on this system yet.`,
                   `${agentName} n'est pas encore disponible sur ce système.`,
@@ -698,8 +703,8 @@
           </h3>
           <p>
             {context.t(
-              `This runs Grok Build, xAI's own program. Tweakable will download Grok Build ${agentVersion} from xAI (about 60 MB, about 200 MB once unpacked) into its own folder and checks it before using it: it is not added to your PATH and does not touch your own Grok settings. Tweakable then keeps it on xAI's stable version, testing each new version before using it.`,
-              `Ceci exécute Grok Build, le programme de xAI. Tweakable va télécharger Grok Build ${agentVersion} depuis xAI (environ 60 Mo, environ 200 Mo une fois décompressé) dans son propre dossier et le vérifie avant de l'utiliser : il n'est pas ajouté à votre PATH et ne touche pas à vos propres réglages Grok. Tweakable le garde ensuite sur la version stable de xAI, en testant chaque nouvelle version avant de l'utiliser.`,
+              `This runs Grok Build, xAI's own program. Tweakable will download Grok Build ${agentVersion} from xAI (about 60 MB, about 200 MB once unpacked) into its own folder and check it before using it: it is not added to your PATH and does not touch your own Grok settings. Tweakable then keeps it on xAI's stable version, testing each new version before using it.`,
+              `Ceci exécute Grok Build, le programme de xAI. Tweakable va télécharger Grok Build ${agentVersion} depuis xAI (environ 60 Mo, environ 200 Mo une fois décompressé) dans son propre dossier et le vérifier avant de l'utiliser : il n'est pas ajouté à votre PATH et ne touche pas à vos propres réglages Grok. Tweakable le garde ensuite sur la version stable de xAI, en testant chaque nouvelle version avant de l'utiliser.`,
             )}
           </p>
           <p>
@@ -714,6 +719,38 @@
               "Grok Build peut vous demander si vous partagez vos données de code avec xAI pour améliorer Grok (désactivé sauf si vous acceptez) ; vous pouvez changer ce choix à tout moment dans Grok Build avec /privacy.",
             )}
           </p>
+        {:else if agent === 'antigravity'}
+          <!-- The download's size is its platform's (ai-text.ts
+               antigravityDownloadSize: Windows gets a bare .exe, Linux and
+               macOS an archive to unpack), already in the panel's language,
+               so both sentences take the same call. The third paragraph names
+               Google's pre-ticked box, the opposite default of Grok's; on
+               macOS a last one says what its cage has to let through there
+               (ai-text.ts antigravityMacWarning). -->
+          <h3>
+            {context.t('Use your Google account', 'Utiliser votre compte Google')}
+          </h3>
+          <p>
+            {context.t(
+              `This runs Antigravity, Google's own program. Tweakable will download Antigravity ${agentVersion} from Google (${antigravityDownloadSize(context, window.shell.platform, window.shell.arch)}) into its own folder and check it before using it: it is not added to your PATH and does not touch your own Antigravity settings. Tweakable then keeps it on Google's releases once they have been out for a week, testing each new version before using it.`,
+              `Ceci exécute Antigravity, le programme de Google. Tweakable va télécharger Antigravity ${agentVersion} depuis Google (${antigravityDownloadSize(context, window.shell.platform, window.shell.arch)}) dans son propre dossier et le vérifier avant de l'utiliser : il n'est pas ajouté à votre PATH et ne touche pas à vos propres réglages Antigravity. Tweakable le garde ensuite sur les versions de Google publiées depuis au moins une semaine, en testant chaque nouvelle version avant de l'utiliser.`,
+            )}
+          </p>
+          <p>
+            {context.t(
+              "You then sign in with your own Google account inside Antigravity: your browser shows a code that you paste here. Any Google account works, with a weekly limit on the free tier. Google may ask you to verify your account once. Google's terms apply.",
+              "Vous vous connectez ensuite avec votre propre compte Google dans Antigravity : votre navigateur affiche un code que vous collez ici. Tout compte Google fonctionne, avec une limite hebdomadaire pour l'offre gratuite. Google peut vous demander de vérifier votre compte une fois. Les conditions de Google s'appliquent.",
+            )}
+          </p>
+          <p>
+            {context.t(
+              "On its first start, Antigravity shows Google's terms with a box, ticked by default, that lets Google use your interactions to improve its products. Untick it there if you prefer; Google says you can change this later in your settings.",
+              "Au premier démarrage, Antigravity affiche les conditions de Google avec une case, cochée par défaut, qui permet à Google d'utiliser vos interactions pour améliorer ses produits. Décochez-la à ce moment si vous préférez ; selon Google, ce choix peut être changé plus tard dans vos paramètres.",
+            )}
+          </p>
+          {#if isMac}
+            <p class="a-term-card-warn" role="note">{antigravityMacWarning(context)}</p>
+          {/if}
         {:else}
           <h3>
             {context.t('Use your Claude subscription', 'Utiliser votre abonnement Claude')}
@@ -744,7 +781,7 @@
             disabled={installPhase === 'installing'}
             onclick={installAgent}>
             {installPhase === 'installing'
-              ? context.t(`Installing ${agentName}...`, `Installation de ${agentName}...`)
+              ? context.t(`Installing ${agentName}...`, `Installation ${frOf(agentName)}...`)
               : installPhase === 'failed'
                 ? context.t('Try again', 'Réessayer')
                 : context.t(`Download and install ${agentName}`, `Télécharger et installer ${agentName}`)}
@@ -766,7 +803,7 @@
             )
           : context.t(
               `Your request waits until ${agentName} runs:`,
-              `Votre demande attend que ${agentName} soit lancé :`,
+              `Votre demande attend ${frThat(agentName)} soit lancé :`,
             )}
         <span class="a-term-held-quote">{heldRequest}</span>
       </p>
@@ -934,6 +971,11 @@
   }
   .a-term-card-error {
     color: #ffb4a8;
+  }
+  /* What the user should weigh before the download: the amber of the
+     "not sandboxed" strip (.a-term-warn). */
+  .a-term-card-warn {
+    color: #e8b04a;
   }
   .a-term-install {
     margin-top: 4px;

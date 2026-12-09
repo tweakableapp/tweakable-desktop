@@ -14,6 +14,7 @@
     pro,
     terminalAvailable,
     grokAvailable,
+    antigravityAvailable,
     onserial,
     onclose,
   }: {
@@ -31,6 +32,11 @@
      * option).
      */
     grokAvailable: boolean;
+    /**
+     * The Antigravity terminal can be offered on this computer (Google's
+     * other free option, beside its API key).
+     */
+    antigravityAvailable: boolean;
     /**
      * "Enter a Pro serial": Settings > License.
      */
@@ -90,7 +96,14 @@
             : context.t('OpenAI - your API key', 'OpenAI - votre clé API')}
         </li>
         <li>{context.t('Claude (Anthropic) - your API key', 'Claude (Anthropic) - votre clé API')}</li>
-        <li>{context.t('Google Gemini - your API key', 'Google Gemini - votre clé API')}</li>
+        <li>
+          {antigravityAvailable
+            ? context.t(
+                'Google Gemini - your API key, or the Antigravity terminal with a Google account',
+                'Google Gemini - votre clé API, ou le terminal Antigravity avec un compte Google',
+              )
+            : context.t('Google Gemini - your API key', 'Google Gemini - votre clé API')}
+        </li>
         {#if grokAvailable}
           <li>
             {context.t(

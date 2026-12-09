@@ -22,6 +22,7 @@
   // drift from what the core actually stores and the egress broker enforces.
   import { normalizeHost, suggestWildcard } from '../../src/containment';
   import { getAssistantContext } from './context.svelte';
+  import { frOf } from './ai-text';
   import {
     closeToast,
     flashSaved,
@@ -622,7 +623,7 @@
       <div class="a-status" data-kind="warn">
         {context.t(
           `${terminalAgentName}’s network is only partly sandboxed on this computer: outbound UDP is not blocked.`,
-          `Le réseau de ${terminalAgentName} n’est que partiellement isolé sur cet ordinateur : l’UDP sortant n’est pas bloqué.`,
+          `Le réseau ${frOf(terminalAgentName)} n’est que partiellement isolé sur cet ordinateur : l’UDP sortant n’est pas bloqué.`,
         )}
       </div>
       <span class="a-help">

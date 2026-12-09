@@ -6,6 +6,7 @@
 //==============================================================================
 
 import fs from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -102,6 +103,56 @@ export const SYMLINK_TEST = {
     ? false
     : 'this OS user cannot create file symlinks (Windows: needs Developer Mode or elevation); the junction tests cover directory links',
 };
+
+/**
+ * Remove a test folder, retrying for up to 5 s: on Windows, the folder of a
+ * command just killed, or just run in the cage, stays held for a moment
+ * (measured under the whole unit suite: 0.7 - 0.9 s), and Node 24's fs.rmSync
+ * does not retry that EPERM itself, `maxRetries` or not.
+ */
+export async function removeDir(dir: string): Promise<void> {
+  for (let i = 0; ; i++) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+      return;
+    } catch (e) {
+      if (i >= 50) throw e;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+  }
+}
+
+let plainDir: string | null = null;
+
+/**
+ * A core program that runs on its own (`src/<name>.ts`, Node built-ins only)
+ * as plain JavaScript, for a test to start with node: its types stripped into
+ * a temp `<name>.js` (an ES module there), once per test process, removed on
+ * exit. The Kit runs it as plain JavaScript too; node 24 running the `.ts`
+ * itself on Windows sometimes crashes in `process.exit` (a libuv assertion,
+ * exit code 0xC0000409, about 1 run in 100), which the program never does in
+ * the Kit.
+ */
+export function plainProgram(name: string): string {
+  if (!plainDir) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tw-plain-'));
+    fs.writeFileSync(path.join(dir, 'package.json'), '{ "type": "module" }\n');
+    process.on('exit', () => fs.rmSync(dir, { recursive: true, force: true }));
+    plainDir = dir;
+  }
+  const file = path.join(plainDir, `${name}.js`);
+  if (!fs.existsSync(file)) {
+    const source = fs.readFileSync(
+      path.join(import.meta.dirname, '..', 'src', `${name}.ts`),
+      'utf8',
+    );
+    if (/\bfrom\s+['"]\./.test(source)) {
+      throw new Error(`plainProgram: src/${name}.ts imports a relative module`);
+    }
+    fs.writeFileSync(file, stripTypeScriptTypes(source));
+  }
+  return file;
+}
 
 // Re-export so test files import fixtures + the runner from one place.
 export { test, fs, path, os };

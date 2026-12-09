@@ -52,7 +52,6 @@ import {
   currentGrokPlatform,
   grokMacCageScope,
   grokWinCageScope,
-  grokWinTempDir,
   grokDeviceCodeWatcher,
   grokDeviceUrl,
   GROK_DEVICE_PROMPT,
@@ -83,6 +82,7 @@ import {
   parseGrokModels,
   parseGrokVersion,
 } from '../src/grok.ts';
+import { agentWinTempDir } from '../src/agent-cli.ts';
 import { CAGED_REALPATH_FLAGS } from '../src/node-runtime.ts';
 
 test('the pin is a plain X.Y.Z version', () => {
@@ -774,9 +774,9 @@ test("History: the session of the folder's last prompt (not an empty newer one),
     const line = (id: string, at: string) =>
       JSON.stringify({ timestamp: at, session_id: id, prompt: 'p', is_bash: false });
     assert.equal(grokLastPromptedSession(configDir, [app]), null, 'no sessions folder');
-    // The real (measured) shape: the conversation, then an empty session
-    // (started, no prompt - not in the record); a prompt whose session folder
-    // is gone; a broken line and an injected id at the end.
+    // The real shape: the conversation, then an empty session (started, no
+    // prompt - not in the record); a prompt whose session folder does not
+    // exist; a broken line and an injected id at the end.
     record(app, [
       line(ids.older, '2026-12-02T01:10:00.000Z'),
       line(ids.chat, '2026-12-02T01:17:05.727746Z'),
@@ -828,7 +828,7 @@ test('Windows cage scope: install + config read, config written, xAI hosts added
 
 test('Windows temp folder: the AppContainer temp under the run scratch LOCALAPPDATA', () => {
   assert.equal(
-    grokWinTempDir(path.join('C:', 'scratch'), 'Tweakable.Cage.0123456789abcdef'),
+    agentWinTempDir(path.join('C:', 'scratch'), 'Tweakable.Cage.0123456789abcdef'),
     path.join(
       'C:',
       'scratch',

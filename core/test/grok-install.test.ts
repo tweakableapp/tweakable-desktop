@@ -20,18 +20,16 @@ import zlib from 'node:zlib';
 import crypto from 'node:crypto';
 import {
   GROK_COMPRESSIONS,
-  GROK_MAC_SIGNER_REQUIREMENT,
   GROK_MAC_TEAM_ID,
   GROK_WIN_SIGNER,
   checkGrokMacSigner,
   checkGrokWinSigner,
   grokDownloadSources,
-  grokMacSignerArgs,
   installGrok,
   judgeGrokDownload,
   judgeGrokWinSignature,
-  parseDistinguishedName,
 } from '../src/grok-install.ts';
+import { macDeveloperIdRequirement, macSignerArgs } from '../src/agent-cli.ts';
 import {
   GROK_PIN_SHA256,
   GROK_VERSION,
@@ -373,18 +371,18 @@ test('install: another core process installed the same version meanwhile -> its 
 
 test("macOS signer: Apple Developer ID chain (CA + Application leaf) of xAI's team", () => {
   assert.equal(GROK_MAC_TEAM_ID, '5Y6N3AJ54S');
-  assert.match(GROK_MAC_SIGNER_REQUIREMENT, /^anchor apple generic and /);
-  assert.ok(GROK_MAC_SIGNER_REQUIREMENT.includes('certificate 1[field.1.2.840.113635.100.6.2.6]'));
-  assert.ok(
-    GROK_MAC_SIGNER_REQUIREMENT.includes('certificate leaf[field.1.2.840.113635.100.6.1.13]'),
-  );
-  assert.ok(GROK_MAC_SIGNER_REQUIREMENT.endsWith('certificate leaf[subject.OU] = "5Y6N3AJ54S"'));
-  assert.deepEqual(grokMacSignerArgs('/x/grok'), [
+  // The requirement itself is agent-cli.ts's (tested with Antigravity's team).
+  assert.deepEqual(macSignerArgs('/x/grok', GROK_MAC_TEAM_ID), [
     '--verify',
     '--strict',
-    `-R=${GROK_MAC_SIGNER_REQUIREMENT}`,
+    `-R=${macDeveloperIdRequirement(GROK_MAC_TEAM_ID)}`,
     '/x/grok',
   ]);
+  assert.ok(
+    macDeveloperIdRequirement(GROK_MAC_TEAM_ID).endsWith(
+      'certificate leaf[subject.OU] = "5Y6N3AJ54S"',
+    ),
+  );
 });
 
 test('install: the signature check runs on a passed download; a refused one -> the next source', async () => {
@@ -484,17 +482,6 @@ test(
 
 test('checkGrokMacSigner (macOS): the real build passes', { skip: !realMacBinary }, async () => {
   assert.equal(await checkGrokMacSigner(realMacBinary), null);
-});
-
-test('parseDistinguishedName: attributes, quoted values kept whole, repeats kept', () => {
-  const dn = parseDistinguishedName('CN=X Corp., O=X Corp., L=Bastrop, S=Texas, C=US');
-  assert.deepEqual(dn.get('CN'), ['X Corp.']);
-  assert.deepEqual(dn.get('O'), ['X Corp.']);
-  assert.deepEqual(dn.get('C'), ['US']);
-  const quoted = parseDistinguishedName('CN="X Corp., O=X Corp.", O=Other');
-  assert.deepEqual(quoted.get('CN'), ['X Corp., O=X Corp.']);
-  assert.deepEqual(quoted.get('O'), ['Other']);
-  assert.deepEqual(parseDistinguishedName('CN=a, cn=b').get('CN'), ['a', 'b']);
 });
 
 test('judgeGrokWinSignature: only a Valid signature by X Corp. (CN + O) passes', () => {

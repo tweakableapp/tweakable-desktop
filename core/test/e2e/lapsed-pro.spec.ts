@@ -14,10 +14,10 @@
 //   included still runs it;
 // - a renewal (a serial whose window includes the release) unlocks the later
 //   app.
-// Fifteen days later = the core process only, with libfaketime (LD_PRELOAD +
-// FAKETIME "+15d"), never the machine's clock. Linux only; skipped where
-// libfaketime is not installed (apt: faketime, pacman: libfaketime) or the dev
-// keys are missing.
+// Fifteen days later = the core process only, with libfaketime
+// (core-harness.ts fakeTimeEnv, "+15d"), never the machine's clock. Linux and
+// macOS; skipped where libfaketime is not installed (apt: faketime, pacman /
+// Homebrew: libfaketime) or the dev keys are missing.
 //==============================================================================
 
 import { test, expect, _electron as electron } from '@playwright/test';
@@ -37,6 +37,7 @@ import {
   FLAGS,
   KIT_SLUG,
   LIBFAKETIME,
+  fakeTimeEnv,
 } from './core-harness';
 
 /**
@@ -53,7 +54,7 @@ test('a lapsed Pro keeps what it included; a later app or Kit major trials, then
   test.setTimeout(600_000);
   test.skip(
     !LIBFAKETIME,
-    'needs libfaketime (apt: faketime, pacman: libfaketime) to move the core clock',
+    'needs libfaketime (apt: faketime, pacman / Homebrew: libfaketime) to move the core clock',
   );
   const signer = devKitSigningKey();
   const lapsed = devProSerial({ updatesUntil: UPDATES_UNTIL });
@@ -85,12 +86,12 @@ test('a lapsed Pro keeps what it included; a later app or Kit major trials, then
       ).version.split('.')[0],
     );
     const kitLine = `[license] kit "${KIT_SLUG}" m${coreMajor}: `;
-    const in15Days = { LD_PRELOAD: LIBFAKETIME!, FAKETIME: '+15d' };
+    const in15Days = fakeTimeEnv('+15d');
 
     // One launch of `slug`: every gate line in `expected` printed, then the app
     // window shown (`runs`) or never shown (blocked on its dialog). A launch
-    // under libfaketime is not waited on: the app's musl backend cannot load
-    // it, so only the core-side gate is checked.
+    // under libfaketime is not waited on: on Linux the app's musl backend
+    // cannot load it, so only the core-side gate is checked.
     const launch = async (
       slug: string,
       extraEnv: Record<string, string>,

@@ -32,14 +32,17 @@ import type { TurnSignal } from './agent-turn';
 import type { ContainmentScope } from './containment';
 import {
   agentCageEnv,
+  fileOrNull,
   installAgentPackage,
   linuxAgentCageScope,
   loopbackRedirectPort,
   macAgentCageScope,
   moveLoginFile,
+  plainHttpsUrl,
   removeStaleLoginDirs,
   signInPromptKey,
   tomlString,
+  withVendorHosts,
   type InstallResult,
 } from './agent-cli';
 
@@ -154,13 +157,7 @@ export function codexBinaryPath(installDir: string, plat: CodexPlatform): string
  * installed.
  */
 export function findCodexBinary(installDir: string, plat: CodexPlatform | null): string | null {
-  if (!plat) return null;
-  const bin = codexBinaryPath(installDir, plat);
-  try {
-    return fs.statSync(bin).isFile() ? bin : null;
-  } catch {
-    return null;
-  }
+  return plat ? fileOrNull(codexBinaryPath(installDir, plat)) : null;
 }
 
 /**
@@ -567,7 +564,7 @@ export function codexTrustRoot(
 export const CODEX_EGRESS_HOSTS = ['chatgpt.com', 'auth.openai.com', 'api.openai.com'];
 
 export function codexEgressHosts(scopeHosts: readonly string[]): string[] {
-  return [...new Set([...scopeHosts, ...CODEX_EGRESS_HOSTS])];
+  return withVendorHosts(scopeHosts, CODEX_EGRESS_HOSTS);
 }
 
 /**
@@ -619,21 +616,8 @@ export function codexCageEnv(
  * tool would let the agent send data out of the cage through the browser).
  */
 export function isCodexSignInUrl(raw: string): boolean {
-  if (typeof raw !== 'string' || raw.length > 4000) return false;
-  let u: URL;
-  try {
-    u = new URL(raw);
-  } catch {
-    return false;
-  }
-  return (
-    u.protocol === 'https:' &&
-    !u.username &&
-    !u.password &&
-    u.port === '' &&
-    u.hostname === 'auth.openai.com' &&
-    u.pathname === '/oauth/authorize'
-  );
+  const u = plainHttpsUrl(raw);
+  return !!u && u.hostname === 'auth.openai.com' && u.pathname === '/oauth/authorize';
 }
 
 export function codexCallbackPort(signInUrl: string): number | null {
@@ -688,6 +672,68 @@ export function codexSignedIn(statusExitCode: number | null): boolean | null {
   if (statusExitCode === 0) return true;
   if (statusExitCode === 1) return false;
   return null;
+}
+
+/**
+ * How long after the Enter that leaves Codex's "Signed in" screen the panel
+ * waits before it takes Codex as on its prompt (drawn right after the Enter;
+ * Codex 0.162.1 already keeps a paste 0.2 s after a signed-in start).
+ */
+export const CODEX_READY_AFTER_ENTER_MS = 1000;
+
+/**
+ * What watchCodexSignInEnd returns.
+ */
+export interface CodexSignInEndWatch {
+  /**
+   * Each piece the user types into the panel, as sent to Codex.
+   */
+  key: (data: string) => void;
+  /**
+   * Stops it (the session ended, or it was ready another way).
+   */
+  stop: () => void;
+}
+
+/**
+ * A start that was signed OUT, with Codex's own sign-in screen in the panel
+ * (Linux, and macOS Unconfined - the caged macOS start signs in outside the
+ * cage, then starts again signed in): tells, once, when the user has left that
+ * screen, so a request sent from then on goes straight into its prompt
+ * (TerminalPanel `ready`). Codex has no event for it, and its login file comes
+ * BEFORE the end: once signed in it shows "Signed in with your ChatGPT
+ * account" until Enter, and drops a paste meanwhile (its source, 0.166.0
+ * tui/src/onboarding/auth.rs: ChatGptSuccessMessage). So: an Enter typed while
+ * its login file is there (only looked for, never read), then a short wait.
+ * (An API key typed on that screen: the Enter that saves it comes before the
+ * file - ready from the next Enter, its first prompt.)
+ */
+export function watchCodexSignInEnd(
+  configDir: string,
+  onReady: () => void,
+  exists: (file: string) => boolean = fs.existsSync,
+  delayMs: number = CODEX_READY_AFTER_ENTER_MS,
+): CodexSignInEndWatch {
+  const authFile = path.join(configDir, CODEX_AUTH_FILE);
+  let timer: NodeJS.Timeout | null = null;
+  let stopped = false;
+  return {
+    key: (data) => {
+      if (stopped || timer || data !== '\r' || !exists(authFile)) return;
+      timer = setTimeout(() => {
+        timer = null;
+        stopped = true;
+        onReady();
+      }, delayMs);
+      // Never what keeps the core alive.
+      timer.unref();
+    },
+    stop: () => {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+      timer = null;
+    },
+  };
 }
 
 /**

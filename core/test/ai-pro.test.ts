@@ -31,6 +31,9 @@ test('free without Pro: OpenAI (key or Codex), Claude with an API key, Google Ge
   assert.equal(aiChoiceNeedsPro('openai', 'codex'), false);
   assert.equal(aiChoiceNeedsPro('anthropic', 'key'), false);
   assert.equal(aiChoiceNeedsPro('google', 'key'), false);
+  // The Antigravity terminal (a Google account) is free, like Codex's.
+  assert.equal(aiChoiceNeedsPro('google', 'antigravity'), false);
+  assert.equal(aiChoiceProFeature('google', 'antigravity'), null);
 });
 
 test('Pro: the Claude Code terminal, as its own feature (`claudeCode`, the one with a trial)', () => {
@@ -56,6 +59,7 @@ test('usable: free always; `ai` with Pro only; the Claude Code terminal with Pro
     ['anthropic', 'key'],
     ['google', 'key'],
     ['xai', 'grok-build'],
+    ['google', 'antigravity'],
   ]) {
     assert.equal(aiChoiceUsable(p, b, access(false, over)), true, `${p}/${b}`);
   }

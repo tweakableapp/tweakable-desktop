@@ -36,15 +36,19 @@ import { CAGED_REALPATH_FLAGS, type NodeRuntime } from './node-runtime';
 import type { TurnSignal } from './agent-turn';
 import {
   AGENT_LINUX_SYSTEM_READ,
-  AGENT_MAC_SYSTEM_READ,
   AGENT_LINUX_SYSTEM_READ_IF_DIR,
   AGENT_LINUX_SYSTEM_WRITE,
+  AGENT_MAC_SYSTEM_READ,
   agentCageEnv,
+  fileOrNull,
   installAgentPackage,
   linuxAgentCageScope,
   loopbackRedirectPort,
   macAgentCageScope,
   macAgentDeveloperBin,
+  plainHttpsUrl,
+  winAgentCageScope,
+  withVendorHosts,
   type InstallResult,
 } from './agent-cli';
 import { stripTerminalEscapes } from './agent-prompts';
@@ -179,13 +183,7 @@ export function claudeBinaryPath(installDir: string, plat: ClaudePlatform): stri
  * installed.
  */
 export function findClaudeBinary(installDir: string, plat: ClaudePlatform | null): string | null {
-  if (!plat) return null;
-  const bin = claudeBinaryPath(installDir, plat);
-  try {
-    return fs.statSync(bin).isFile() ? bin : null;
-  } catch {
-    return null;
-  }
+  return plat ? fileOrNull(claudeBinaryPath(installDir, plat)) : null;
 }
 
 /**
@@ -652,7 +650,7 @@ export const CLAUDE_EGRESS_HOSTS = [
 ];
 
 export function claudeEgressHosts(scopeHosts: readonly string[]): string[] {
-  return [...new Set([...scopeHosts, ...CLAUDE_EGRESS_HOSTS])];
+  return withVendorHosts(scopeHosts, CLAUDE_EGRESS_HOSTS);
 }
 
 /**
@@ -670,21 +668,8 @@ const CLAUDE_SIGN_IN_HOSTS = new Set(['claude.com', 'claude.ai', 'platform.claud
 const CLAUDE_SIGN_IN_PATH = /^\/(?:cai\/)?oauth\/authorize$/;
 
 export function isClaudeSignInUrl(raw: string): boolean {
-  if (typeof raw !== 'string' || raw.length > 4000) return false;
-  let u: URL;
-  try {
-    u = new URL(raw);
-  } catch {
-    return false;
-  }
-  return (
-    u.protocol === 'https:' &&
-    !u.username &&
-    !u.password &&
-    u.port === '' &&
-    CLAUDE_SIGN_IN_HOSTS.has(u.hostname) &&
-    CLAUDE_SIGN_IN_PATH.test(u.pathname)
-  );
+  const u = plainHttpsUrl(raw);
+  return !!u && CLAUDE_SIGN_IN_HOSTS.has(u.hostname) && CLAUDE_SIGN_IN_PATH.test(u.pathname);
 }
 
 /**
@@ -929,13 +914,7 @@ export function claudeWinCageScope(
   base: ContainmentScope,
   extra: { installDir: string; configDir: string; extraRead?: string[] },
 ): ContainmentScope {
-  const dedupe = (a: string[]) => [...new Set(a)];
-  return {
-    ...base,
-    read: dedupe([...base.read, extra.installDir, extra.configDir, ...(extra.extraRead ?? [])]),
-    write: dedupe([...base.write, extra.configDir]),
-    hosts: claudeEgressHosts(base.hosts),
-  };
+  return winAgentCageScope(base, { ...extra, hosts: claudeEgressHosts(base.hosts) });
 }
 
 /**

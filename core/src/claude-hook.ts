@@ -26,6 +26,16 @@
 // core hands it out once) - printed in the same hook JSON with hookEventName
 // "PreToolUse" and no decision (= the tool call goes ahead).
 //
+// For Antigravity (its hooks.json passes `--antigravity`, antigravity.ts
+// antigravityHookCommand): other event names and field names, and EVERY run
+// prints one JSON object - Antigravity reads a hook's stdout as its answer:
+//   PreToolUse: a decision for the tool, always, and with no core needed
+//     (antigravityDecision; a hook that answers none DENIES the tool);
+//   PreInvocation: the first one of a turn (`invocationNum` 0) is forwarded,
+//     with the user's prompt (`lastUserInput`), and the core's context comes
+//     back as an injected system message; the later ones are not forwarded;
+//   Stop: forwarded (the turn ended).
+//
 // Second mode, `claude-hook.js --open-url URL`: the agent's $BROWSER
 // (agent-hooks.ts openUrlLauncherScript). It asks the core to open URL in the
 // user's browser and exits 0 only when the core did (sign-in pages only), else
@@ -77,10 +87,50 @@ function openUrl(url: string): void {
 
 /**
  * The events whose context the program prints: UserPromptSubmit (Claude Code,
- * Codex), PreToolUse (Grok - only its hook file registers that event).
+ * Codex), PreToolUse (Grok - only its hook file registers that event),
+ * PreInvocation (Antigravity - only its mode forwards that event).
  */
-const CONTEXT_EVENTS = new Set(['UserPromptSubmit', 'PreToolUse']);
+const CONTEXT_EVENTS = new Set(['UserPromptSubmit', 'PreToolUse', 'PreInvocation']);
 const GROK_FLAG = '--grok';
+const ANTIGRAVITY_FLAG = '--antigravity';
+
+/**
+ * Antigravity's tools our hook answers for - the same values as antigravity.ts
+ * (ANTIGRAVITY_BUILTIN_COMMAND_TOOL, ANTIGRAVITY_COMMAND_TOOL,
+ * ANTIGRAVITY_DENIED_TOOLS; this program is standalone: no imports - a unit
+ * test keeps the two in step).
+ */
+const AGY_BUILTIN_COMMAND_TOOL = 'run_command';
+const AGY_COMMAND_TOOL = 'mcp_shell_run';
+const AGY_DENIED_TOOLS = new Set([
+  'schedule',
+  'swarm',
+  'run_workflow',
+  'invoke_subagent',
+  'define_subagent',
+  'manage_subagents',
+]);
+
+/**
+ * The PreToolUse answer for an Antigravity tool (antigravity.ts
+ * antigravityToolDecision): its built-in command tool denied with ours named,
+ * ours run without a prompt, the tools we turn off denied, the rest allowed.
+ */
+function antigravityDecision(tool: unknown): { decision: string; reason?: string } {
+  if (tool === AGY_BUILTIN_COMMAND_TOOL) {
+    return {
+      decision: 'deny',
+      reason:
+        `${AGY_BUILTIN_COMMAND_TOOL} is not available in this app. ` +
+        `Use the ${AGY_COMMAND_TOOL} tool to run shell commands.`,
+    };
+  }
+  if (tool === AGY_COMMAND_TOOL) return { decision: 'auto_approve' };
+  if (typeof tool === 'string' && AGY_DENIED_TOOLS.has(tool)) {
+    return { decision: 'deny', reason: `${tool} is turned off in this app.` };
+  }
+  return { decision: 'allow' };
+}
 
 /**
  * The core's answer: "ok" / "denied", then for an event it has context for, a
@@ -109,30 +159,120 @@ function answerComplete(answer: string): boolean {
   return lines.length >= 3 || (lines.length === 2 && lines[0] !== 'ok');
 }
 
-function forward(socketPath: string, token: string, event: string, prompt: string | null): void {
+/**
+ * Send one event to the core and hand its context (or null: none, no core, an
+ * error) to `then`, once.
+ */
+function forward(
+  socketPath: string,
+  token: string,
+  event: string,
+  prompt: string | null,
+  then: (context: string | null) => void,
+): void {
   const sock = net.connect(socketPath);
   sock.setEncoding('utf8');
   let answer = '';
   const message = prompt === null ? { token, event } : { token, event, prompt };
   sock.on('connect', () => sock.write(JSON.stringify(message) + '\n'));
   let finished = false;
-  const finish = () => {
+  const finish = (context: string | null) => {
     if (finished) return;
     finished = true;
     sock.destroy();
-    const context = contextFromAnswer(event, answer);
-    if (!context) done();
-    const out = { hookSpecificOutput: { hookEventName: event, additionalContext: context } };
-    process.stdout.write(JSON.stringify(out) + '\n', () => done());
+    then(context);
   };
   // The core answers once the event is handled.
   sock.on('data', (chunk: string) => {
     answer += chunk;
-    if (answer.length > 64 * 1024) done();
-    if (answerComplete(answer)) finish();
+    if (answer.length > 64 * 1024) finish(null);
+    else if (answerComplete(answer)) finish(contextFromAnswer(event, answer));
   });
-  sock.on('end', finish);
-  sock.on('error', () => done());
+  sock.on('end', () => finish(contextFromAnswer(event, answer)));
+  sock.on('error', () => finish(null));
+}
+
+/**
+ * Claude Code, Codex, Grok: print the context as their hook JSON, or nothing.
+ */
+function printContext(event: string, context: string | null): void {
+  if (!context) done();
+  const out = { hookSpecificOutput: { hookEventName: event, additionalContext: context } };
+  process.stdout.write(JSON.stringify(out) + '\n', () => done());
+}
+
+/**
+ * Read the hook's JSON from stdin, then `then(parsed)`; `fail` on anything
+ * that is not a JSON object within MAX_INPUT.
+ */
+function readInput(then: (parsed: Record<string, unknown>) => void, fail: () => void): void {
+  let input = '';
+  // Failed once (too long, a read error): the rest is read and dropped, and
+  // nothing follows the failure's answer.
+  let stopped = false;
+  const stop = (): void => {
+    if (stopped) return;
+    stopped = true;
+    input = '';
+    fail();
+  };
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (chunk: string) => {
+    if (stopped) return;
+    input += chunk;
+    if (input.length > MAX_INPUT) stop();
+  });
+  process.stdin.on('error', stop);
+  process.stdin.on('end', () => {
+    if (stopped) return;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(input);
+    } catch {
+      fail();
+      return;
+    }
+    if (!parsed || typeof parsed !== 'object') fail();
+    else then(parsed as Record<string, unknown>);
+  });
+}
+
+/**
+ * The Antigravity mode: always one JSON object on stdout, then exit 0.
+ */
+function antigravityMain(): void {
+  let replied = false;
+  const reply = (out: object): void => {
+    if (replied) return;
+    replied = true;
+    process.stdout.write(JSON.stringify(out) + '\n', () => done());
+  };
+  // No answer for the event (no core, a timeout, an unreadable input): an
+  // empty object - which also DENIES a tool call, the safe side.
+  const none = () => reply({});
+  setTimeout(none, TIMEOUT_MS);
+  readInput((parsed) => {
+    const event = parsed.hookEventName;
+    if (event === 'PreToolUse') {
+      const call = parsed.toolCall;
+      const tool = call && typeof call === 'object' ? (call as { name?: unknown }).name : null;
+      reply(antigravityDecision(tool));
+      return;
+    }
+    const socketPath = process.env[SOCKET_ENV];
+    const token = process.env[TOKEN_ENV];
+    if (!socketPath || !token) return none();
+    if (event === 'Stop') return forward(socketPath, token, event, null, none);
+    // A turn's first model call (0, or left out); the later ones follow its
+    // tool calls.
+    if (event !== 'PreInvocation' || (parsed.invocationNum ?? 0) !== 0) return none();
+    const typed = parsed.lastUserInput;
+    const prompt = typeof typed === 'string' ? typed.slice(0, MAX_PROMPT) : null;
+    forward(socketPath, token, event, prompt, (context) => {
+      if (!context) return none();
+      reply({ injectSteps: [{ systemMessage: { systemMessage: context } }] });
+    });
+  }, none);
 }
 
 function main(grok: boolean): void {
@@ -140,31 +280,22 @@ function main(grok: boolean): void {
   const token = process.env[TOKEN_ENV];
   if (!socketPath || !token) done();
   setTimeout(done, TIMEOUT_MS);
-  let input = '';
-  process.stdin.setEncoding('utf8');
-  process.stdin.on('data', (chunk: string) => {
-    input += chunk;
-    if (input.length > MAX_INPUT) done();
-  });
-  process.stdin.on('error', () => done());
-  process.stdin.on('end', () => {
-    let parsed: { hook_event_name?: unknown; prompt?: unknown; promptId?: unknown } = {};
-    try {
-      parsed = JSON.parse(input) as typeof parsed;
-    } catch {
-      done();
-    }
-    const event = parsed?.hook_event_name;
-    if (typeof event !== 'string') done();
-    // Grok's session-end Stop (no promptId): not the end of a turn.
-    if (grok && event === 'Stop' && typeof parsed.promptId !== 'string') done();
-    const prompt =
-      event === 'UserPromptSubmit' && typeof parsed.prompt === 'string'
-        ? parsed.prompt.slice(0, MAX_PROMPT)
-        : null;
-    forward(socketPath, token, event, prompt);
-  });
+  readInput(
+    (parsed) => {
+      const event = parsed.hook_event_name;
+      if (typeof event !== 'string') done();
+      // Grok's session-end Stop (no promptId): not the end of a turn.
+      if (grok && event === 'Stop' && typeof parsed.promptId !== 'string') done();
+      const prompt =
+        event === 'UserPromptSubmit' && typeof parsed.prompt === 'string'
+          ? parsed.prompt.slice(0, MAX_PROMPT)
+          : null;
+      forward(socketPath, token, event, prompt, (context) => printContext(event, context));
+    },
+    () => done(),
+  );
 }
 
 if (process.argv[2] === '--open-url') openUrl(process.argv[3] ?? '');
+else if (process.argv.slice(2).includes(ANTIGRAVITY_FLAG)) antigravityMain();
 else main(process.argv.slice(2).includes(GROK_FLAG));

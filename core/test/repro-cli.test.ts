@@ -32,8 +32,9 @@ import { parseArgs } from '../src/repro-cli.ts';
 import { agentToolSpecs, reproShotModelOutput } from '../src/agent-tools.ts';
 import { toolResultImages } from '../src/model-factory.ts';
 import { startPipeBridgeForProfile, winGuiCageUsable } from '../src/sandbox.ts';
+import { plainProgram } from './helpers.ts';
 
-const CLI = path.join(import.meta.dirname, '..', 'src', 'repro-cli.ts');
+const CLI = plainProgram('repro-cli');
 const coreRoot = path.join(import.meta.dirname, '..');
 const WIN = process.platform === 'win32';
 const lf = (s: string): string => s.replace(/\r\n/g, '\n');

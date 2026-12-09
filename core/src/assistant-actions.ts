@@ -18,6 +18,7 @@ import {
   connectWithKey,
   readClaudeCodeInstructions,
   readCodexInstructions,
+  readAntigravityInstructions,
   readGrokInstructions,
   readBuiltInInstructions,
   readAppInstructions,
@@ -165,16 +166,19 @@ export function registerAiSettingsIpc(): void {
   // payload; it is gated to shell senders so only the settings UI (not the
   // agent-editable app) drives it here - the agent still edits the file through
   // its normal, sandbox-bounded file tools.
-  // With "Claude Code terminal" / "Codex terminal" chosen, the built-in part
-  // shown is the one that agent gets.
+  // With a terminal agent chosen, the built-in part shown is the one that
+  // agent gets.
   const shownBuiltIn = (context: ContextServer) => {
-    const c = getPublicConfig(context);
-    if (c.provider === 'anthropic' && c.billing === 'claude-code') {
-      return readClaudeCodeInstructions();
-    }
-    if (c.provider === 'openai' && c.billing === 'codex') return readCodexInstructions();
-    if (c.provider === 'xai' && c.billing === 'grok-build') return readGrokInstructions();
-    return readBuiltInInstructions();
+    // (The public config's billing is its provider's: effectiveBilling.)
+    const { billing } = getPublicConfig(context);
+    const read = {
+      key: readBuiltInInstructions,
+      'claude-code': readClaudeCodeInstructions,
+      codex: readCodexInstructions,
+      'grok-build': readGrokInstructions,
+      antigravity: readAntigravityInstructions,
+    } satisfies Record<typeof billing, () => string>;
+    return read[billing]();
   };
   ipcMain.handle('assistant:get-instructions', () => ({
     builtIn: shownBuiltIn(ContextServer.createBasic()),

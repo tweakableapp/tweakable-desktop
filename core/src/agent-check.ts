@@ -14,7 +14,8 @@
 //     per-turn context);
 //   - the UserPromptSubmit and Stop hooks reached the core (the turn tracking),
 //     the first one with the user's prompt (the change titles,
-//     agent-prompts.ts).
+//     agent-prompts.ts). Antigravity's turn starts on another event
+//     (judgeCheck's `promptEvent`).
 // Not covered (interactive only): the sign-in flow and the terminal UI - the
 // end-to-end tests and manual checks cover those.
 //
@@ -22,8 +23,10 @@
 // hook registration.
 //==============================================================================
 
+import fs from 'node:fs';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
+import { WIN_FORWARDER_FAILURE } from './claude-code';
 
 export const CHECK_REPLY = 'TWEAKABLE-CHECK-REPLY';
 export const CHECK_PROMPT = 'Tweakable update check: reply with OK.';
@@ -72,6 +75,11 @@ export function judgeCheck(run: {
    * prompt hook; Grok: PreToolUse).
    */
   contextVia?: string;
+  /**
+   * The hook event that starts a turn and carries the user's prompt (default:
+   * UserPromptSubmit; Antigravity: PreInvocation).
+   */
+  promptEvent?: string;
 }): CheckResult {
   const tail = run.output.trim().split('\n').slice(-3).join(' | ').slice(0, 400);
   if (run.code !== 0) return { ok: false, detail: `exited with code ${run.code}: ${tail}` };
@@ -89,7 +97,7 @@ export function judgeCheck(run: {
       detail: `the ${run.contextVia ?? 'prompt'} hook's additional context was not sent`,
     };
   }
-  for (const event of ['UserPromptSubmit', 'Stop']) {
+  for (const event of [run.promptEvent ?? 'UserPromptSubmit', 'Stop']) {
     if (!run.events.includes(event)) return { ok: false, detail: `the ${event} hook never fired` };
   }
   if (!run.prompts.some((p) => p.includes(CHECK_PROMPT))) {
@@ -139,6 +147,71 @@ export function runCheckProcess(
       resolve({ code, output });
     });
   });
+}
+
+/**
+ * Windows: a start whose in-cage forwarder lost its loopback port (the helper
+ * exits 8 before the agent runs - claude-code.ts WIN_FORWARDER_FAILURE) says
+ * nothing about the version: launched again (with another port), at most this
+ * many times.
+ */
+const FORWARDER_ATTEMPTS = 3;
+
+/**
+ * One caged run of a check: build the launch, run it to its end, clean up -
+ * again when the Windows forwarder lost its port. `prepare` sees each launch
+ * before it runs (where a check points the agent at CheckLaunch.apiPort). A
+ * launch that cannot be built is the run's result (code null, its reason as
+ * the output and as `error`), not a throw.
+ */
+export async function runCheckLaunch(opts: {
+  launch: () => CheckLaunch | Promise<CheckLaunch>;
+  cwd: string;
+  timeoutMs: number;
+  prepare?: (cmd: CheckLaunch) => CheckLaunch;
+}): Promise<{ code: number | null; output: string; error?: string }> {
+  let result: { code: number | null; output: string } = { code: null, output: '' };
+  for (let attempt = 1; attempt <= FORWARDER_ATTEMPTS; attempt++) {
+    let cmd: CheckLaunch;
+    try {
+      cmd = await opts.launch();
+    } catch (err) {
+      const error = `could not prepare the sandbox: ${String(err)}`;
+      return { code: null, output: error, error };
+    }
+    try {
+      result = await runCheckProcess(opts.prepare?.(cmd) ?? cmd, opts.cwd, opts.timeoutMs);
+    } finally {
+      cmd.cleanup?.();
+    }
+    if (!(result.code === 8 && result.output.includes(WIN_FORWARDER_FAILURE))) break;
+  }
+  return result;
+}
+
+/**
+ * The `names` missing from a binary (streamed: a 300 MB file is never read
+ * whole). Empty = all there. How a check sees that a version still knows the
+ * env switches we set: an agent ignores an unknown env var silently.
+ */
+export async function missingBinaryNames(
+  binary: string,
+  names: readonly string[],
+): Promise<string[]> {
+  if (!names.length) return [];
+  const wanted = names.map((n) => Buffer.from(n));
+  const found = new Set<number>();
+  const overlap = Math.max(...wanted.map((n) => n.length)) - 1;
+  let tail = Buffer.alloc(0);
+  for await (const chunk of fs.createReadStream(binary, { highWaterMark: 4 * 1024 * 1024 })) {
+    const buf = Buffer.concat([tail, chunk as Buffer]);
+    wanted.forEach((n, i) => {
+      if (!found.has(i) && buf.includes(n)) found.add(i);
+    });
+    if (found.size === wanted.length) break;
+    tail = buf.subarray(Math.max(0, buf.length - overlap));
+  }
+  return names.filter((_, i) => !found.has(i));
 }
 
 /**

@@ -41,6 +41,9 @@ import {
   poll,
   closeCore,
   stagedAppDir,
+  applyState,
+  typeInTerminal,
+  stubOpenExternal,
 } from './core-harness';
 import { tweakableDataRoot } from '../../src/app-location';
 import {
@@ -77,7 +80,8 @@ function listDumps(home: string): string[] {
  * writes a file OUTSIDE the watched src/, `npm` records what `npm --version` on
  * its PATH answers, `repro` what the throwaway app copy's command
  * (`tweakable-repro status`) answers + its exit code, `escape` tries to write
- * OUTSIDE the cage (in /tmp) and records ALLOWED / DENIED, `readable <path>`
+ * OUTSIDE the cage (in /tmp) and records ALLOWED / DENIED, `kill` starts a
+ * command, stops it and records KILLED / REFUSED, `readable <path>`
  * records whether it can read / write that file, a number exits with that code,
  * and any other line (a pasted request) is recorded in fake-agent-line.txt.
  * Like Claude Code, it runs its SessionStart hook once its prompt is up (the
@@ -123,6 +127,10 @@ while read line; do
       done > fake-agent-bind.txt 2>&1 ;;
     escape) if printf x > /tmp/fake-tw-cage-escape.txt 2>/dev/null; then r=ALLOWED; else r=DENIED; fi
       printf '%s\\n' "$r" > fake-agent-escape.txt ;;
+    kill) sleep 30 > /dev/null 2>&1 &
+      k=$!
+      if kill "$k" 2> /dev/null; then r=KILLED; wait "$k" 2> /dev/null; else r=REFUSED; fi
+      printf '%s\\n' "$r" > fake-agent-kill.txt ;;
     readable*) f=$(printf '%s' "\${line#readable}" | sed 's/^ *//;s/ *$//')
       if head -c 1 "$f" > /dev/null 2>&1; then r=READABLE; else r=UNREADABLE; fi
       if printf x >> "$f" 2>/dev/null; then w=WRITABLE; else w=READONLY; fi
@@ -139,8 +147,6 @@ done
  */
 const TINY_PNG =
   'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR42mP4z8CAFTEMLQkAKP8/wc53yE8AAAAASUVORK5CYII=';
-
-type ApplyState = { pending: boolean; count: number; applying: boolean; terminalBusy: boolean };
 
 test('terminal preview: Settings > AI "Claude Code terminal" runs Claude Code in the app folder', async () => {
   test.skip(process.platform === 'win32', 'the fake claude is a shell script');
@@ -315,18 +321,8 @@ test('terminal preview: Settings > AI "Claude Code terminal" runs Claude Code in
     // pending when the turn's Stop hook arrives, and while a turn runs Review
     // is inert. An Esc with no output after it (an interrupt: no hook fires)
     // ends the turn.
-    const state = () =>
-      assistant.evaluate(
-        () =>
-          (
-            window as unknown as { shell: { getApplyState: () => Promise<ApplyState> } }
-          ).shell.getApplyState() as Promise<ApplyState>,
-      );
-    const typeLine = async (line: string) => {
-      await assistant.locator('.a-term .xterm').click();
-      await assistant.keyboard.type(line);
-      await assistant.keyboard.press('Enter');
-    };
+    const state = () => applyState(assistant);
+    const typeLine = (line: string) => typeInTerminal(assistant, line);
     expect((await state()).terminalBusy).toBe(false);
 
     // The app folder is pre-trusted in Claude Code's .claude.json (no "Trust
@@ -428,6 +424,12 @@ test('terminal preview: Settings > AI "Claude Code terminal" runs Claude Code in
       expect(fs.readFileSync(escapeFile, 'utf8').trim()).toBe('DENIED');
       expect(fs.existsSync('/tmp/fake-tw-cage-escape.txt')).toBe(false);
     }
+    // It can stop a command it started (macOS: its cage's signal rule,
+    // agent-cli.ts macAgentProfileOpts).
+    const killFile = path.join(stagedAppDir(home), 'fake-agent-kill.txt');
+    await typeLine('kill');
+    expect(await poll(async () => fs.existsSync(killFile), 10_000), dump()).toBe(true);
+    expect(fs.readFileSync(killFile, 'utf8').trim()).toBe('KILLED');
     // Its shell's node / npm are OUR bundled runtime (launchers first on its
     // PATH), so `npm install` works without a system Node - in the cage too.
     const npmFile = path.join(stagedAppDir(home), 'fake-agent-npm.txt');
@@ -463,13 +465,7 @@ test('terminal preview: Settings > AI "Claude Code terminal" runs Claude Code in
     // anything else is refused (exit 1). The real shell.openExternal is stubbed
     // so the test opens no browser.
     expect(env).toMatch(/^BROWSER=.*tweakable-hooks-[^/\n]+\/open-url$/m);
-    await app.evaluate(({ shell }) => {
-      const g = globalThis as unknown as { fakeOpened: string[] };
-      g.fakeOpened = [];
-      shell.openExternal = async (url: string) => {
-        g.fakeOpened.push(url);
-      };
-    });
+    const opened = await stubOpenExternal(app);
     const browseOk = path.join(stagedAppDir(home), 'fake-browse-ok.txt');
     const browseBad = path.join(stagedAppDir(home), 'fake-browse-bad.txt');
     await typeLine('browse');
@@ -477,9 +473,7 @@ test('terminal preview: Settings > AI "Claude Code terminal" runs Claude Code in
     expect(await poll(async () => fs.existsSync(browseBad), 15_000), dump()).toBe(true);
     expect(fs.readFileSync(browseOk, 'utf8').trim()).toBe('0');
     expect(fs.readFileSync(browseBad, 'utf8').trim()).toBe('1');
-    expect(
-      await app.evaluate(() => (globalThis as unknown as { fakeOpened: string[] }).fakeOpened),
-    ).toEqual(['https://claude.com/cai/oauth/authorize?code=true&state=fake']);
+    expect(await opened()).toEqual(['https://claude.com/cai/oauth/authorize?code=true&state=fake']);
     // In the cage it may listen on an ephemeral port (Claude Code's OAuth
     // callback), never a fixed one.
     if (process.platform === 'linux') {
@@ -844,6 +838,9 @@ test('terminal preview: Settings > AI "Claude Code terminal" runs Claude Code in
     if (appBrowser) await appBrowser.close().catch(() => {});
     await closeCore(app);
     if (userData) killStrays(userData);
+    // (Where the cage let the escape probe through, its file is ours to
+    // remove.)
+    fs.rmSync('/tmp/fake-tw-cage-escape.txt', { force: true });
     fs.rmSync(home, { recursive: true, force: true });
   }
 });

@@ -3,9 +3,9 @@
 
 <!--
   Settings > AI: which AI the assistant uses - the provider (a rich dropdown),
-  its billing (an API key, or the Claude Code / Codex terminal), the model (+
-  effort), the server URL of a custom endpoint - and each terminal agent's
-  version card. Most choices save at once; the key, the server URL and a typed
+  its billing (an API key, or a terminal agent: Claude Code, Codex, Grok Build,
+  Antigravity), the model (+ effort), the server URL of a custom endpoint -
+  and each terminal agent's version card. Most choices save at once; the key, the server URL and a typed
   model wait for their button, so the leave guard asks about them
   (guardSection). The terminal agents' state and what the choice makes of the
   panel (terminalMode) live in ai.svelte.ts; App.svelte owns the Pro dialog, the
@@ -16,6 +16,7 @@
   import type {
     AgentCliStatus,
     AiBilling,
+    AntigravityModelInfo,
     ClaudePermissionMode,
     CodexModelInfo,
     GrokModelsInfo,
@@ -35,12 +36,16 @@
     toastOk,
   } from './panel.svelte';
   import { dateTimeText } from './format';
+  import { isMac } from './platform';
   import { claudeAdminExplanation, claudeAdminFailure } from './claudeAdmin';
   import {
     CLAUDE_CODE_MODEL_ALIASES,
     EFFORT_LEVELS,
     GROK_PLAN_EFFORT_LEVELS,
     STANDARD_EFFORT_LEVELS,
+    antigravityChoiceDefaults,
+    antigravityDefaultEfforts,
+    antigravityModelChoices,
     effortForModel,
     grokChoiceDefaults,
     isClaudeCodeModelAlias,
@@ -48,17 +53,29 @@
   } from './agentModels';
   import {
     agentLabel,
+    agentChannelLabel,
+    agentUpdatePolicy,
+    antigravityMacWarning,
+    terminalUnavailable,
     billingLabel,
     billingPhrase,
     claudeAliasLabel,
     claudeTrialNote,
     effortLabel,
+    frOf,
     isLocalNoKey,
     modelPlaceholder,
     presetEndpoint,
     providerLabel,
   } from './ai-text';
-  import { ai, agentBridge, refreshAgentStatus, setAgentStatus } from './ai.svelte';
+  import {
+    ai,
+    agentBridge,
+    agentStatusOf,
+    freeStartKind,
+    refreshAgentStatus,
+    setAgentStatus,
+  } from './ai.svelte';
 
   let {
     aiReady,
@@ -160,7 +177,34 @@
    * The Grok Build terminal can run here: xAI's free way in (ai-pro.ts - its
    * API key stays Pro).
    */
-  const grokOffered = $derived(ai.terminalAvailable && !!ai.grokStatus?.supported);
+  const grokOffered = $derived(ai.terminalAvailable && !!ai.statuses['grok-build']?.supported);
+
+  /**
+   * The Antigravity terminal can run here: Google through a Google account,
+   * free like its API key.
+   */
+  const antigravityOffered = $derived(
+    ai.terminalAvailable && !!ai.statuses.antigravity?.supported,
+  );
+
+  /**
+   * How many paths the "Connect an AI" screen shows here, in words: its three
+   * fixed ones (ConnectAi.svelte), + the Grok card and the Google account card
+   * where the core offers those terminals (the same tests as App.svelte's).
+   * Where the Google account is the free start (ai.svelte.ts freeStartKind),
+   * it is one of the three, not a card of its own; while the free start is
+   * not known yet, ConnectAi.svelte shows no Google card either.
+   */
+  const guidedWays = $derived.by(() => {
+    const free = freeStartKind();
+    const googleCard = antigravityOffered && free !== null && free !== 'google';
+    const n = (grokOffered ? 1 : 0) + (googleCard ? 1 : 0);
+    return [
+      context.t('three', 'trois'),
+      context.t('four', 'quatre'),
+      context.t('five', 'cinq'),
+    ][n];
+  });
 
   /**
    * Does picking this provider need Pro? xAI does not where the Grok Build
@@ -257,10 +301,22 @@
     const phrase = billingPhrase(context, billing);
     // The Grok Build terminal starts on Grok's own default model (empty): the
     // xAI API's model names (grok-4...) are not the plan's (grok-4.7...); a
-    // Max / Ultra effort moves down to the plan's top level.
+    // Max / Ultra effort moves down to the plan's top level. The Antigravity
+    // terminal too: a Gemini API model name is not one of the account's. And
+    // back from either to the API key: the plan's model names are not the
+    // API's - its default (empty) then.
+    const fromPlanModels =
+      billing === 'key' &&
+      (panel.config?.billing === 'grok-build' || panel.config?.billing === 'antigravity');
     await saveConfig(
       context,
-      billing === 'grok-build' ? { billing, ...grokChoiceDefaults(panel.config?.effort) } : { billing },
+      billing === 'grok-build'
+        ? { billing, ...grokChoiceDefaults(panel.config?.effort) }
+        : billing === 'antigravity'
+          ? { billing, ...antigravityChoiceDefaults(panel.config?.effort) }
+          : fromPlanModels
+            ? { billing, model: '' }
+            : { billing },
       context.t(
         `Saved. The assistant now uses ${phrase}.`,
         `Enregistré. L'assistant utilise maintenant ${phrase}.`,
@@ -370,21 +426,25 @@
    */
   let codexModels = $state<CodexModelInfo[] | null>(null);
   let codexOtherModelPicked = $state(false);
-  const codexSavedModel = $derived((panel.config?.model ?? '').trim());
-  const codexModelInfo = $derived(codexModels?.find((m) => m.id === codexSavedModel) ?? null);
+  /**
+   * The model saved for the chosen terminal agent (Codex, Grok Build,
+   * Antigravity: each lists its own models), as written.
+   */
+  const savedModel = $derived((panel.config?.model ?? '').trim());
+  const codexModelInfo = $derived(codexModels?.find((m) => m.id === savedModel) ?? null);
   const codexModelOther = $derived(
-    codexOtherModelPicked || (codexSavedModel !== '' && !codexModelInfo),
+    codexOtherModelPicked || (savedModel !== '' && !codexModelInfo),
   );
   const codexModelList = $derived(ai.codexChosen && !!codexModels?.length);
   $effect(() => {
-    if (!ai.codexChosen || !ai.codexStatus?.installed) return;
-    const version = ai.codexStatus.version;
+    if (!ai.codexChosen || !ai.statuses.codex?.installed) return;
+    const version = ai.statuses.codex.version;
     void window.shell.codex
       .models()
       .then((models) => {
         // Still the version in use (a later read is not overwritten by an
         // earlier one).
-        if (ai.codexStatus?.version === version) codexModels = models;
+        if (ai.statuses.codex?.version === version) codexModels = models;
       })
       .catch(() => (codexModels = null));
   });
@@ -397,11 +457,23 @@
       return;
     }
     codexOtherModelPicked = false;
-    const info = codexModels?.find((m) => m.id === value);
+    await pickListedModel(value, codexModels?.find((m) => m.id === value) ?? null);
+  }
+
+  /**
+   * Save a model picked in an agent's own list (Codex, Antigravity), whose
+   * `info` names the levels it supports ("" = the agent's default model, no
+   * `info`): the effort is kept when the model has it, else saved with it as
+   * the nearest level the model does have.
+   */
+  async function pickListedModel(
+    value: string,
+    info: { name: string; efforts: readonly EffortLevel[] } | null,
+  ) {
     const effort = (panel.config?.effort ?? 'high') as EffortLevel;
     const nextEffort = info ? effortForModel(effort, info.efforts) : effort;
     if (nextEffort === effort) {
-      // (Not pickModel: it ignores an empty id, and "" here is Codex's
+      // (Not pickModel: it ignores an empty id, and "" here is the agent's
       // default.)
       modelDraft = value;
       await saveModel();
@@ -432,21 +504,20 @@
    */
   let grokModels = $state<GrokModelsInfo | null>(null);
   let grokOtherModelPicked = $state(false);
-  const grokSavedModel = $derived((panel.config?.model ?? '').trim());
   const grokModelList = $derived(
     ai.grokChosen && !!grokModels?.signedIn && grokModels.models.length > 0,
   );
   const grokModelOther = $derived(
     grokOtherModelPicked ||
-      (grokSavedModel !== '' && !(grokModels?.models.includes(grokSavedModel) ?? false)),
+      (savedModel !== '' && !(grokModels?.models.includes(savedModel) ?? false)),
   );
   $effect(() => {
-    if (!ai.grokChosen || !ai.grokStatus?.installed) return;
-    const version = ai.grokStatus.version;
+    if (!ai.grokChosen || !ai.statuses['grok-build']?.installed) return;
+    const version = ai.statuses['grok-build'].version;
     void window.shell.grokBuild
       .models()
       .then((models) => {
-        if (ai.grokStatus?.version === version) grokModels = models;
+        if (ai.statuses['grok-build']?.version === version) grokModels = models;
       })
       .catch(() => (grokModels = null));
   });
@@ -463,19 +534,73 @@
   }
 
   /**
+   * Antigravity: the signed-in account's models (the core runs `agy models` in
+   * the cage with the user's antigravity-home), plus "Antigravity default" (an
+   * empty model: Antigravity picks). Google lists one row per model and level;
+   * the dropdown offers each model once and the Effort choice takes its levels
+   * (agentModels.ts antigravityModelChoices). Signed out or unreadable: the
+   * free-text field alone.
+   */
+  let antigravityRows = $state<AntigravityModelInfo[] | null>(null);
+  let antigravityOtherModelPicked = $state(false);
+  const antigravityModels = $derived(antigravityModelChoices(antigravityRows ?? []));
+  const antigravityModelInfo = $derived(
+    antigravityModels.find((m) => m.id === savedModel) ?? null,
+  );
+  const antigravityModelList = $derived(ai.antigravityChosen && antigravityModels.length > 0);
+  const antigravityModelOther = $derived(
+    antigravityOtherModelPicked || (savedModel !== '' && !antigravityModelInfo),
+  );
+  $effect(() => {
+    if (!ai.antigravityChosen || !ai.statuses.antigravity?.installed) return;
+    const version = ai.statuses.antigravity.version;
+    void window.shell.antigravity
+      .models()
+      .then((rows) => {
+        if (ai.statuses.antigravity?.version === version) antigravityRows = rows;
+      })
+      .catch(() => (antigravityRows = null));
+  });
+
+  async function pickAntigravityModel(value: string) {
+    if (value === OTHER_MODEL) {
+      antigravityOtherModelPicked = true;
+      return;
+    }
+    antigravityOtherModelPicked = false;
+    // Its default model (""): the effort stays within the levels the
+    // account's models have (which model Antigravity picks is not known here).
+    await pickListedModel(
+      value,
+      antigravityModels.find((m) => m.id === value) ?? {
+        name: context.t('Antigravity default', "Modèle par défaut d'Antigravity"),
+        efforts: antigravityDefaultEfforts(antigravityModels),
+      },
+    );
+  }
+
+  /**
    * The Effort choices: a listed Codex model's own levels; Codex with its
-   * default or an unlisted model (levels unknown) the whole scale; every other
-   * choice the standard five (+ the saved one when it is outside them - e.g.
-   * Codex's Ultra while another AI is chosen, which runs as Max).
+   * default or an unlisted model (levels unknown) the whole scale; a listed
+   * Antigravity model's own levels, its default model the levels of the
+   * account's models; every other choice the standard five (+ the saved one
+   * when it is outside them - e.g. Codex's Ultra while another AI is chosen,
+   * which runs as Max).
    */
   const effortLevels = $derived<readonly EffortLevel[]>(
     ai.grokChosen
       ? GROK_PLAN_EFFORT_LEVELS
-      : !ai.codexChosen
-        ? STANDARD_EFFORT_LEVELS
-        : codexModelInfo?.efforts.length
-          ? codexModelInfo.efforts
-          : EFFORT_LEVELS,
+      : ai.antigravityChosen
+        ? antigravityModelInfo?.efforts.length
+          ? antigravityModelInfo.efforts
+          : savedModel === ''
+            ? antigravityDefaultEfforts(antigravityModels)
+            : STANDARD_EFFORT_LEVELS
+        : !ai.codexChosen
+          ? STANDARD_EFFORT_LEVELS
+          : codexModelInfo?.efforts.length
+            ? codexModelInfo.efforts
+            : EFFORT_LEVELS,
   );
   const effortDefault = $derived<EffortLevel>(
     ai.codexChosen && codexModelInfo?.defaultEffort ? codexModelInfo.defaultEffort : 'high',
@@ -569,6 +694,7 @@
     claudeOtherModelPicked = false;
     codexOtherModelPicked = false;
     grokOtherModelPicked = false;
+    antigravityOtherModelPicked = false;
     flashSaved(
       context,
       model
@@ -613,16 +739,10 @@
   );
 
   /**
-   * Settings > AI's terminal agent version block (the state + its refresh:
-   * ai.svelte.ts). Only the chosen agent's block shows, so they share one
-   * message.
+   * "Check for updates now" in a terminal agent's version block (the agents'
+   * state + its refresh: ai.svelte.ts): the result is one toast. Only the
+   * chosen agent's block shows, so the agents share its messages.
    */
-  function agentStatusOf(agent: TerminalAgent): AgentCliStatus | null {
-    if (agent === 'codex') return ai.codexStatus;
-    if (agent === 'grok-build') return ai.grokStatus;
-    return ai.claudeStatus;
-  }
-
   async function checkAgentUpdate(agent: TerminalAgent): Promise<void> {
     closeToast();
     const name = agentLabel(agent);
@@ -758,6 +878,8 @@
         modelDraft = panel.config.model;
         claudeOtherModelPicked = false;
         codexOtherModelPicked = false;
+        grokOtherModelPicked = false;
+        antigravityOtherModelPicked = false;
         baseURLDraft = panel.config.baseURL;
       },
       save: async () => {
@@ -771,15 +893,65 @@
   );
 </script>
 
+<!-- A provider's billing choice between its terminal agent - a program that
+     replaces the chat, signed in with the user's own plan - and an API key
+     (Codex, Grok Build, Antigravity; Claude Code's has its trial and its
+     Windows permission), shown where the core offers that agent or once it
+     is chosen; then the agent's help and version. -->
+{#snippet terminalBilling(
+  agent: TerminalAgent,
+  choiceLabel: string,
+  help: string,
+  keyNeedsPro = false,
+)}
+  {@const offered = ai.terminalAvailable && !!ai.statuses[agent]?.supported}
+  {@const status = ai.statuses[agent]}
+  {#if offered || ai.chosenAgent === agent}
+    {#key billingRenderKey}
+      <div class="a-field" role="radiogroup" aria-labelledby="billing-{agent}">
+        <span class="a-label" id="billing-{agent}">{context.t('Billing', 'Facturation')}</span>
+        <label
+          ><input
+            type="radio"
+            name="billing"
+            checked={panel.config?.billing === agent}
+            onchange={() => setBilling(agent)} />
+          {choiceLabel}</label
+        >
+        <label
+          ><input
+            type="radio"
+            name="billing"
+            checked={panel.config?.billing !== agent}
+            onchange={() => setBilling('key')} />
+          {context.t('Use my own API key', 'Utiliser ma propre clé API')}
+          {#if keyNeedsPro && !panel.config?.aiPro}<span class="a-pro-pill">Pro</span>{/if}</label
+        >
+      </div>
+    {/key}
+    {#if ai.chosenAgent === agent}
+      <p class="a-help">{ai.terminalAvailable ? help : terminalUnavailable(context, agent)}</p>
+      <!-- macOS: Antigravity's cage has to let it listen on the network
+           there - said here for as long as it is the choice, and on its
+           consent card. -->
+      {#if agent === 'antigravity' && isMac && ai.terminalAvailable}
+        <div class="a-warn" role="note">{antigravityMacWarning(context)}</div>
+      {/if}
+      {#if offered && status}
+        {@render agentVersion(agent, status)}
+      {/if}
+    {/if}
+  {/if}
+{/snippet}
+
 <!-- A terminal agent's version block in Settings > AI (Claude Code / Codex /
-     Grok Build - agent-updates.ts): the version in use, its channel at the last
-     check, the last test, "Check for updates now" + rollback. -->
+     Grok Build / Antigravity - agent-updates.ts): the version in use, its
+     channel at the last check, the last test, "Check for updates now" +
+     rollback. -->
 {#snippet agentVersion(agent: TerminalAgent, cc: AgentCliStatus)}
   {@const name = agentLabel(agent)}
-  {@const codex = agent === 'codex'}
-  {@const grok = agent === 'grok-build'}
   <div class="a-field a-cc-version">
-    <span class="a-label">{context.t(`${name} version`, `Version de ${name}`)}</span>
+    <span class="a-label">{context.t(`${name} version`, `Version ${frOf(name)}`)}</span>
     <ul class="a-cc-facts">
       <li>
         {#if cc.installed}
@@ -798,11 +970,7 @@
         {/if}
       </li>
       <li>
-        {codex
-          ? context.t('Newest release out for a week:', 'Dernière version publiée depuis une semaine :')
-          : grok
-            ? context.t("xAI's stable version for a week:", 'Version stable de xAI depuis une semaine :')
-            : context.t("Anthropic's latest stable:", 'Dernière version stable d’Anthropic :')}
+        {agentChannelLabel(context, agent)}
         {#if cc.latestStable}<strong>{cc.latestStable}</strong>{:else}{context.t(
             'not checked yet',
             'pas encore vérifiée',
@@ -836,20 +1004,7 @@
       {/if}
     </ul>
     <span class="a-help">
-      {codex
-        ? context.t(
-            "Tweakable keeps Codex on OpenAI's releases once they have been out for a week: about once a day it looks for a newer one, tests it in the sandbox before using it, and switches at the next start.",
-            'Tweakable garde Codex sur les versions d’OpenAI publiées depuis au moins une semaine : environ une fois par jour, il cherche une version plus récente, la teste dans le bac à sable avant de l’utiliser, et l’adopte au prochain démarrage.',
-          )
-        : grok
-          ? context.t(
-              "Tweakable keeps Grok Build on xAI's stable version once it has been stable for a week: about once a day it looks for a newer one, tests it in the sandbox before using it, and switches at the next start.",
-              'Tweakable garde Grok Build sur la version stable de xAI une fois qu’elle est stable depuis une semaine : environ une fois par jour, il cherche une version plus récente, la teste dans le bac à sable avant de l’utiliser, et l’adopte au prochain démarrage.',
-            )
-          : context.t(
-            "Tweakable keeps Claude Code on Anthropic's stable version: about once a day it looks for a newer one, tests it in the sandbox before using it, and switches at the next start.",
-            'Tweakable garde Claude Code sur la version stable d’Anthropic : environ une fois par jour, il cherche une version plus récente, la teste dans le bac à sable avant de l’utiliser, et l’adopte au prochain démarrage.',
-          )}
+      {agentUpdatePolicy(context, agent)}
       {#if !cc.autoUpdates}
         {context.t(
           '(Automatic checks are off on this launch.)',
@@ -900,20 +1055,14 @@
 {/if}
 
 <!-- The beginner's way: the "Connect an AI" screen (ConnectAi.svelte) - its
-     paths with their steps (four, or three where the Grok card is not offered -
-     the same test as App.svelte's connectGrok), instead of every provider and
-     billing option below. -->
+     paths with their steps (three to five: guidedWays), instead of every
+     provider and billing option below. -->
 <div class="a-guided">
   <span>
-    {grokOffered
-      ? context.t(
-          'Not sure what to choose? The guided setup offers four simple ways, step by step.',
-          'Vous hésitez ? La configuration guidée propose quatre façons simples, pas à pas.',
-        )
-      : context.t(
-          'Not sure what to choose? The guided setup offers three simple ways, step by step.',
-          'Vous hésitez ? La configuration guidée propose trois façons simples, pas à pas.',
-        )}
+    {context.t(
+      `Not sure what to choose? The guided setup offers ${guidedWays} simple ways, step by step.`,
+      `Vous hésitez ? La configuration guidée propose ${guidedWays} façons simples, pas à pas.`,
+    )}
   </span>
   <button class="a-btn a-btn-ghost" type="button" onclick={onguidedsetup}>
     {context.t('Guided setup', 'Configuration guidée')}
@@ -1085,10 +1234,7 @@
             "The assistant panel runs Claude Code, Anthropic's own program, in the app folder instead of the chat. Sign in inside it with your Claude account (Pro or Max) or an API key. Pick another option above to go back to the chat.",
             "Le panneau de l'assistant exécute Claude Code, le programme d'Anthropic, dans le dossier de l'application à la place de la discussion. Connectez-vous dans Claude Code avec votre compte Claude (Pro ou Max) ou une clé API. Choisissez une autre option ci-dessus pour revenir à la discussion.",
           ) + (panel.config?.claudeCode.state === 'trial' ? ' ' + claudeTrialHelp : '')
-        : context.t(
-            'The Claude Code terminal is not available on this system yet. Pick another option above to use the assistant.',
-            "Le terminal Claude Code n'est pas encore disponible sur ce système. Choisissez une autre option ci-dessus pour utiliser l'assistant.",
-          )}
+        : terminalUnavailable(context, 'claude-code')}
     </p>
     {#if claudeAdmin?.needed}
       <div class="a-field">
@@ -1109,8 +1255,8 @@
           </div>
       </div>
     {/if}
-    {#if ai.terminalAvailable && ai.claudeStatus?.supported}
-      {@render agentVersion('claude-code', ai.claudeStatus)}
+    {#if ai.terminalAvailable && ai.statuses['claude-code']?.supported}
+      {@render agentVersion('claude-code', ai.statuses['claude-code'])}
     {/if}
   {:else}
     <div class="a-field">
@@ -1122,92 +1268,49 @@
     </div>
   {/if}
 {:else}
-  {#if panel.config?.provider === 'openai' && (ai.terminalAvailable || ai.codexChosen)}
-    <div class="a-field">
-      <span class="a-label">{context.t('Billing', 'Facturation')}</span>
-      <!-- OpenAI's own Codex in a terminal that replaces the chat - a ChatGPT
-           plan's way in. Where the core offers it. -->
-      <label
-        ><input
-          type="radio"
-          name="billing"
-          checked={panel.config?.billing === 'codex'}
-          onchange={() => setBilling('codex')} />
-        {context.t('Codex terminal (allow ChatGPT plan)', 'Terminal Codex (permet le forfait ChatGPT)')}</label
-      >
-      <label
-        ><input
-          type="radio"
-          name="billing"
-          checked={panel.config?.billing !== 'codex'}
-          onchange={() => setBilling('key')} />
-        {context.t('Use my own API key', 'Utiliser ma propre clé API')}</label
-      >
-    </div>
-    {#if ai.codexChosen}
-      <p class="a-help">
-        {ai.terminalAvailable
-          ? context.t(
-              "The assistant panel runs Codex, OpenAI's own program, in the app folder instead of the chat. Sign in inside it with your ChatGPT account or an OpenAI API key. Pick another option above to go back to the chat.",
-              "Le panneau de l'assistant exécute Codex, le programme d'OpenAI, dans le dossier de l'application à la place de la discussion. Connectez-vous dans Codex avec votre compte ChatGPT ou une clé API OpenAI. Choisissez une autre option ci-dessus pour revenir à la discussion.",
-            )
-          : context.t(
-              'The Codex terminal is not available on this system yet. Pick another option above to use the assistant.',
-              "Le terminal Codex n'est pas encore disponible sur ce système. Choisissez une autre option ci-dessus pour utiliser l'assistant.",
-            )}
-      </p>
-      {#if ai.terminalAvailable && ai.codexStatus?.supported}
-        {@render agentVersion('codex', ai.codexStatus)}
-      {/if}
-    {/if}
+  {#if panel.config?.provider === 'openai'}
+    {@render terminalBilling(
+      'codex',
+      context.t('Codex terminal (allow ChatGPT plan)', 'Terminal Codex (permet le forfait ChatGPT)'),
+      context.t(
+        "The assistant panel runs Codex, OpenAI's own program, in the app folder instead of the chat. Sign in inside it with your ChatGPT account or an OpenAI API key. Pick another option above to go back to the chat.",
+        "Le panneau de l'assistant exécute Codex, le programme d'OpenAI, dans le dossier de l'application à la place de la discussion. Connectez-vous dans Codex avec votre compte ChatGPT ou une clé API OpenAI. Choisissez une autre option ci-dessus pour revenir à la discussion.",
+      ),
+    )}
   {/if}
-  {#if panel.config?.provider === 'xai' && (grokOffered || ai.grokChosen)}
-    {#key billingRenderKey}
-    <div class="a-field">
-      <span class="a-label">{context.t('Billing', 'Facturation')}</span>
-      <!-- xAI's own Grok Build in a terminal that replaces the chat - an X
-           Subscription plan's way in, free in Tweakable (ai-pro.ts). Where the
-           core offers it; xAI's API key stays a Pro choice. -->
-      <label
-        ><input
-          type="radio"
-          name="billing"
-          checked={panel.config?.billing === 'grok-build'}
-          onchange={() => setBilling('grok-build')} />
-        {context.t(
-          'Grok Build terminal (allow X Subscription plan)',
-          "Terminal Grok Build (permet le forfait de l'abonnement X)",
-        )}</label
-      >
-      <label
-        ><input
-          type="radio"
-          name="billing"
-          checked={panel.config?.billing !== 'grok-build'}
-          onchange={() => setBilling('key')} />
-        {context.t('Use my own API key', 'Utiliser ma propre clé API')}
-        {#if !panel.config?.aiPro}<span class="a-pro-pill">Pro</span>{/if}</label
-      >
-    </div>
-    {/key}
-    {#if ai.grokChosen}
-      <p class="a-help">
-        {ai.terminalAvailable
-          ? context.t(
-              "The assistant panel runs Grok Build, xAI's own program, in the app folder instead of the chat. Sign in inside it with your xAI account (an X Subscription plan). Pick another option above to go back to the chat.",
-              "Le panneau de l'assistant exécute Grok Build, le programme de xAI, dans le dossier de l'application à la place de la discussion. Connectez-vous dans Grok Build avec votre compte xAI (un forfait de l'abonnement X). Choisissez une autre option ci-dessus pour revenir à la discussion.",
-            )
-          : context.t(
-              'The Grok Build terminal is not available on this system yet. Pick another option above to use the assistant.',
-              "Le terminal Grok Build n'est pas encore disponible sur ce système. Choisissez une autre option ci-dessus pour utiliser l'assistant.",
-            )}
-      </p>
-      {#if grokOffered && ai.grokStatus}
-        {@render agentVersion('grok-build', ai.grokStatus)}
-      {/if}
-    {/if}
+  {#if panel.config?.provider === 'xai'}
+    <!-- Free in Tweakable (ai-pro.ts); xAI's API key stays a Pro choice. -->
+    {@render terminalBilling(
+      'grok-build',
+      context.t(
+        'Grok Build terminal (allow X Subscription plan)',
+        "Terminal Grok Build (permet le forfait de l'abonnement X)",
+      ),
+      context.t(
+        "The assistant panel runs Grok Build, xAI's own program, in the app folder instead of the chat. Sign in inside it with your xAI account (an X Subscription plan). Pick another option above to go back to the chat.",
+        "Le panneau de l'assistant exécute Grok Build, le programme de xAI, dans le dossier de l'application à la place de la discussion. Connectez-vous dans Grok Build avec votre compte xAI (un forfait de l'abonnement X). Choisissez une autre option ci-dessus pour revenir à la discussion.",
+      ),
+      true,
+    )}
   {/if}
-  {#if !ai.codexChosen && !ai.grokChosen}
+  {#if panel.config?.provider === 'google'}
+    <!-- Its free tier or a Google AI plan, free in Tweakable like the Gemini
+         API key. Google's own check of the account ("Verify your info to
+         continue") stops some first sign-ins: named in the help so it does
+         not read as a Tweakable fault. -->
+    {@render terminalBilling(
+      'antigravity',
+      context.t(
+        'Antigravity terminal (allow Google account)',
+        'Terminal Antigravity (permet le compte Google)',
+      ),
+      context.t(
+        "The assistant panel runs Antigravity, Google's own program, in the app folder instead of the chat. Sign in inside it with your Google account. Google may ask you to verify your account once: that check is Google's own. Pick another option above to go back to the chat.",
+        "Le panneau de l'assistant exécute Antigravity, le programme de Google, dans le dossier de l'application à la place de la discussion. Connectez-vous dans Antigravity avec votre compte Google. Google peut vous demander de vérifier votre compte une fois : cette vérification est celle de Google. Choisissez une autre option ci-dessus pour revenir à la discussion.",
+      ),
+    )}
+  {/if}
+  {#if !ai.codexChosen && !ai.grokChosen && !ai.antigravityChosen}
   <!-- The custom OpenAI-compatible endpoint: its server URL (the presets use
        their fixed endpoint). -->
   {#if panel.config?.provider === 'openai-compatible'}
@@ -1287,16 +1390,16 @@
     <p class="a-help">
       {context.t(
         'Passed to Codex when it starts. The list comes from Codex itself (the models of the Codex version in use); "Codex default" lets Codex choose, the best choice with a ChatGPT plan. Pick "Other model name" for one it does not list. Changes apply at the next start (New chat restarts it); inside Codex, /model changes it too.',
-        "Transmis à Codex au démarrage. La liste vient de Codex lui-même (les modèles de la version de Codex utilisée) ; « Défaut de Codex » laisse Codex choisir, le meilleur choix avec un forfait ChatGPT. Choisissez « Autre nom de modèle » pour un modèle qu'il ne liste pas. Les changements s'appliquent au prochain démarrage (Nouvelle discussion le redémarre) ; dans Codex, /model le change aussi.",
+        "Transmis à Codex au démarrage. La liste vient de Codex lui-même (les modèles de la version de Codex utilisée) ; « Modèle par défaut de Codex » laisse Codex choisir, le meilleur choix avec un forfait ChatGPT. Choisissez « Autre nom de modèle » pour un modèle qu'il ne liste pas. Les changements s'appliquent au prochain démarrage (Nouvelle discussion le redémarre) ; dans Codex, /model le change aussi.",
       )}
     </p>
     <select
       class="a-input"
       aria-label={context.t('Codex model', 'Modèle de Codex')}
-      value={codexModelOther ? OTHER_MODEL : codexSavedModel}
+      value={codexModelOther ? OTHER_MODEL : savedModel}
       onchange={(e) => pickCodexModel(e.currentTarget.value)}>
       <option value=""
-        >{context.t('Codex default (recommended)', 'Défaut de Codex (recommandé)')}</option>
+        >{context.t('Codex default (recommended)', 'Modèle par défaut de Codex (recommandé)')}</option>
       {#each codexModels ?? [] as m}
         <option value={m.id}>{m.description ? `${m.name} - ${m.description}` : m.name}</option>
       {/each}
@@ -1310,16 +1413,16 @@
     <p class="a-help">
       {context.t(
         'Passed to Grok Build when it starts. The list comes from Grok itself (the models of your plan); "Grok default" lets Grok choose, the best choice with a plan. Changes apply at the next start (New chat restarts it); inside Grok Build, /model changes it too.',
-        "Transmis à Grok Build au démarrage. La liste vient de Grok lui-même (les modèles de votre forfait) ; « Défaut de Grok » laisse Grok choisir, le meilleur choix avec un forfait. Les changements s'appliquent au prochain démarrage (Nouvelle discussion le redémarre) ; dans Grok Build, /model le change aussi.",
+        "Transmis à Grok Build au démarrage. La liste vient de Grok lui-même (les modèles de votre forfait) ; « Modèle par défaut de Grok » laisse Grok choisir, le meilleur choix avec un forfait. Les changements s'appliquent au prochain démarrage (Nouvelle discussion le redémarre) ; dans Grok Build, /model le change aussi.",
       )}
     </p>
     <select
       class="a-input"
       aria-label={context.t('Grok Build model', 'Modèle de Grok Build')}
-      value={grokModelOther ? OTHER_MODEL : grokSavedModel}
+      value={grokModelOther ? OTHER_MODEL : savedModel}
       onchange={(e) => pickGrokModel(e.currentTarget.value)}>
       <option value=""
-        >{context.t('Grok default (recommended)', 'Défaut de Grok (recommandé)')}{grokModels?.defaultModel
+        >{context.t('Grok default (recommended)', 'Modèle par défaut de Grok (recommandé)')}{grokModels?.defaultModel
           ? ` - ${grokModels.defaultModel}`
           : ''}</option>
       {#each grokModels?.models ?? [] as m}
@@ -1335,6 +1438,42 @@
       {context.t(
         "Passed to Grok Build when it starts. Leave it empty to use Grok's default model (best with a plan). Once you have signed in inside Grok Build, your plan's models are listed here. Changes apply at the next start (New chat restarts it); inside Grok Build, /model changes it too.",
         "Transmis à Grok Build au démarrage. Laissez-le vide pour utiliser le modèle par défaut de Grok (le meilleur choix avec un forfait). Une fois connecté dans Grok Build, les modèles de votre forfait sont listés ici. Les changements s'appliquent au prochain démarrage (Nouvelle discussion le redémarre) ; dans Grok Build, /model le change aussi.",
+      )}
+    </p>
+  {:else if antigravityModelList}
+    <!-- Antigravity gets the model through its --model flag. The signed-in
+         account's list (a caged `agy models`, one entry per model) fills the
+         dropdown, + its default (no --model) and "Other" for a name it does
+         not list. -->
+    <p class="a-help">
+      {context.t(
+        'Passed to Antigravity when it starts. The list comes from Antigravity itself (the models of your Google account); "Antigravity default" lets it choose. Pick "Other model name" for one it does not list. Changes apply at the next start (New chat restarts it); inside Antigravity, /model changes it too.',
+        "Transmis à Antigravity au démarrage. La liste vient d'Antigravity lui-même (les modèles de votre compte Google) ; « Modèle par défaut d'Antigravity » le laisse choisir. Choisissez « Autre nom de modèle » pour un modèle qu'il ne liste pas. Les changements s'appliquent au prochain démarrage (Nouvelle discussion le redémarre) ; dans Antigravity, /model le change aussi.",
+      )}
+    </p>
+    <select
+      class="a-input"
+      aria-label={context.t('Antigravity model', "Modèle d'Antigravity")}
+      value={antigravityModelOther ? OTHER_MODEL : savedModel}
+      onchange={(e) => pickAntigravityModel(e.currentTarget.value)}>
+      <option value=""
+        >{context.t(
+          'Antigravity default (recommended)',
+          "Modèle par défaut d'Antigravity (recommandé)",
+        )}</option>
+      {#each antigravityModels as m}
+        <option value={m.id}>{m.name}</option>
+      {/each}
+      <option value={OTHER_MODEL}
+        >{context.t('Other model name...', 'Autre nom de modèle...')}</option>
+    </select>
+  {:else if ai.antigravityChosen}
+    <!-- No list (not installed or not signed in yet, or unreadable): the
+         free-text field alone. -->
+    <p class="a-help">
+      {context.t(
+        "Passed to Antigravity when it starts. Leave it empty to use Antigravity's default model. Once you have signed in inside Antigravity, your account's models are listed here. Changes apply at the next start (New chat restarts it); inside Antigravity, /model changes it too.",
+        "Transmis à Antigravity au démarrage. Laissez-le vide pour utiliser le modèle par défaut d'Antigravity. Une fois connecté dans Antigravity, les modèles de votre compte sont listés ici. Les changements s'appliquent au prochain démarrage (Nouvelle discussion le redémarre) ; dans Antigravity, /model le change aussi.",
       )}
     </p>
   {:else if ai.codexChosen}
@@ -1435,16 +1574,20 @@
       ? codexModelOther
       : grokModelList
         ? grokModelOther
-        : true}
+        : antigravityModelList
+          ? antigravityModelOther
+          : true}
     <input
       class="a-input"
       aria-label={context.t('Model name', 'Nom du modèle')}
       bind:value={modelDraft}
-      placeholder={modelPlaceholder(panel.config?.provider)} />
+      placeholder={ai.antigravityChosen
+        ? 'gemini-4-hydrogen'
+        : modelPlaceholder(panel.config?.provider)} />
     <div class="a-btn-row">
       <button class="a-btn" type="button" onclick={saveModel}
         >{context.t('Save model', 'Enregistrer le modèle')}</button>
-      {#if !ai.claudeCodeChosen && !ai.codexChosen && !ai.grokChosen}
+      {#if !ai.terminalAgentChosen}
         <button
           class="a-btn a-btn-ghost"
           type="button"
@@ -1482,6 +1625,18 @@
       >{context.t(
         'Passed to Grok Build when it starts (--reasoning-effort); changes apply at the next start. These are the levels of the plan models; one that lacks a level (Grok 4.5 has no Extra high) runs at its own default.',
         "Transmis à Grok Build au démarrage (--reasoning-effort) ; les changements s'appliquent au prochain démarrage. Ce sont les niveaux des modèles du forfait ; un modèle sans ce niveau (Grok 4.5 n'a pas Très élevé) utilise son niveau par défaut.",
+      )}</span>
+  {:else if ai.antigravityChosen && antigravityModelInfo?.efforts.length}
+    <span class="a-help"
+      >{context.t(
+        `Passed to Antigravity when it starts (--effort); changes apply at the next start. These are the levels ${antigravityModelInfo.name} offers.`,
+        `Transmis à Antigravity au démarrage (--effort) ; les changements s'appliquent au prochain démarrage. Ce sont les niveaux qu'offre ${antigravityModelInfo.name}.`,
+      )}</span>
+  {:else if ai.antigravityChosen}
+    <span class="a-help"
+      >{context.t(
+        "Passed to Antigravity when it starts (--effort); changes apply at the next start. If its model lacks the level, Antigravity says so when it starts and uses that model's own default.",
+        "Transmis à Antigravity au démarrage (--effort) ; les changements s'appliquent au prochain démarrage. Si son modèle n'a pas ce niveau, Antigravity le signale à son démarrage et utilise le niveau par défaut de ce modèle.",
       )}</span>
   {:else if ai.codexChosen && codexModelInfo?.efforts.length}
     <span class="a-help"

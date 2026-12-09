@@ -11,6 +11,7 @@
 import {
   _electron as electron,
   chromium,
+  expect,
   type ElectronApplication,
   type Browser,
   type Locator,
@@ -28,6 +29,7 @@ import {
   findDevKey,
 } from '../../tools/kit-packaging/dev-keys.mjs';
 import {
+  tweakableDataRoot,
   tweakableKitAppTemplateDir,
   tweakableKitAppsRoot,
   tweakableKitRoot,
@@ -205,12 +207,13 @@ export function coreLaunchEnv(
   // developer's <core>/.crash-dumps (a test must not write to, or clean, the
   // folder a running dev core uses).
   env.TWEAKABLE_CRASH_DUMPS_DIR = path.join(home, 'crash-dumps');
-  // No automatic Claude Code / Codex / Grok Build update (terminal-agents.ts):
-  // it would download the real agent into the test's data root whenever its
-  // channel moves past the pinned version.
+  // No automatic Claude Code / Codex / Grok Build / Antigravity update
+  // (terminal-agents.ts): it would download the real agent into the test's
+  // data root whenever its channel moves past the pinned version.
   env.TWEAKABLE_CLAUDE_CODE_UPDATES = 'off';
   env.TWEAKABLE_CODEX_UPDATES = 'off';
   env.TWEAKABLE_GROK_UPDATES = 'off';
+  env.TWEAKABLE_ANTIGRAVITY_UPDATES = 'off';
   // The core forwards its own process.env to the app it spawns, so this
   // test-only var reaches the app's debug wrapper (enableAppDebugEntry). The
   // core itself never reads it - only the app opens a CDP port, so there is no
@@ -294,16 +297,33 @@ function readDevKey(key: {
 }
 
 /**
- * libfaketime, for the specs that move the CORE's clock (LD_PRELOAD +
- * FAKETIME), or undefined when it is not installed (the spec then skips):
- * Debian / Ubuntu (apt: faketime) or Arch / Manjaro (pacman: libfaketime).
+ * libfaketime, for the specs that move the CORE's clock (fakeTimeEnv), or
+ * undefined when it is not installed (the spec then skips): Debian / Ubuntu
+ * (apt: faketime), Arch-based (pacman: libfaketime) or macOS (Homebrew:
+ * libfaketime, Apple silicon or Intel prefix). None exists for Windows.
  */
 export const LIBFAKETIME = [
   ...['x86_64-linux-gnu', 'aarch64-linux-gnu'].map(
     (triplet) => `/usr/lib/${triplet}/faketime/libfaketime.so.1`,
   ),
   '/usr/lib/faketime/libfaketime.so.1',
+  ...['/opt/homebrew', '/usr/local'].map(
+    (prefix) => `${prefix}/opt/libfaketime/lib/faketime/libfaketime.1.dylib`,
+  ),
 ].find((p) => fs.existsSync(p));
+
+/**
+ * The env that moves a launched core's clock by `offset` (FAKETIME's form:
+ * "+15d", "-5d"), never the machine's: libfaketime preloaded the way this OS's
+ * loader reads it - LD_PRELOAD on Linux; DYLD_INSERT_LIBRARIES on macOS, with
+ * a flat namespace so its clock functions replace the system's.
+ */
+export function fakeTimeEnv(offset: string): Record<string, string> {
+  if (!LIBFAKETIME) throw new Error('libfaketime is not installed');
+  return process.platform === 'darwin'
+    ? { DYLD_INSERT_LIBRARIES: LIBFAKETIME, DYLD_FORCE_FLAT_NAMESPACE: '1', FAKETIME: offset }
+    : { LD_PRELOAD: LIBFAKETIME, FAKETIME: offset };
+}
 
 /**
  * A throwaway INSTALL of a stand-in PAID app, for the licensing specs: its
@@ -835,4 +855,104 @@ export function portAlive(port: number, timeoutMs = 1000): Promise<boolean> {
       resolve(false);
     });
   });
+}
+
+// ---- The terminal panel (the terminal agents' specs) ------------------------
+/**
+ * The core's review state, as the Assistant reads it (shell getApplyState).
+ */
+export interface ApplyState {
+  pending: boolean;
+  count: number;
+  applying: boolean;
+  /**
+   * A terminal agent is mid-turn.
+   */
+  terminalBusy: boolean;
+}
+
+/**
+ * The core's review state now, read through the Assistant's page.
+ */
+export function applyState(assistant: Page): Promise<ApplyState> {
+  return assistant.evaluate(
+    () =>
+      (
+        window as unknown as { shell: { getApplyState: () => Promise<ApplyState> } }
+      ).shell.getApplyState() as Promise<ApplyState>,
+  );
+}
+
+/**
+ * Type a line into the terminal panel, as the user does (a click into it,
+ * the keys, Enter).
+ */
+export async function typeInTerminal(assistant: Page, line: string): Promise<void> {
+  await assistant.locator('.a-term .xterm').click();
+  await assistant.keyboard.type(line);
+  await assistant.keyboard.press('Enter');
+}
+
+/**
+ * The terminal panel while it does - or does not - take a pasted request
+ * (TerminalPanel `ready`).
+ */
+export function terminalReady(assistant: Page, ready: boolean): Locator {
+  return assistant.locator(`.a-term[data-ready="${ready}"]`);
+}
+
+/**
+ * Stub the core's shell.openExternal so a test opens no browser; returns what
+ * the core asked to open since.
+ */
+export async function stubOpenExternal(app: ElectronApplication): Promise<() => Promise<string[]>> {
+  await app.evaluate(({ shell }) => {
+    const g = globalThis as unknown as { fakeOpened: string[] };
+    g.fakeOpened = [];
+    shell.openExternal = async (url: string) => {
+      g.fakeOpened.push(url);
+    };
+  });
+  return () => app.evaluate(() => (globalThis as unknown as { fakeOpened: string[] }).fakeOpened);
+}
+
+// ---- The assistant, from a fresh install ----------------------------------
+/**
+ * The data root of a core launched with HOME = `home` (app-location.ts
+ * tweakableDataRoot): Windows' follows LOCALAPPDATA, which the harness points
+ * into the test's home too (coreLaunchEnv) - never the
+ * machine's real one.
+ */
+export function coreDataRoot(home: string): string {
+  const env =
+    process.platform === 'win32'
+      ? { ...process.env, LOCALAPPDATA: path.join(home, 'AppData', 'Local') }
+      : process.env;
+  return tweakableDataRoot(process.platform, env, home);
+}
+
+/**
+ * Past the app's welcome dialog into the assistant, which a fresh install
+ * opens on the "Connect an AI" screen.
+ */
+export async function openAssistant(app: ElectronApplication, debugPort: number) {
+  const conn = await connectAppPage(debugPort);
+  const welcome = conn.page.getByRole('dialog');
+  await expect(welcome).toBeVisible({ timeout: 15_000 });
+  await welcome.locator('.ui-btn:not(.assistant)').click(); // "Explore first"
+  await conn.page.locator('.tb-assistant').click({ timeout: 15_000 });
+  expect(await poll(async () => (await visibleWindowCount(app)) >= 1, 15_000)).toBe(true);
+  const assistant: Page = await assistantPage(app);
+  return { browser: conn.browser, assistant, appPage: conn.page };
+}
+
+/**
+ * The assistant's Settings > AI.
+ */
+export async function showAiSettings(assistant: Page) {
+  await assistant.locator('button.a-icon[aria-label="Settings"]').click();
+  await assistant.locator('.a-set-nav-item').filter({ hasText: /^AI$/ }).click();
+  const settings = assistant.locator('.a-settings').first();
+  await expect(settings).toBeVisible();
+  return settings;
 }

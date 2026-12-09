@@ -541,6 +541,7 @@ function assertTerminalPiecesMac(resourcesDir) {
     problems.push(`${path.relative(resourcesDir, h)} is not executable (run npm install in core/)`);
   for (const f of [
     'claude-hook.js',
+    'antigravity-mcp.js',
     'repro-cli.js',
     'repro-tree-reader.js',
     'tree-copy.js',

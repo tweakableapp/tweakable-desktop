@@ -101,10 +101,12 @@ linux:
         - '!lib/**/*.test.js'
         - build/Release/pty.node
   # The programs the bundled PLAIN node runs, which cannot read inside app.asar (agent-hooks.ts
-  # asarUnpackedPath): the terminal agent's hook, `tweakable-repro`, the app copy's work-tree reader
-  # (+ the modules it requires: test/build-entrypoints.test.ts keeps these lists whole).
+  # asarUnpackedPath): the terminal agent's hook, Antigravity's command tool, `tweakable-repro`, the
+  # app copy's work-tree reader (+ the modules it requires: test/build-entrypoints.test.ts keeps
+  # these lists whole).
   asarUnpack:
     - dist/claude-hook.js
+    - dist/antigravity-mcp.js
     - dist/repro-cli.js
     - dist/repro-tree-reader.js
     - dist/tree-copy.js
@@ -162,10 +164,12 @@ mac:
         - 'prebuilds/darwin-*/pty.node'
         - 'prebuilds/darwin-*/spawn-helper'
   # The programs the bundled PLAIN node runs, which cannot read inside app.asar (agent-hooks.ts
-  # asarUnpackedPath): the terminal agent's hook, `tweakable-repro`, the app copy's work-tree reader
-  # (+ the modules it requires: test/build-entrypoints.test.ts keeps these lists whole).
+  # asarUnpackedPath): the terminal agent's hook, Antigravity's command tool, `tweakable-repro`, the
+  # app copy's work-tree reader (+ the modules it requires: test/build-entrypoints.test.ts keeps
+  # these lists whole).
   asarUnpack:
     - dist/claude-hook.js
+    - dist/antigravity-mcp.js
     - dist/repro-cli.js
     - dist/repro-tree-reader.js
     - dist/tree-copy.js

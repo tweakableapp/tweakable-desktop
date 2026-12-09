@@ -29,6 +29,7 @@ import { normalizeRuntimeMode, type RuntimeMode } from './runtime-mode';
 import { normalizeTypeCheckMode, type TypeCheckMode } from './typecheck-mode';
 import type { TechLevel } from './tech-level';
 import type { ClaudePermissionMode } from './claude-code';
+import type { AiBilling } from './model-factory';
 
 /**
  * A clone's user-owned metadata. The on-disk `<slug>` (the `user-apps/<slug>/`
@@ -137,10 +138,11 @@ export interface ShellConfig {
    * How the provider is used (model-factory.ts AiBilling): Anthropic = 'key'
    * (an API key) or 'claude-code' (the Claude Code terminal); OpenAI = 'key' or
    * 'codex' (the Codex terminal); xAI = 'key' or 'grok-build' (the Grok Build
-   * terminal); the other providers are always key-or-none. Unset = 'key'
+   * terminal); Google = 'key' or 'antigravity' (the Antigravity terminal);
+   * the other providers are always key-or-none. Unset = 'key'
    * (effectiveBilling).
    */
-  aiBilling?: 'key' | 'claude-code' | 'codex' | 'grok-build';
+  aiBilling?: AiBilling;
   /**
    * The active AI provider id (model-factory.ts BUILDABLE_PROVIDERS:
    * 'anthropic', 'openai', 'google', 'ollama', 'openrouter',

@@ -3,8 +3,8 @@
 //==============================================================================
 // The terminal agents' Model + Effort choices in Settings > AI
 // (shell/src/agentModels.ts):
-// Claude Code's family aliases, and the effort kept when a Codex model with
-// fewer levels is picked.
+// Claude Code's family aliases, the effort kept when a Codex model with fewer
+// levels is picked, and Antigravity's list grouped into models + levels.
 //==============================================================================
 
 import assert from 'node:assert/strict';
@@ -13,12 +13,20 @@ import {
   CLAUDE_CODE_MODEL_ALIASES,
   EFFORT_LEVELS,
   STANDARD_EFFORT_LEVELS,
+  antigravityChoiceDefaults,
+  antigravityDefaultEfforts,
+  antigravityModelChoices,
   effortForModel,
   grokChoiceDefaults,
   isClaudeCodeModelAlias,
 } from '../shell/src/agentModels.ts';
 import { EFFORTS } from '../src/model-factory.ts';
 import { CODEX_EFFORT_LEVELS } from '../src/codex.ts';
+import {
+  ANTIGRAVITY_EFFORT_LEVELS,
+  antigravityLaunchArgs,
+  parseAntigravityModels,
+} from '../src/antigravity.ts';
 
 test("isClaudeCodeModelAlias: Claude Code's family aliases, any case; a full name is not one", () => {
   for (const a of CLAUDE_CODE_MODEL_ALIASES) assert.equal(isClaudeCodeModelAlias(a), true, a);
@@ -52,4 +60,81 @@ test("grokChoiceDefaults: Grok's own default model, the effort within its plan's
   assert.deepEqual(grokChoiceDefaults('ultra'), { model: '', effort: 'xhigh' });
   // Nothing saved yet: the panel's default, high.
   assert.deepEqual(grokChoiceDefaults(undefined), { model: '', effort: 'high' });
+});
+
+test("antigravityModelChoices: Google's one row per level becomes one model with its levels", () => {
+  // `agy models` signed in with the free account (measured 1.5.25), through
+  // the core's own parser.
+  const rows = parseAntigravityModels(
+    'gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)\n' +
+      'gemini-4-hydrogen-xhigh\tGemini 4 Hydrogen (XHigh)\n' +
+      'gemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)\n' +
+      'gemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)\n',
+  );
+  assert.ok(rows);
+  assert.deepEqual(antigravityModelChoices(rows), [
+    {
+      id: 'gemini-4-hydrogen',
+      name: 'Gemini 4 Hydrogen',
+      efforts: ['low', 'medium', 'high', 'xhigh'],
+    },
+  ]);
+});
+
+test('antigravityModelChoices: several models keep the list order; a row with no level stays whole', () => {
+  const choices = antigravityModelChoices([
+    { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' },
+    { id: 'gemini-3.1-pro-low', label: 'Gemini 3.1 Pro (Low)' },
+    { id: 'gemini-4-neon-max', label: 'Gemini 4 Neon (Max)' },
+    { id: 'some-model', label: 'Some Model (Preview)' },
+    { id: 'gemini-3.1-pro-high', label: 'Gemini 3.1 Pro (High)' },
+    { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' },
+  ]);
+  assert.deepEqual(choices, [
+    { id: 'gemini-4-neon', name: 'Gemini 4 Neon', efforts: ['high', 'max'] },
+    { id: 'gemini-3.1-pro', name: 'Gemini 3.1 Pro', efforts: ['low', 'high'] },
+    // Its "(Preview)" is not a level: the name is Google's, whole.
+    { id: 'some-model', name: 'Some Model (Preview)', efforts: [] },
+  ]);
+  assert.deepEqual(antigravityModelChoices([]), []);
+});
+
+test('antigravityDefaultEfforts: the levels the listed models have, else all five', () => {
+  const hydrogen = {
+    id: 'gemini-4-hydrogen',
+    name: 'Gemini 4 Hydrogen',
+    efforts: ['low', 'high'] as const,
+  };
+  const neon = { id: 'gemini-4-neon', name: 'Gemini 4 Neon', efforts: ['medium', 'max'] as const };
+  assert.deepEqual(
+    antigravityDefaultEfforts([
+      { ...hydrogen, efforts: [...hydrogen.efforts] },
+      { ...neon, efforts: [...neon.efforts] },
+    ]),
+    ['low', 'medium', 'high', 'max'],
+  );
+  assert.deepEqual(antigravityDefaultEfforts([]), [...STANDARD_EFFORT_LEVELS]);
+  assert.deepEqual(
+    antigravityDefaultEfforts([{ id: 'some-model', name: 'Some Model', efforts: [] }]),
+    [...STANDARD_EFFORT_LEVELS],
+  );
+});
+
+test("antigravityChoiceDefaults: Antigravity's own default model, the effort within its five levels", () => {
+  // Settings > AI and the "Connect an AI" screen save the same choice.
+  assert.deepEqual(antigravityChoiceDefaults('medium'), { model: '', effort: 'medium' });
+  assert.deepEqual(antigravityChoiceDefaults('max'), { model: '', effort: 'max' });
+  assert.deepEqual(antigravityChoiceDefaults('ultra'), { model: '', effort: 'max' });
+  assert.deepEqual(antigravityChoiceDefaults(undefined), { model: '', effort: 'high' });
+  // The panel's five levels are Antigravity's own.
+  assert.deepEqual([...STANDARD_EFFORT_LEVELS], [...ANTIGRAVITY_EFFORT_LEVELS]);
+});
+
+test('a model the panel saves starts Antigravity with that model AND the chosen effort', () => {
+  const [choice] = antigravityModelChoices([
+    { id: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)' },
+    { id: 'gemini-4-hydrogen-low', label: 'Gemini 4 Hydrogen (Low)' },
+  ]);
+  const args = antigravityLaunchArgs({ appDir: '/app', model: choice.id, effort: 'low' });
+  assert.deepEqual(args.slice(-4), ['--model', 'gemini-4-hydrogen', '--effort', 'low']);
 });

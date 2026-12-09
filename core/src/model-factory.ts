@@ -410,12 +410,20 @@ export interface AiConfigView {
    * per-provider model ids (the non-Anthropic providers)
    */
   aiModels?: Record<string, string>;
+  /**
+   * the stored billing (effectiveBilling reads it): decides whether an empty
+   * Google model means the Gemini API's default
+   */
+  aiBilling?: unknown;
 }
 
 /**
  * The provider + model to run: the provider setting (Anthropic when never
  * chosen) and the model from that provider's own slot (per provider, so
- * switching is instant and non-destructive).
+ * switching is instant and non-destructive). An empty Google model is the
+ * Gemini API's default with an API key only: for the Antigravity terminal it
+ * stays empty (= Antigravity's own default; a Gemini API model name there is
+ * one Antigravity does not know).
  */
 export function resolveProviderModel(cfg: AiConfigView): { provider: string; model: string } {
   const explicit = String(cfg.aiProvider || '')
@@ -424,17 +432,23 @@ export function resolveProviderModel(cfg: AiConfigView): { provider: string; mod
   if (!explicit || explicit === 'anthropic')
     return { provider: 'anthropic', model: anthropicModelId(cfg.aiModel) };
   const model = normalizeModelId(cfg.aiModels?.[explicit]);
-  if (explicit === 'google' && model === '')
+  if (
+    explicit === 'google' &&
+    model === '' &&
+    effectiveBilling(cfg.aiBilling, 'google') !== 'antigravity'
+  ) {
     return { provider: 'google', model: GEMINI_DEFAULT_MODEL };
+  }
   return { provider: explicit, model };
 }
 
 /**
- * Google Gemini's model when the user has picked none (the "Connect an AI"
- * screen's free path, or Settings > AI with an empty model): the FREE tier's
- * fast Flash-Lite. Measured on a free key, the newer full Flash models answered
- * a one-word request in 23 s to 3 min, Flash-Lite in seconds, and it made a
- * small change well. A pinned model id: move it when Google retires it.
+ * Google Gemini's model when the user has picked none with an API key (the
+ * "Connect an AI" screen's free path, or Settings > AI with an empty model):
+ * the FREE tier's fast Flash-Lite. Measured on a free key, the newer full
+ * Flash models answered a one-word request in 23 s to 3 min, Flash-Lite in
+ * seconds, and it made a small change well. A pinned model id: move it when
+ * Google retires it.
  */
 export const GEMINI_DEFAULT_MODEL = 'gemini-3.5-flash-lite';
 
@@ -488,24 +502,39 @@ export interface AiReadiness {
  * terminal (it signs in by itself, e.g. with a Claude subscription; our
  * assistant is off). With the OpenAI provider: the user's API key, or 'codex' =
  * OpenAI's own Codex CLI in the terminal the same way; with the xAI provider:
- * the key, or 'grok-build' = xAI's own Grok Build CLI. One setting; each value
- * means something only with its provider (effectiveBilling).
+ * the key, or 'grok-build' = xAI's own Grok Build CLI; with the Google
+ * provider: the Gemini API key, or 'antigravity' = Google's own Antigravity
+ * CLI. One setting; each value means something only with its provider
+ * (effectiveBilling).
  */
-export type AiBilling = 'key' | 'claude-code' | 'codex' | 'grok-build';
+export type AiBilling = 'key' | 'claude-code' | 'codex' | 'grok-build' | 'antigravity';
+
+/**
+ * The billings that run a terminal agent instead of the built-in assistant
+ * (Settings > AI): the provider each belongs to, and the agent's name. One
+ * entry per agent - the type wants them all.
+ */
+export const AGENT_CLI_BILLINGS: Readonly<
+  Record<Exclude<AiBilling, 'key'>, { provider: string; name: string }>
+> = {
+  'claude-code': { provider: 'anthropic', name: 'Claude Code' },
+  codex: { provider: 'openai', name: 'Codex' },
+  'grok-build': { provider: 'xai', name: 'Grok Build' },
+  antigravity: { provider: 'google', name: 'Antigravity' },
+};
 
 export function isAiBilling(v: unknown): v is AiBilling {
-  return v === 'key' || v === 'claude-code' || v === 'codex' || v === 'grok-build';
+  return v === 'key' || (typeof v === 'string' && Object.hasOwn(AGENT_CLI_BILLINGS, v));
 }
 
 /**
  * The billing actually in force: the stored value, 'key' when unset or unknown.
- * 'codex' belongs to the OpenAI provider, 'grok-build' to xAI: with any other
- * `provider` they read as 'key'.
+ * A terminal billing belongs to its agent's provider (AGENT_CLI_BILLINGS):
+ * with any other `provider` it reads as 'key'.
  */
 export function effectiveBilling(stored: unknown, provider: string): AiBilling {
   const billing: AiBilling = isAiBilling(stored) ? stored : 'key';
-  if (billing === 'codex' && provider !== 'openai') return 'key';
-  if (billing === 'grok-build' && provider !== 'xai') return 'key';
+  if (billing !== 'key' && AGENT_CLI_BILLINGS[billing].provider !== provider) return 'key';
   return billing;
 }
 
@@ -548,15 +577,16 @@ export function evaluateAiReadiness(input: {
   const { provider, billing, model, hasKey, endpoint } = input;
   const ok: AiReadiness = { ready: true, reason: '', code: 'ok' };
 
+  // A terminal agent runs instead of our assistant.
+  if (billing !== 'key' && AGENT_CLI_BILLINGS[billing].provider === provider) {
+    return {
+      ready: false,
+      code: 'agent-cli',
+      reason: `The assistant runs **${AGENT_CLI_BILLINGS[billing].name}** in its terminal (Settings > AI), so the built-in assistant is off. Pick another option there to use it.`,
+    };
+  }
+
   if (provider === 'anthropic') {
-    if (billing === 'claude-code') {
-      return {
-        ready: false,
-        code: 'agent-cli',
-        reason:
-          'The assistant runs **Claude Code** in its terminal (Settings > AI), so the built-in assistant is off. Pick another option there to use it.',
-      };
-    }
     return hasKey
       ? ok
       : {
@@ -565,27 +595,6 @@ export function evaluateAiReadiness(input: {
           reason:
             'No API key saved. Open **Settings** > **AI**, choose "Use my own API key", and paste your key.',
         };
-  }
-
-  // OpenAI's own Codex in the terminal instead of our assistant (like
-  // 'claude-code' above).
-  if (provider === 'openai' && billing === 'codex') {
-    return {
-      ready: false,
-      code: 'agent-cli',
-      reason:
-        'The assistant runs **Codex** in its terminal (Settings > AI), so the built-in assistant is off. Pick another option there to use it.',
-    };
-  }
-
-  // xAI's own Grok Build in the terminal (like 'codex' above).
-  if (provider === 'xai' && billing === 'grok-build') {
-    return {
-      ready: false,
-      code: 'agent-cli',
-      reason:
-        'The assistant runs **Grok Build** in its terminal (Settings > AI), so the built-in assistant is off. Pick another option there to use it.',
-    };
   }
 
   // The openai-compatible providers: ollama (local), ollama-cloud, openrouter,
@@ -632,7 +641,7 @@ export function evaluateAiReadiness(input: {
  * Names the free options so the way out is obvious.
  */
 export const AI_PRO_REQUIRED_REASON =
-  'This AI option is a **Tweakable Pro** feature. Without Pro, the assistant can use **OpenAI** (an API key, or the Codex terminal with a ChatGPT plan), **Claude** with an API key, **Google Gemini**, or **xAI** through the Grok Build terminal with an X Subscription: pick one in **Settings** > **AI**, or register your Pro serial in **Settings** > **License**.';
+  'This AI option is a **Tweakable Pro** feature. Without Pro, the assistant can use **OpenAI** (an API key, or the Codex terminal with a ChatGPT plan), **Claude** with an API key, **Google Gemini** (an API key, or the Antigravity terminal with a Google account), or **xAI** through the Grok Build terminal with an X Subscription: pick one in **Settings** > **AI**, or register your Pro serial in **Settings** > **License**.';
 
 export function readinessSettingsMessage(code: AiReadinessCode): string {
   switch (code) {

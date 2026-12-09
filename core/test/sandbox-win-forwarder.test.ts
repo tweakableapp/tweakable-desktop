@@ -43,7 +43,8 @@ import {
   winRunViaPowerShell,
   winShimPath,
 } from '../src/sandbox.ts';
-import { startCallbackRelay } from '../src/callback-relay.ts';
+import { startCallbackRelay, type CallbackRelay } from '../src/callback-relay.ts';
+import { removeDir } from './helpers.ts';
 import { computeScope } from '../src/containment.ts';
 import { nodeInvocation, resolveNodeRuntime } from '../src/node-runtime.ts';
 import {
@@ -105,9 +106,13 @@ function collect(p: ChildProcess): { out: () => string; exit: Promise<number | n
   return { out: () => out, exit: new Promise((r) => p.on('exit', (c) => r(c))) };
 }
 
-function tmpWork(t: { after: (fn: () => void) => void }, prefix: string): string {
+/**
+ * A temp work folder for one test, removed after it (with retries: the cage
+ * holds it for a moment after its program exits).
+ */
+function tmpWork(t: { after: (fn: () => Promise<void>) => void }, prefix: string): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => removeDir(dir));
   return dir;
 }
 
@@ -528,7 +533,10 @@ setTimeout(() => process.exit(0), 8000);
   const child = spawn(argv.file, argv.args, { cwd: work, stdio: ['ignore', 'pipe', 'pipe'] });
   const run = collect(child);
   // The cage holds the folder: the program must be gone before tmpWork removes
-  // it.
+  // it. The relay is closed here too, not in an after-hook: a hook that throws
+  // skips the later ones, and a relay left open keeps this file's process
+  // alive (the test runner then waits for it forever).
+  let relay: CallbackRelay | undefined;
   try {
     for (let i = 0; i < 100 && !fs.existsSync(portFile); i++)
       await new Promise((res) => setTimeout(res, 50));
@@ -548,8 +556,7 @@ setTimeout(() => process.exit(0), 8000);
       c.on('error', (e) => res((e as NodeJS.ErrnoException).code ?? 'error'));
     });
     assert.notEqual(direct, 'answered', 'the host must not reach the caged listener directly');
-    const relay = await startCallbackRelay(port, inbound!, undefined, { ipv6Only: true });
-    t.after(() => relay.close());
+    relay = await startCallbackRelay(port, inbound!, undefined, { ipv6Only: true });
     const reply = await new Promise<string>((res, rej) => {
       const c = net.connect(port, '::1');
       let got = '';
@@ -564,6 +571,7 @@ setTimeout(() => process.exit(0), 8000);
     assert.match(reply, /Location: https:\/\/example\.com\/ok\?u=%2Fcallback%3Fcode%3Dabc/);
     assert.equal(await run.exit, 0, run.out());
   } finally {
+    relay?.close();
     child.kill();
     await run.exit;
   }

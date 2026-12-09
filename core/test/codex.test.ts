@@ -43,6 +43,8 @@ import {
   codexSignInKey,
   codexSignInPrompt,
   codexSignedIn,
+  CODEX_READY_AFTER_ENTER_MS,
+  watchCodexSignInEnd,
   codexTrustRoot,
   findCodexBinary,
   isCodexModelArg,
@@ -207,7 +209,7 @@ test('codexLaunchArgs: no daemon, our cage instead of its own, settings as overr
   for (const kept of ['image_generation', 'multi_agent', 'computer_use']) {
     assert.ok(!overrides.some((o) => o.startsWith(`features.${kept}=`)), kept);
   }
-  // The dead switch (removed from Codex 0.166.0) is gone.
+  // No worktrees switch: Codex 0.166.0 has no such feature.
   assert.ok(!overrides.some((o) => o.startsWith('features.worktrees')));
   // ADDED instructions, never the replacing model_instructions_file.
   assert.ok(!overrides.some((o) => o.startsWith('model_instructions_file')));
@@ -625,4 +627,54 @@ test('parseCodexModels: malformed entries are skipped; a non-catalog output is n
   assert.equal(parseCodexModels('{"data": []}'), null);
   assert.equal(parseCodexModels('null'), null);
   assert.deepEqual(parseCodexModels(catalog([])), []);
+});
+
+test("watchCodexSignInEnd: ready a moment after the Enter that leaves its 'Signed in' screen", (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const configDir = path.join(os.tmpdir(), 'no-such-codex-home');
+  let signedIn = false;
+  const looked: string[] = [];
+  const exists = (file: string) => {
+    looked.push(file);
+    return signedIn;
+  };
+  let ready = 0;
+  const watch = watchCodexSignInEnd(configDir, () => ready++, exists);
+
+  // Signed out: the Enter that picks a sign-in option, typed text: nothing.
+  watch.key('\r');
+  watch.key('a');
+  t.mock.timers.tick(CODEX_READY_AFTER_ENTER_MS * 2);
+  assert.equal(ready, 0);
+  assert.equal(looked[0], path.join(configDir, 'auth.json'));
+
+  // Signed in (its login file there): other keys or a paste do nothing, the
+  // Enter does - after the wait, once.
+  signedIn = true;
+  watch.key('x');
+  watch.key('\x1b[200~hello\r\x1b[201~');
+  t.mock.timers.tick(CODEX_READY_AFTER_ENTER_MS * 2);
+  assert.equal(ready, 0);
+  watch.key('\r');
+  watch.key('\r');
+  t.mock.timers.tick(CODEX_READY_AFTER_ENTER_MS - 1);
+  assert.equal(ready, 0);
+  t.mock.timers.tick(1);
+  assert.equal(ready, 1);
+  watch.key('\r');
+  t.mock.timers.tick(CODEX_READY_AFTER_ENTER_MS * 2);
+  assert.equal(ready, 1, 'only once');
+
+  // Stopped (the session ended) before or during the wait: never.
+  const stopped = watchCodexSignInEnd(
+    configDir,
+    () => ready++,
+    () => true,
+  );
+  stopped.key('\r');
+  stopped.stop();
+  t.mock.timers.tick(CODEX_READY_AFTER_ENTER_MS * 2);
+  stopped.key('\r');
+  t.mock.timers.tick(CODEX_READY_AFTER_ENTER_MS * 2);
+  assert.equal(ready, 1);
 });

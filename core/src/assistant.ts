@@ -158,6 +158,12 @@ const CLAUDE_CODE_WINDOWS_FILE = path.join(
 // write the setter's content out of the cage. Re-exported for
 // assistant-actions.ts, which takes them from this module.
 import { agentCliInstructions } from './agent-cli';
+import {
+  antigravityAppInstructionsNote,
+  antigravitySessionRules,
+  antigravitySessionRulesMaxBytes,
+  type AntigravitySessionRules,
+} from './antigravity';
 import { appLogPrompt } from './app-log-file';
 import {
   APP_INSTRUCTIONS_FILENAME,
@@ -228,6 +234,27 @@ export function readCodexInstructions(): string {
  */
 export function readGrokInstructions(): string {
   return readAgentCliInstructions({ terminal: 'Grok Build terminal', vendor: 'xAI' });
+}
+
+/**
+ * Antigravity's own part, appended: how it runs commands in this app (our
+ * command tool - antigravity.ts ANTIGRAVITY_COMMAND_TOOL - instead of its
+ * built-in one, and its tools our hook turns off).
+ */
+const ANTIGRAVITY_INSTRUCTIONS_FILE = path.join(
+  __dirname,
+  '..',
+  'assets',
+  'antigravity-instructions.md',
+);
+
+export function readAntigravityInstructions(): string {
+  const text = readAgentCliInstructions({ terminal: 'Antigravity terminal', vendor: 'Google' });
+  try {
+    return `${text}\n\n${fs.readFileSync(ANTIGRAVITY_INSTRUCTIONS_FILE, 'utf8').trim()}`;
+  } catch {
+    return text;
+  }
 }
 const AGENT_CLI_FALLBACK =
   'You are the assistant of a malleable app in Tweakable: the user reshapes it by asking you. ' +
@@ -356,6 +383,42 @@ export function buildGrokPrompt(
   repro = '',
 ): string {
   return buildCodexPrompt(appDir, applyMode, grants, appLogFile, repro, readGrokInstructions());
+}
+
+/**
+ * Antigravity's rules, as its two global rules files (antigravity.ts
+ * antigravityRulesFilePath + antigravitySessionRulesFilePath - it has no flag
+ * that appends a prompt): the Antigravity contract in the first, and in the
+ * second the layers Codex gets as one text - without the app's AGENTS.md,
+ * which Antigravity reads from the app folder itself. Two files because it
+ * cuts each one at a fixed size without a word, and drops a whole file once
+ * all of them pass its budget: the second file is fitted to what is left
+ * (antigravitySessionRules), with a note when the app's own AGENTS.md is
+ * longer than Antigravity reads. Built at each start; an apply-mode change
+ * during its session reaches it through its prompt hook, as Claude Code's.
+ */
+export function buildAntigravityRules(
+  appDir: string,
+  applyMode: ApplyMode,
+  grants: string[],
+  appLogFile = '',
+  repro = '',
+): { contract: string; session: AntigravitySessionRules } {
+  const contract = readAntigravityInstructions();
+  const { imports } = readAppInstructionsForPrompt(appDir, grants, os.homedir());
+  const session = antigravitySessionRules(
+    [
+      applyModeContext(applyMode),
+      techLevelPrompt(readConfig().assistantTechLevel),
+      antigravityAppInstructionsNote(readAppInstructions(appDir)),
+      sharedFoldersPrompt(grants),
+      appLogPrompt(appLogFile),
+      repro,
+    ],
+    imports,
+    antigravitySessionRulesMaxBytes(Buffer.byteLength(contract, 'utf8')),
+  );
+  return { contract, session };
 }
 
 /**
@@ -1322,8 +1385,13 @@ export async function connectWithKey(
   // The model the saved setup will use: the stored per-provider choice when
   // there is one (a user coming back here), else the default (Claude's, or
   // GEMINI_DEFAULT_MODEL) - a Claude Code alias made a real id, as the chat
-  // will (claudeModelFor).
-  const saved = resolveProviderModel({ ...readConfig(), aiProvider: provider }).model;
+  // will (claudeModelFor). Read as the key billing this connects: an empty
+  // Google model left by the Antigravity terminal is the default too.
+  const saved = resolveProviderModel({
+    ...readConfig(),
+    aiProvider: provider,
+    aiBilling: 'key',
+  }).model;
   const probe = await probeModel({
     provider,
     model: google ? saved : await claudeModelFor(saved, baseURL, key),

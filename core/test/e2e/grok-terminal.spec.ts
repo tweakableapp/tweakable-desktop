@@ -42,7 +42,7 @@
 // - nothing there becomes a pending change (a Stop in hot mode would apply it).
 //==============================================================================
 
-import { test, expect, type ElectronApplication, type Browser, type Page } from '@playwright/test';
+import { test, expect, type ElectronApplication, type Browser } from '@playwright/test';
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -50,10 +50,7 @@ import cp from 'node:child_process';
 import {
   launchCore,
   collectOutput,
-  assistantPage,
   freePort,
-  connectAppPage,
-  visibleWindowCount,
   poll,
   closeCore,
   chooseAiProvider,
@@ -61,8 +58,14 @@ import {
   stagedAppDir,
   removeHome,
   CORE_DIR,
+  applyState,
+  typeInTerminal,
+  terminalReady,
+  stubOpenExternal,
+  coreDataRoot,
+  openAssistant,
+  showAiSettings,
 } from './core-harness';
-import { tweakableDataRoot } from '../../src/app-location';
 import {
   GROK_DISALLOWED_TOOLS,
   GROK_HOOK_EVENTS,
@@ -79,21 +82,9 @@ import {
   currentGrokPlatform,
   tomlBasicString,
 } from '../../src/grok';
+import { SIGN_IN_OPEN_INTERVAL_MS } from '../../src/agent-cli';
 
 const win = process.platform === 'win32';
-
-/**
- * The data root of a core launched with HOME = `home` (app-location.ts
- * tweakableDataRoot): Windows' follows LOCALAPPDATA, which the harness points
- * into the test's home too (core-harness.ts coreLaunchEnv) - never the
- * machine's real one.
- */
-function coreDataRoot(home: string): string {
-  const env = win
-    ? { ...process.env, LOCALAPPDATA: path.join(home, 'AppData', 'Local') }
-    : process.env;
-  return tweakableDataRoot(process.platform, env, home);
-}
 
 /**
  * Where the fake's `escape` command tries to write: outside the cage (Windows:
@@ -165,8 +156,11 @@ exec node "$(dirname "$0")/fake-grok.cjs" "$@"
  *     device-code page, recording the exit code;
  *   callback - listen on a random port, hand $BROWSER xAI's browser sign-in
  *     page with that port as its redirect, and answer whatever reaches it;
- *   bind - try to listen on an ephemeral port, then on a fixed one;
+ *   bind <port> - try to listen on an ephemeral port, then on <port> (one
+ *     free on this machine);
  *   escape - try to write OUTSIDE the cage (ESCAPE_FILE);
+ *   kill - start a command in a process group of its own (as agents do),
+ *     then stop it;
  *   a number - exit with that code.
  */
 const FAKE_GROK_JS = `
@@ -243,13 +237,29 @@ async function run(line) {
       redirect + '&state=fake&referrer=grok-build';
     log({ cmd: word, port, status: browse(url) });
   } else if (word === 'bind') {
-    log({ cmd: word, results: [await tryBind(0), await tryBind(8099)] });
+    log({ cmd: word, results: [await tryBind(0), await tryBind(Number(rest))] });
   } else if (word === 'escape') {
     let r = 'DENIED';
     try {
       fs.writeFileSync(${JSON.stringify(ESCAPE_FILE)}, 'x');
       r = 'ALLOWED';
     } catch {}
+    log({ cmd: word, result: r });
+  } else if (word === 'kill') {
+    const windows = process.platform === 'win32';
+    const child = cp.spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], {
+      detached: !windows,
+      stdio: 'ignore',
+    });
+    const ended = new Promise((done) => child.on('exit', () => done('KILLED')));
+    await new Promise((done) => child.on('spawn', done));
+    let r;
+    try {
+      process.kill(windows ? child.pid : -child.pid, 'SIGKILL');
+      r = await Promise.race([ended, new Promise((done) => setTimeout(done, 5000, 'ALIVE'))]);
+    } catch (e) {
+      r = 'REFUSED-' + e.code;
+    }
     log({ cmd: word, result: r });
   } else if (/^[0-9]+$/.test(word)) {
     process.exit(Number(word));
@@ -333,8 +343,6 @@ type LogEntry = {
   result?: string;
 };
 
-type ApplyState = { pending: boolean; count: number; applying: boolean; terminalBusy: boolean };
-
 type Bridge = {
   assistant: { getConfig(): Promise<{ model: string; effort: string; provider: string }> };
 };
@@ -366,32 +374,6 @@ function installFakeGrok(installDir: string): string {
   if (r.status !== 0)
     throw new Error(`could not compile the fake grok.exe: ${r.stdout}${r.stderr}`);
   return bin;
-}
-
-/**
- * Past the app's welcome dialog into the assistant, which a fresh install
- * opens on the "Connect an AI" screen.
- */
-async function openAssistant(app: ElectronApplication, debugPort: number) {
-  const conn = await connectAppPage(debugPort);
-  const welcome = conn.page.getByRole('dialog');
-  await expect(welcome).toBeVisible({ timeout: 15_000 });
-  await welcome.locator('.ui-btn:not(.assistant)').click(); // "Explore first"
-  await conn.page.locator('.tb-assistant').click({ timeout: 15_000 });
-  expect(await poll(async () => (await visibleWindowCount(app)) >= 1, 15_000)).toBe(true);
-  const assistant: Page = await assistantPage(app);
-  return { browser: conn.browser, assistant };
-}
-
-/**
- * The assistant's Settings > AI.
- */
-async function showAiSettings(assistant: Page) {
-  await assistant.locator('button.a-icon[aria-label="Settings"]').click();
-  await assistant.locator('.a-set-nav-item').filter({ hasText: /^AI$/ }).click();
-  const settings = assistant.locator('.a-settings').first();
-  await expect(settings).toBeVisible();
-  return settings;
 }
 
 /**
@@ -504,11 +486,7 @@ test('Grok Build terminal: Settings > AI > xAI runs Grok caged in the app folder
     const dataRoot = path.dirname(gx.configDir);
     const loginRecord = (kind: string, n: number) =>
       path.join(dataRoot, `fake-login-${kind}-${n}.txt`);
-    const typeLine = async (line: string) => {
-      await assistant.locator('.a-term .xterm').click();
-      await assistant.keyboard.type(line);
-      await assistant.keyboard.press('Enter');
-    };
+    const typeLine = (line: string) => typeInTerminal(assistant, line);
     await assistant.getByRole('button', { name: 'New conversation' }).click();
     await expect(card).toHaveCount(0);
     await expect(assistant.locator('.a-term[data-running="true"]')).toHaveCount(1, {
@@ -563,7 +541,7 @@ test('Grok Build terminal: Settings > AI > xAI runs Grok caged in the app folder
     await expect(assistant.locator('.a-term-warn')).toHaveCount(0);
 
     // Not ready for a pasted request until its prompt is up (SessionStart).
-    const ready = (r: boolean) => assistant.locator(`.a-term[data-ready="${r}"]`);
+    const ready = (r: boolean) => terminalReady(assistant, r);
     await expect(ready(false)).toHaveCount(1);
 
     // The app folder trusted in its store before the start (no "Do you trust
@@ -623,8 +601,8 @@ test('Grok Build terminal: Settings > AI > xAI runs Grok caged in the app folder
     } else if (win) {
       // Windows: the hook channel through a pipe (into the AppContainer), the
       // profile folders in the run scratch, and the AppContainer's own temp
-      // folder there created before the start (grok.ts grokWinTempDir - else
-      // every tool call fails).
+      // folder there created before the start (agent-cli.ts agentWinTempDir -
+      // else every tool call fails).
       expect(env).toMatch(/^TWEAKABLE_HOOK_SOCKET=\\\\\.\\pipe\\.+$/m);
       const scratch = /^HOME=(.*)$/m.exec(env)?.[1] ?? '';
       expect(env).toContain(`\nUSERPROFILE=${scratch}\n`);
@@ -698,22 +676,14 @@ test('Grok Build terminal: Settings > AI > xAI runs Grok caged in the app folder
     const send = async (line: string): Promise<LogEntry> => {
       const word = line.split(' ')[0];
       const before = entries().filter((e) => e.cmd === word).length;
-      await assistant.locator('.a-term .xterm').click();
-      await assistant.keyboard.type(line);
-      await assistant.keyboard.press('Enter');
+      await typeInTerminal(assistant, line);
       expect(
         await poll(async () => entries().filter((e) => e.cmd === word).length > before, 15_000),
         `the fake ran "${line}"` + dump(),
       ).toBe(true);
       return entries().filter((e) => e.cmd === word)[before];
     };
-    const state = () =>
-      assistant.evaluate(
-        () =>
-          (
-            window as unknown as { shell: { getApplyState: () => Promise<ApplyState> } }
-          ).shell.getApplyState() as Promise<ApplyState>,
-      );
+    const state = () => applyState(assistant);
     const busy = async (want: boolean, why: string) =>
       expect(
         await poll(async () => (await state()).terminalBusy === want, 15_000),
@@ -736,7 +706,10 @@ test('Grok Build terminal: Settings > AI > xAI runs Grok caged in the app folder
     fs.rmSync(ESCAPE_FILE, { force: true });
     expect((await send('escape')).result).toBe('DENIED');
     expect(fs.existsSync(ESCAPE_FILE)).toBe(false);
-    expect((await send('bind')).results).toEqual(
+    // It can stop a command it started, in that command's own process group
+    // (macOS: its cage's signal rule, agent-cli.ts macAgentProfileOpts).
+    expect((await send('kill')).result).toBe('KILLED');
+    expect((await send(`bind ${await freePort()}`)).results).toEqual(
       mac
         ? ['BIND-EPERM', 'BIND-EPERM']
         : win
@@ -805,15 +778,7 @@ test('Grok Build terminal: Settings > AI > xAI runs Grok caged in the app folder
     // (macOS: Grok opens the browser itself, outside the cage - the launcher is
     // still guarded.) The real shell.openExternal is stubbed so the test opens
     // no browser.
-    await app.evaluate(({ shell }) => {
-      const g = globalThis as unknown as { fakeOpened: string[] };
-      g.fakeOpened = [];
-      shell.openExternal = async (url: string) => {
-        g.fakeOpened.push(url);
-      };
-    });
-    const opened = () =>
-      app.evaluate(() => (globalThis as unknown as { fakeOpened: string[] }).fakeOpened);
+    const opened = await stubOpenExternal(app);
     expect((await send('browsebad')).status).toBe(1);
     if (!mac) {
       const signIn = await send('callback');
@@ -823,8 +788,8 @@ test('Grok Build terminal: Settings > AI > xAI runs Grok caged in the app folder
       const host = win ? '[::1]' : '127.0.0.1';
       const callback = await fetch(`http://${host}:${signIn.port}/callback?code=c1&state=fake`);
       expect(await callback.text()).toBe('fake grok callback /callback?code=c1&state=fake');
-      // (The core opens at most one sign-in page every 3 s.)
-      await new Promise((r) => setTimeout(r, 3200));
+      // (The core opens at most one sign-in page per SIGN_IN_OPEN_INTERVAL_MS.)
+      await new Promise((r) => setTimeout(r, SIGN_IN_OPEN_INTERVAL_MS + 200));
     }
     const before = (await opened()).length;
     expect((await send('device')).status).toBe(0);
@@ -837,7 +802,7 @@ test('Grok Build terminal: Settings > AI > xAI runs Grok caged in the app folder
     // Windows: Grok ignores $BROWSER there and shows only its code - the core
     // reads it off the screen and opens xAI's device page itself, once
     // (grok.ts grokDeviceCodeWatcher). Elsewhere its $BROWSER does that.
-    await new Promise((r) => setTimeout(r, 3200));
+    await new Promise((r) => setTimeout(r, SIGN_IN_OPEN_INTERVAL_MS + 200));
     await send('signinscreen');
     await send('signinscreen');
     if (win) {
@@ -855,9 +820,7 @@ test('Grok Build terminal: Settings > AI > xAI runs Grok caged in the app folder
     // with the hook file rewritten (an edit by the agent does not survive).
     fs.writeFileSync(grokHookFilePath(gx.configDir), '{"hooks": {}}\n');
     fs.rmSync(rec('args.json'));
-    await assistant.locator('.a-term .xterm').click();
-    await assistant.keyboard.type('0');
-    await assistant.keyboard.press('Enter');
+    await typeInTerminal(assistant, '0');
     await expect(assistant.locator('.a-term-start')).toHaveText('Start Grok Build', {
       timeout: 15_000,
     });
@@ -891,9 +854,7 @@ test('Grok Build terminal: Settings > AI > xAI runs Grok caged in the app folder
     // picker closed, and a fresh session starts); then a clean exit.
     expect((await send('start')).status).toBe(0);
     await expect(ready(true)).toHaveCount(1, { timeout: 15_000 });
-    await assistant.locator('.a-term .xterm').click();
-    await assistant.keyboard.type('0');
-    await assistant.keyboard.press('Enter');
+    await typeInTerminal(assistant, '0');
     await expect(assistant.locator('.a-term-start')).toHaveText('Start Grok Build', {
       timeout: 15_000,
     });

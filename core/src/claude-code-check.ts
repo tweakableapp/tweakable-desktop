@@ -22,13 +22,12 @@ import {
   CLAUDE_AGENT_VIEW_SWITCH,
   CLAUDE_OFF_TOOLS,
   claudeLaunchArgs,
-  WIN_FORWARDER_FAILURE,
 } from './claude-code';
 import {
   CHECK_PROMPT,
   CHECK_REPLY,
   judgeCheck,
-  runCheckProcess,
+  runCheckLaunch,
   startFakeApi,
   type CheckLaunch,
   type CheckResult,
@@ -217,14 +216,6 @@ export interface CheckOptions {
 }
 
 /**
- * Windows: a start whose in-cage forwarder lost its loopback port (the helper
- * exits 8 before Claude Code runs - claude-code.ts WIN_FORWARDER_FAILURE) says
- * nothing about the version: launched again (with another port), at most this
- * many times.
- */
-const FORWARDER_ATTEMPTS = 3;
-
-/**
  * The agent view probe ends at once when refused (~0.15 s); a version that
  * instead starts the background session is cut off here.
  */
@@ -245,26 +236,14 @@ export async function checkClaudeCode(opts: CheckOptions): Promise<CheckResult> 
       ANTHROPIC_API_KEY: 'sk-ant-tweakable-check',
     };
     // One caged run (Windows: started again when its forwarder lost its port).
-    const run = async (args: string[], timeoutMs: number) => {
-      let result = { code: null as number | null, output: '' };
-      for (let attempt = 1; attempt <= FORWARDER_ATTEMPTS; attempt++) {
-        let cmd: CheckLaunch;
-        try {
-          cmd = await opts.launch(opts.binary, args, env, api.port);
-        } catch (err) {
-          return { error: `could not prepare the sandbox: ${String(err)}` };
-        }
-        try {
-          result = await runCheckProcess(cmd, opts.cwd, timeoutMs);
-        } finally {
-          cmd.cleanup?.();
-        }
-        if (!(result.code === 8 && result.output.includes(WIN_FORWARDER_FAILURE))) break;
-      }
-      return result;
-    };
+    const run = (args: string[], timeoutMs: number) =>
+      runCheckLaunch({
+        launch: () => opts.launch(opts.binary, args, env, api.port),
+        cwd: opts.cwd,
+        timeoutMs,
+      });
     const main = await run([...launchArgs, '-p', CHECK_PROMPT], opts.timeoutMs ?? 90_000);
-    if ('error' in main) return { ok: false, detail: main.error };
+    if (main.error) return { ok: false, detail: main.error };
     const verdict = judgeCheck({
       ...main,
       bodies: api.bodies,
@@ -281,7 +260,7 @@ export async function checkClaudeCode(opts: CheckOptions): Promise<CheckResult> 
       [...launchArgs, ...CLAUDE_AGENT_VIEW_PROBE],
       Math.min(opts.timeoutMs ?? PROBE_TIMEOUT_MS, PROBE_TIMEOUT_MS),
     );
-    if ('error' in probe) return { ok: false, detail: probe.error };
+    if (probe.error) return { ok: false, detail: probe.error };
     const bg = judgeAgentViewProbe(probe);
     if (!bg.ok) return bg;
     return {

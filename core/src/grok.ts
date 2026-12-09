@@ -26,7 +26,7 @@
 // the cage there - GROK_LOGIN_ARGS) and Windows (the AppContainer helper + the
 // egress broker, as Claude Code; it signs in INSIDE the cage there - a token
 // written outside gets an owner-only ACL the cage cannot read - and its temp
-// folder must exist first: grokWinTempDir).
+// folder must exist first: agent-cli.ts agentWinTempDir).
 //==============================================================================
 
 import fs from 'node:fs';
@@ -35,14 +35,20 @@ import type { TurnSignal } from './agent-turn';
 import type { ContainmentScope } from './containment';
 import {
   agentCageEnv,
+  fileOrNull,
   linuxAgentCageScope,
   loopbackRedirectPort,
   macAgentCageScope,
   moveLoginFile,
+  plainHttpsUrl,
   removeStaleLoginDirs,
+  winAgentCageScope,
+  withVendorHosts,
 } from './agent-cli';
 import { stripTerminalEscapes } from './agent-prompts';
 import { hookExecCommand } from './agent-hooks';
+import type { NodeInvocation } from './node-runtime';
+import { writeFileBelow } from './atomic-file';
 
 /**
  * The pinned Grok Build version (xAI's `stable` channel, x.ai/cli/stable): the
@@ -165,13 +171,7 @@ export function grokBinaryPath(installDir: string, plat: GrokPlatform): string {
  * The installed binary for this machine, or null when it is not installed.
  */
 export function findGrokBinary(installDir: string, plat: GrokPlatform | null): string | null {
-  if (!plat) return null;
-  const bin = grokBinaryPath(installDir, plat);
-  try {
-    return fs.statSync(bin).isFile() ? bin : null;
-  } catch {
-    return null;
-  }
+  return plat ? fileOrNull(grokBinaryPath(installDir, plat)) : null;
 }
 
 // ---- Download ---------------------------------------------------------------
@@ -250,9 +250,9 @@ export function isGrokOverrideEnv(name: string): boolean {
 
 /**
  * Grok features turned OFF by env (Grok's precedence: GROK_* env wins over
- * every config.toml layer; docs/grok-build-terminal.md section 4). Every name
- * is checked against the binary in the version test - a rename would
- * otherwise go unnoticed (grok inspect reads back only the compat switches).
+ * every config.toml layer). Every name is checked against the binary in the
+ * version test - a rename would otherwise go unnoticed (grok inspect reads
+ * back only the compat switches).
  *   GROK_{CLAUDE,CURSOR,CODEX}_*_ENABLED=0: it would load Claude Code's,
  *     Cursor's and Codex's agents / hooks / MCP servers / rules / skills, and
  *     list their sessions (on by default). Not enough on its own: the HOME
@@ -391,8 +391,6 @@ export function grokHookFilePath(configDir: string): string {
   return path.join(configDir, 'hooks', GROK_HOOK_FILE);
 }
 
-type NodeInvocationLike = { file: string; prefixArgs: string[]; env: Record<string, string> };
-
 /**
  * One handler of the hook file: the bundled node running the hook program, in
  * Grok's EXEC form (`command` + `args`: started directly, no shell, on every
@@ -403,7 +401,7 @@ type NodeInvocationLike = { file: string; prefixArgs: string[]; env: Record<stri
  * bundled node's env in the handler's `env`.
  */
 export function grokHookHandler(
-  node: NodeInvocationLike,
+  node: NodeInvocation,
   script: string,
   platform: string = process.platform,
 ): { command: string; args: string[]; env: Record<string, string> } {
@@ -439,15 +437,13 @@ export function grokHookFileText(handler: {
 }
 
 /**
- * Write the hook file (whole, replacing any edit), through a temporary file so
- * a Grok starting meanwhile never reads half of it.
+ * Write the hook file (whole, replacing any edit) in one step, so a Grok
+ * starting meanwhile never reads half of it; the agent can write its config
+ * folder, so a link on the way is refused (atomic-file.ts writeFileBelow).
  */
 export function writeGrokHookFile(configDir: string, text: string): string {
   const file = grokHookFilePath(configDir);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const temp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(temp, text);
-  fs.renameSync(temp, file);
+  writeFileBelow(configDir, file, text);
   return file;
 }
 
@@ -636,7 +632,7 @@ export function grokLaunchArgs(opts: {
 export const GROK_EGRESS_HOSTS = ['cli-chat-proxy.grok.com', 'auth.x.ai', 'api.x.ai'];
 
 export function grokEgressHosts(scopeHosts: readonly string[]): string[] {
-  return [...new Set([...scopeHosts, ...GROK_EGRESS_HOSTS])];
+  return withVendorHosts(scopeHosts, GROK_EGRESS_HOSTS);
 }
 
 export function grokCageScope(
@@ -660,27 +656,7 @@ export function grokWinCageScope(
   base: ContainmentScope,
   extra: { installDir: string; configDir: string; extraRead?: string[] },
 ): ContainmentScope {
-  const dedupe = (a: string[]) => [...new Set(a)];
-  return {
-    ...base,
-    read: dedupe([...base.read, extra.installDir, extra.configDir, ...(extra.extraRead ?? [])]),
-    write: dedupe([...base.write, extra.configDir]),
-    hosts: grokEgressHosts(base.hosts),
-  };
-}
-
-/**
- * Windows: the temp folder Grok uses in the AppContainer. Its per-session
- * folder is a hard-coded /tmp\sessions\<id> (the drive root: denied in the
- * cage), so it falls back to the system temp folder, which in an AppContainer
- * is %LOCALAPPDATA%\Packages\<profile>\AC\Temp - and the cage points
- * LOCALAPPDATA into the run scratch, where it does not exist: then EVERY tool
- * call fails ("workspace session not found"; measured 1.0.96 + 1.0.97). The
- * core creates it before each start (`profile` = sandbox.ts winProfileName of
- * the cage scope).
- */
-export function grokWinTempDir(scratchDir: string, profile: string): string {
-  return path.join(scratchDir, 'AppData', 'Local', 'Packages', profile, 'AC', 'Temp');
+  return winAgentCageScope(base, { ...extra, hosts: grokEgressHosts(base.hosts) });
 }
 
 /**
@@ -732,9 +708,8 @@ export function grokMacZshrc(developerBin: string): string {
  * its path.
  */
 export function writeGrokMacZshrc(scratchDir: string, developerBin: string): string {
-  fs.mkdirSync(scratchDir, { recursive: true });
   const file = path.join(scratchDir, GROK_MAC_ZSHRC);
-  fs.writeFileSync(file, grokMacZshrc(developerBin));
+  writeFileBelow(scratchDir, file, grokMacZshrc(developerBin));
   return file;
 }
 
@@ -782,14 +757,8 @@ export function grokCageEnv(
  * the browser).
  */
 export function isGrokSignInUrl(raw: string): boolean {
-  if (typeof raw !== 'string' || raw.length > 4000) return false;
-  let u: URL;
-  try {
-    u = new URL(raw);
-  } catch {
-    return false;
-  }
-  if (u.protocol !== 'https:' || u.username || u.password || u.port !== '') return false;
+  const u = plainHttpsUrl(raw);
+  if (!u) return false;
   return (
     (u.hostname === 'auth.x.ai' && u.pathname === '/oauth2/authorize') ||
     (u.hostname === 'accounts.x.ai' && u.pathname === '/oauth2/device')

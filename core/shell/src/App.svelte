@@ -24,8 +24,14 @@
   import ConversationHistory from './ConversationHistory.svelte';
   import ProDialog from './ProDialog.svelte';
   import ScreenshotDialog from './ScreenshotDialog.svelte';
-  import { isLocalNoKey, providerLabel } from './ai-text';
-  import { grokChoiceDefaults } from './agentModels';
+  import {
+    agentCompany,
+    isLocalNoKey,
+    providerLabel,
+    TERMINAL_AGENT_FACTS,
+    TERMINAL_AGENTS,
+  } from './ai-text';
+  import { antigravityChoiceDefaults, grokChoiceDefaults } from './agentModels';
   import ClaudeAdminDialog from './ClaudeAdminDialog.svelte';
   import Settings from './Settings.svelte';
   import ChatSettings from './ChatSettings.svelte';
@@ -73,7 +79,7 @@
   } from './panel.svelte';
   import { getAssistantContext } from './context.svelte';
   import { claudeAdminFailure } from './claudeAdmin';
-  import { ai, refreshAgentStatus } from './ai.svelte';
+  import { ai, agentBridge, freeStartKind, refreshAgentStatus } from './ai.svelte';
   import type {
     ApplyMode,
     ApplyState,
@@ -1257,16 +1263,12 @@
       ai.terminalAvailable = ok;
       ai.terminalChecked = true;
       if (ok) {
-        void refreshAgentStatus('claude-code');
-        void refreshAgentStatus('codex');
-        void refreshAgentStatus('grok-build');
+        for (const agent of TERMINAL_AGENTS) void refreshAgentStatus(agent);
       }
     });
-    offs.push(window.shell.claudeCode.onChanged(
-      () => void refreshAgentStatus('claude-code'),
-    ));
-    offs.push(window.shell.codex.onChanged(() => void refreshAgentStatus('codex')));
-    offs.push(window.shell.grokBuild.onChanged(() => void refreshAgentStatus('grok-build')));
+    for (const agent of TERMINAL_AGENTS) {
+      offs.push(agentBridge(agent).onChanged(() => void refreshAgentStatus(agent)));
+    }
     // Seed the installed-apps list so the Global section appears for an
     // installed app (hidden in dev).
     void loadApps();
@@ -1533,23 +1535,13 @@
           chat.messages.length === 0)),
   );
   /**
-   * The free path on this computer: a ChatGPT account through the Codex
-   * terminal where the core offers Codex, else a free Gemini key (Windows:
-   * Codex cannot start in its cage yet). null = not known yet.
+   * The free path on this computer (ai.svelte.ts freeStartKind). null = not
+   * known yet.
    */
-  const connectFreeKind = $derived<'codex' | 'gemini' | null>(
-    !ai.terminalChecked
-      ? null
-      : !ai.terminalAvailable
-        ? 'gemini'
-        : ai.codexStatus === null
-          ? null
-          : ai.codexStatus.supported
-            ? 'codex'
-            : 'gemini',
-  );
-  const connectClaudeCode = $derived(ai.terminalAvailable && !!ai.claudeStatus?.supported);
-  const connectGrok = $derived(ai.terminalAvailable && !!ai.grokStatus?.supported);
+  const connectFreeKind = $derived(freeStartKind());
+  const connectClaudeCode = $derived(ai.terminalAvailable && !!ai.statuses['claude-code']?.supported);
+  const connectGrok = $derived(ai.terminalAvailable && !!ai.statuses['grok-build']?.supported);
+  const connectAntigravity = $derived(ai.terminalAvailable && !!ai.statuses.antigravity?.supported);
 
   /**
    * Choosing an AI anywhere (Settings > AI too, not only on that screen) ends a
@@ -1574,24 +1566,27 @@
 
   /**
    * A terminal path was picked: OpenAI's Codex (a ChatGPT account), xAI's Grok
-   * Build (an X Subscription plan) or Claude Code (a Claude plan, Pro).
-   * The panel then shows that terminal, which runs its own sign-in.
+   * Build (an X Subscription plan), Google's Antigravity (a Google account) or
+   * Claude Code (a Claude plan, Pro). The panel then shows that terminal,
+   * which runs its own sign-in.
    */
   async function connectPickTerminal(agent: TerminalAgent) {
     if (agent === 'claude-code' && !(await claudeAdminFirst(() => connectPickTerminal(agent)))) {
       return;
     }
+    // Grok Build and Antigravity start on their own default model (Settings
+    // > AI setBilling says why).
     await saveConfig(
       context,
-      agent === 'codex'
-        ? { provider: 'openai', billing: 'codex' }
-        : agent === 'grok-build'
-          ? {
-              provider: 'xai',
-              billing: 'grok-build',
-              ...grokChoiceDefaults(panel.config?.effort),
-            }
-          : { provider: 'anthropic', billing: 'claude-code' },
+      {
+        provider: TERMINAL_AGENT_FACTS[agent].provider,
+        billing: agent,
+        ...(agent === 'grok-build'
+          ? grokChoiceDefaults(panel.config?.effort)
+          : agent === 'antigravity'
+            ? antigravityChoiceDefaults(panel.config?.effort)
+            : {}),
+      },
       false,
     );
     connectRequested = false;
@@ -1676,11 +1671,7 @@
    */
   const shotRecipient = $derived(
     ai.terminalMode
-      ? ai.terminalAgent === 'codex'
-        ? 'OpenAI'
-        : ai.terminalAgent === 'grok-build'
-          ? 'xAI'
-          : 'Anthropic'
+      ? agentCompany(ai.terminalAgent)
       : isLocalNoKey(panel.config?.provider)
         ? null
         : providerLabel(context, panel.config?.provider),
@@ -1819,6 +1810,7 @@
     freeKind={connectFreeKind}
     claudeCodeAvailable={connectClaudeCode}
     grokAvailable={connectGrok}
+    antigravityAvailable={connectAntigravity}
     onPickTerminal={connectPickTerminal}
     onConnected={connectDone}
     onOpenSettings={connectOpenSettings}
@@ -1845,9 +1837,10 @@
   ongit={() => openGitDialog('chat')} />
 
 {#if ai.terminalMode}
-  <!-- Remounted when the agent changes (Claude Code / Codex / Grok Build): a
-       fresh panel for the other agent. Kept mounted (the session survives) but
-       hidden while the "Connect an AI" screen is open over it. -->
+  <!-- Remounted when the agent changes (Claude Code, Codex, Grok Build,
+       Antigravity): a fresh panel for the other agent. Kept mounted (the
+       session survives) but hidden while the "Connect an AI" screen is open
+       over it. -->
   <div class="a-term-slot" class:a-off={connectShown}>
     {#key ai.terminalAgent}
       <TerminalPanel
@@ -2002,7 +1995,8 @@
   <ProDialog
     pro={proDialog}
     terminalAvailable={ai.terminalAvailable}
-    grokAvailable={ai.terminalAvailable && !!ai.grokStatus?.supported}
+    grokAvailable={connectGrok}
+    antigravityAvailable={connectAntigravity}
     onserial={() => {
       proDialog = null;
       selectSection('license');

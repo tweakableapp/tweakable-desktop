@@ -11,8 +11,8 @@
 //
 // Under test: helperArgv (Linux), winHelperArgv (Windows), macProfile (SBPL),
 // the per-app AppContainer profile name (stable + distinct), and
-// enforcementStatus (Unconfined reads as danger). All pure string/argv
-// builders - no spawning.
+// enforcementStatus (Unconfined reads as danger). Pure string/argv builders,
+// no spawning - except one macOS kernel test of the agents' signal rule.
 //==============================================================================
 
 import assert from 'node:assert/strict';
@@ -20,6 +20,7 @@ import { test } from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
 import {
   helperArgv,
   winHelperArgv,
@@ -36,6 +37,7 @@ import {
   LANDLOCK_NET_ABI,
   LANDLOCK_UNIX_ABI,
 } from '../src/sandbox.ts';
+import { macAgentCageScope, macAgentProfileOpts } from '../src/agent-cli.ts';
 import type { ContainmentScope } from '../src/containment.ts';
 
 /**
@@ -344,6 +346,111 @@ test('macProfile network: denyTcp denies all then re-allows only the broker port
   const open = macProfile(scope);
   assert.ok(open.includes('(allow network*)'));
   assert.ok(!open.includes('(deny network*)'));
+});
+
+test('macProfile signals: itself only, unless the tree may signal its own processes', () => {
+  const plain = macProfile(scope, { denyTcp: true });
+  assert.ok(plain.includes('(allow signal (target self))'));
+  assert.ok(!plain.includes('same-sandbox'));
+  const own = macProfile(scope, { denyTcp: true, signalSameSandbox: true });
+  assert.ok(own.includes('(allow signal (target self))'));
+  assert.ok(own.includes('(allow signal (target same-sandbox))'));
+  assert.ok(!own.includes('(target children)'));
+});
+
+test('macAgentProfileOpts: one port out, the core sockets, signals inside the cage; listening on demand', () => {
+  assert.deepEqual(macAgentProfileOpts(4000, ['/tmp/hooks']), {
+    denyTcp: true,
+    allowTcpPorts: [4000],
+    allowUnix: ['/tmp/hooks'],
+    allowLoopbackListen: false,
+    signalSameSandbox: true,
+  });
+  const strict = macProfile(scope, macAgentProfileOpts(4000, ['/tmp/hooks']));
+  assert.ok(strict.includes('(allow signal (target same-sandbox))'));
+  assert.ok(strict.includes('(allow network-outbound (remote ip "localhost:4000"))'));
+  assert.ok(!strict.includes('network-bind'));
+  const listening = macProfile(scope, macAgentProfileOpts(4000, [], true));
+  assert.ok(listening.includes('network-bind'));
+  assert.ok(listening.includes('(allow signal (target same-sandbox))'));
+});
+
+test(
+  'macOS kernel: a caged agent stops the commands it started, and nothing outside its cage',
+  { skip: process.platform !== 'darwin' && 'needs Seatbelt (/usr/bin/sandbox-exec)' },
+  () => {
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tweakable-signal-')));
+    const outside = spawn('/bin/sleep', ['30'], { stdio: 'ignore' });
+    const started: number[] = [];
+    // A child in the agent's own process group, one in a group of its own (how
+    // agents start their commands), then a process outside the cage.
+    const script = [
+      'sleep 30 >/dev/null 2>&1 & a=$!',
+      'set -m; sleep 30 >/dev/null 2>&1 & b=$!; set +m',
+      'echo "pids $a $b"',
+      'kill "$a" 2>/dev/null; echo "child $?"',
+      'kill -- "-$b" 2>/dev/null; echo "group $?"',
+      'kill "$OUTSIDE" 2>/dev/null; echo "outside $?"',
+    ].join('\n');
+    const run = (opts: Parameters<typeof macConfinedArgv>[3]) => {
+      const cage = macAgentCageScope(
+        { level: 'confined', unconfined: false, read: [dir], write: [dir], hosts: [] },
+        { installDir: dir, configDir: dir, hosts: [] },
+      );
+      const c = macConfinedArgv(cage, '/bin/bash', ['-c', script], opts);
+      const r = spawnSync(c.file, c.args, {
+        cwd: dir,
+        encoding: 'utf8',
+        env: { PATH: '/usr/bin:/bin', HOME: dir, TMPDIR: dir, OUTSIDE: String(outside.pid) },
+      });
+      const answers: Record<string, string> = {};
+      for (const line of r.stdout.split('\n')) {
+        const [name, ...rest] = line.split(' ');
+        if (name === 'pids') started.push(...rest.map(Number));
+        else if (name) answers[name] = rest[0] === '0' ? 'allowed' : 'refused';
+      }
+      return answers;
+    };
+    try {
+      // An agent's profile: both of its commands stop.
+      assert.deepEqual(run(macAgentProfileOpts(9, [])), {
+        child: 'allowed',
+        group: 'allowed',
+        outside: 'refused',
+      });
+      // Why it has the rule: without it, it cannot stop its own command.
+      assert.deepEqual(run({ denyTcp: true, allowTcpPorts: [9] }), {
+        child: 'refused',
+        group: 'refused',
+        outside: 'refused',
+      });
+      assert.equal(outside.exitCode, null);
+      assert.equal(outside.signalCode, null);
+    } finally {
+      outside.kill('SIGKILL');
+      for (const pid of started) {
+        try {
+          process.kill(pid, 'SIGKILL');
+        } catch {
+          // Already stopped.
+        }
+      }
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+test('macProfile listening: no loopback listener unless asked for', () => {
+  const rule = '(allow network-bind network-inbound (local ip "localhost:*"))';
+  assert.ok(!macProfile(scope, { denyTcp: true, allowTcpPorts: [7777] }).includes(rule));
+  const listening = macProfile(scope, {
+    denyTcp: true,
+    allowTcpPorts: [7777],
+    allowLoopbackListen: true,
+  });
+  assert.ok(listening.includes(rule));
+  // Still one way out only: the listener adds no outbound rule.
+  assert.equal(listening.match(/network-outbound \(remote ip/g)?.length, 1);
 });
 
 test('macProfile SBPL-escapes quotes and backslashes in a path (no profile injection)', () => {

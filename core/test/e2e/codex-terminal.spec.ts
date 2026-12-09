@@ -44,9 +44,19 @@ import {
   poll,
   closeCore,
   stagedAppDir,
+  applyState,
+  typeInTerminal,
+  terminalReady,
+  stubOpenExternal,
 } from './core-harness';
 import { tweakableDataRoot } from '../../src/app-location';
-import { CODEX_VERSION, codexBinaryPath, codexPaths, currentCodexPlatform } from '../../src/codex';
+import {
+  CODEX_READY_AFTER_ENTER_MS,
+  CODEX_VERSION,
+  codexBinaryPath,
+  codexPaths,
+  currentCodexPlatform,
+} from '../../src/codex';
 
 /**
  * The fake agent: records its env + argv in the app folder (its cwd), shows a
@@ -55,8 +65,10 @@ import { CODEX_VERSION, codexBinaryPath, codexPaths, currentCodexPlatform } from
  * Interrupt, taken from its own `-c hooks.<Event>=[...]` argument; `browse` /
  * `browsebad` hand its $BROWSER OpenAI's sign-in page / another vendor's;
  * `bind` tries to listen on the sign-in port and on another fixed port;
- * `escape` tries to write OUTSIDE the cage (in /tmp); anything else exits with
- * that code.
+ * `escape` tries to write OUTSIDE the cage (in /tmp); `kill` starts a command
+ * and stops it; `signin` writes its login file, as Codex's own sign-in screen
+ * does (the real one then shows "Signed in" until Enter); an empty line does
+ * nothing; anything else exits with that code.
  */
 const FAKE_CODEX = `#!/bin/sh
 if [ "$1 $2 $3 $4" = '-c cli_auth_credentials_store="file" login status' ]; then
@@ -96,12 +108,16 @@ while read line; do
       done > fake-agent-bind.txt 2>&1 ;;
     escape) if printf x > /tmp/fake-tw-codex-escape.txt 2>/dev/null; then r=ALLOWED; else r=DENIED; fi
       printf '%s\\n' "$r" > fake-agent-escape.txt ;;
+    kill) sleep 30 > /dev/null 2>&1 &
+      k=$!
+      if kill "$k" 2> /dev/null; then r=KILLED; wait "$k" 2> /dev/null; else r=REFUSED; fi
+      printf '%s\\n' "$r" > fake-agent-kill.txt ;;
+    signin) printf 'token' > "$CODEX_HOME/auth.json" ;;
+    '') ;;
     *) exit "$line" ;;
   esac
 done
 `;
-
-type ApplyState = { pending: boolean; count: number; applying: boolean; terminalBusy: boolean };
 
 test('Codex terminal: Settings > AI "Codex terminal" runs Codex caged in the app folder', async () => {
   test.skip(process.platform === 'win32', 'Codex is not offered on Windows yet');
@@ -183,11 +199,7 @@ test('Codex terminal: Settings > AI "Codex terminal" runs Codex caged in the app
     const dataRoot = path.dirname(cx.configDir);
     const loginRecord = (kind: string, n: number) =>
       path.join(dataRoot, `fake-login-${kind}-${n}.txt`);
-    const typeLine = async (line: string) => {
-      await assistant.locator('.a-term .xterm').click();
-      await assistant.keyboard.type(line);
-      await assistant.keyboard.press('Enter');
-    };
+    const typeLine = (line: string) => typeInTerminal(assistant, line);
     await assistant.getByRole('button', { name: 'New conversation' }).click();
     await expect(assistant.locator('.a-term-card')).toHaveCount(0);
     await expect(assistant.locator('.a-term[data-running="true"]')).toHaveCount(1, {
@@ -241,10 +253,23 @@ test('Codex terminal: Settings > AI "Codex terminal" runs Codex caged in the app
     // Codex has no "prompt is up" event, but signed in it opens on its prompt -
     // ready at once; signed out (Linux: no auth.json) it shows its own sign-in
     // screen first - not ready, requests are held.
-    const ready = (r: boolean) => assistant.locator(`.a-term[data-ready="${r}"]`);
+    const ready = (r: boolean) => terminalReady(assistant, r);
     await expect(ready(mac), mac ? 'signed in: ready' : 'signed out: not ready').toHaveCount(1, {
       timeout: 15_000,
     });
+    if (!mac) {
+      // Linux: it signs in on its own screen in the panel - its login file
+      // comes first, then "Signed in" waits for an Enter (a paste there is
+      // dropped): still not ready; the Enter that leaves it makes it ready
+      // (codex.ts watchCodexSignInEnd).
+      const authFile = path.join(cx.configDir, 'auth.json');
+      await typeLine('signin');
+      expect(await poll(async () => fs.existsSync(authFile), 10_000), dump()).toBe(true);
+      await assistant.waitForTimeout(CODEX_READY_AFTER_ENTER_MS * 2);
+      await expect(ready(false), 'signed in, on "Signed in": not ready').toHaveCount(1);
+      await typeLine('');
+      await expect(ready(true), 'past "Signed in": ready').toHaveCount(1, { timeout: 10_000 });
+    }
 
     // Its env: its own CODEX_HOME, no OpenAI override, the hook channel, the
     // broker as its only network path, HOME / TMP in the run scratch, in its
@@ -303,19 +328,20 @@ test('Codex terminal: Settings > AI "Codex terminal" runs Codex caged in the app
     expect(argv.split('\n')).not.toContain('-m');
 
     // The cage holds: a write outside the app folder is refused.
-    const state = () =>
-      assistant.evaluate(
-        () =>
-          (
-            window as unknown as { shell: { getApplyState: () => Promise<ApplyState> } }
-          ).shell.getApplyState() as Promise<ApplyState>,
-      );
+    const state = () => applyState(assistant);
     fs.rmSync('/tmp/fake-tw-codex-escape.txt', { force: true });
     await typeLine('escape');
     const escapeFile = path.join(appDir, 'fake-agent-escape.txt');
     expect(await poll(async () => fs.existsSync(escapeFile), 10_000), dump()).toBe(true);
     expect(fs.readFileSync(escapeFile, 'utf8').trim()).toBe('DENIED');
     expect(fs.existsSync('/tmp/fake-tw-codex-escape.txt')).toBe(false);
+
+    // It can stop a command it started (macOS: its cage's signal rule,
+    // agent-cli.ts macAgentProfileOpts).
+    const killFile = path.join(appDir, 'fake-agent-kill.txt');
+    await typeLine('kill');
+    expect(await poll(async () => fs.existsSync(killFile), 10_000), dump()).toBe(true);
+    expect(fs.readFileSync(killFile, 'utf8').trim()).toBe('KILLED');
 
     // Linux: its sign-in callback port is the one fixed port it may listen on.
     // macOS: it never listens (it signs in outside the cage).
@@ -350,13 +376,7 @@ test('Codex terminal: Settings > AI "Codex terminal" runs Codex caged in the app
     // Its $BROWSER: only OpenAI's sign-in page is opened (exit 0), another
     // vendor's is refused (exit 1). The real shell.openExternal is stubbed so
     // the test opens no browser.
-    await app.evaluate(({ shell }) => {
-      const g = globalThis as unknown as { fakeOpened: string[] };
-      g.fakeOpened = [];
-      shell.openExternal = async (url: string) => {
-        g.fakeOpened.push(url);
-      };
-    });
+    const opened = await stubOpenExternal(app);
     const browseOk = path.join(appDir, 'fake-browse-ok.txt');
     const browseBad = path.join(appDir, 'fake-browse-bad.txt');
     await typeLine('browse');
@@ -364,17 +384,8 @@ test('Codex terminal: Settings > AI "Codex terminal" runs Codex caged in the app
     expect(await poll(async () => fs.existsSync(browseBad), 15_000), dump()).toBe(true);
     expect(fs.readFileSync(browseOk, 'utf8').trim()).toBe('0');
     expect(fs.readFileSync(browseBad, 'utf8').trim()).toBe('1');
-    expect(
-      await poll(
-        async () =>
-          (await app.evaluate(() => (globalThis as unknown as { fakeOpened: string[] }).fakeOpened))
-            .length === 1,
-        10_000,
-      ),
-    ).toBe(true);
-    expect(
-      (await app.evaluate(() => (globalThis as unknown as { fakeOpened: string[] }).fakeOpened))[0],
-    ).toMatch(/^https:\/\/auth\.openai\.com\/oauth\/authorize\?/);
+    expect(await poll(async () => (await opened()).length === 1, 10_000)).toBe(true);
+    expect((await opened())[0]).toMatch(/^https:\/\/auth\.openai\.com\/oauth\/authorize\?/);
 
     if (mac) {
       // macOS: signed out (its /logout removes auth.json, then quits) - the

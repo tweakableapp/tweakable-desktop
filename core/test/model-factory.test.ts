@@ -495,16 +495,18 @@ test('evaluateAiReadiness (Anthropic): the Claude Code terminal turns the built-
   assert.equal(isAiBilling('claude-code'), true);
   assert.equal(isAiBilling('codex'), true);
   assert.equal(isAiBilling('grok-build'), true);
+  assert.equal(isAiBilling('antigravity'), true);
   assert.equal(isAiBilling('key'), true);
   assert.equal(isAiBilling('terminal'), false);
   assert.equal(isAiBilling('subscription'), false);
   assert.equal(isAiBilling(undefined), false);
 });
 
-test('effectiveBilling: as stored, key when unset or unknown; codex only with OpenAI', () => {
+test('effectiveBilling: as stored, key when unset or unknown; a terminal only with its provider', () => {
   assert.equal(effectiveBilling(undefined, 'anthropic'), 'key');
   assert.equal(effectiveBilling('key', 'anthropic'), 'key');
   assert.equal(effectiveBilling('claude-code', 'anthropic'), 'claude-code');
+  assert.equal(effectiveBilling('claude-code', 'openai'), 'key');
   // Garbage (including 'subscription', not a billing mode) = unset.
   assert.equal(effectiveBilling('terminal', 'anthropic'), 'key');
   assert.equal(effectiveBilling('subscription', 'anthropic'), 'key');
@@ -512,6 +514,40 @@ test('effectiveBilling: as stored, key when unset or unknown; codex only with Op
   assert.equal(effectiveBilling('codex', 'anthropic'), 'key');
   assert.equal(effectiveBilling('grok-build', 'xai'), 'grok-build');
   assert.equal(effectiveBilling('grok-build', 'openai'), 'key');
+  assert.equal(effectiveBilling('antigravity', 'google'), 'antigravity');
+  assert.equal(effectiveBilling('antigravity', 'openai'), 'key');
+});
+
+test('Antigravity billing: the Google provider runs Antigravity in the terminal, other providers ignore it', () => {
+  for (const hasKey of [false, true]) {
+    const r = evaluateAiReadiness({
+      provider: 'google',
+      billing: 'antigravity',
+      model: '',
+      hasKey,
+      endpoint: resolveEndpoint('google'),
+    });
+    assert.equal(r.ready, false);
+    assert.equal(r.code, 'agent-cli');
+    assert.match(r.reason, /\*\*Antigravity\*\* in its terminal/);
+  }
+  // The Gemini API key is untouched by it.
+  const keyed = evaluateAiReadiness({
+    provider: 'google',
+    billing: 'key',
+    model: 'gemini-2.5-pro',
+    hasKey: true,
+    endpoint: resolveEndpoint('google'),
+  });
+  assert.equal(keyed.ready, true);
+  const elsewhere = evaluateAiReadiness({
+    provider: 'openai',
+    billing: effectiveBilling('antigravity', 'openai'),
+    model: 'gpt-5',
+    hasKey: true,
+    endpoint: resolveEndpoint('openai'),
+  });
+  assert.equal(elsewhere.ready, true);
 });
 
 test('Grok Build billing: the xAI provider runs Grok Build in the terminal, other providers ignore it', () => {
@@ -986,6 +1022,27 @@ test('resolveProviderModel: Google Gemini with no model picked uses the free Fla
     resolveProviderModel({ aiProvider: 'google', aiModels: { google: 'gemini-3.8-flash' } }),
     { provider: 'google', model: 'gemini-3.8-flash' },
   );
+  // The Antigravity terminal: an empty model stays empty (Antigravity's own
+  // default - the Gemini API's model name is not one it knows); a billing of
+  // another provider left in the config reads as the key, with its default.
+  assert.deepEqual(resolveProviderModel({ aiProvider: 'google', aiBilling: 'antigravity' }), {
+    provider: 'google',
+    model: '',
+  });
+  assert.deepEqual(
+    resolveProviderModel({
+      aiProvider: 'google',
+      aiBilling: 'antigravity',
+      aiModels: { google: 'gemini-4-hydrogen' },
+    }),
+    { provider: 'google', model: 'gemini-4-hydrogen' },
+  );
+  for (const aiBilling of ['key', 'codex', 'grok-build', undefined]) {
+    assert.deepEqual(resolveProviderModel({ aiProvider: 'google', aiBilling }), {
+      provider: 'google',
+      model: GEMINI_DEFAULT_MODEL,
+    });
+  }
   assert.deepEqual(resolveProviderModel({ aiProvider: 'openai' }), {
     provider: 'openai',
     model: '',

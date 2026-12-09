@@ -138,7 +138,7 @@ test('every list of the unpacked programs holds every local module they load at 
     'linux + mac blocks, the Windows template, the mac + Windows build checks',
   );
   const reference = lists.get('electron-builder.yml linux.asarUnpack')!;
-  for (const must of ['claude-hook', 'repro-cli', 'repro-tree-reader'])
+  for (const must of ['claude-hook', 'antigravity-mcp', 'repro-cli', 'repro-tree-reader'])
     assert.ok(reference.includes(must), `${must}.js is unpacked`);
   for (const [where, names] of lists) {
     const closure = new Set<string>();

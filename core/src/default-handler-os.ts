@@ -209,9 +209,8 @@ function windowsDefault(
   // The app's own page of Settings > Default apps (its RegisteredApplications
   // name is its ProgID - open-with-win.ts). The app the user just clicked in
   // opens it when it can: Windows brings it to the front then. Opened by this
-  // long-running background process, it stays BEHIND the app (measured on the
-  // X64 Windows VM, 2026-11-25 - a fresh `rundll32` / `explorer.exe` launch
-  // did not help either).
+  // long-running background process, it stays BEHIND the app (measured - a
+  // fresh `rundll32` / `explorer.exe` launch does not help either).
   const uri = windowsDefaultAppsUri(progId);
   if (appOpensPage) return { state, opened: true, open: uri };
   void shell.openExternal(uri);

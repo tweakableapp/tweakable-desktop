@@ -8,15 +8,26 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  agentChannelLabel,
+  agentCompany,
   agentLabel,
+  agentOfChoice,
+  agentUpdatePolicy,
+  antigravityDownloadSize,
+  antigravityMacWarning,
   billingLabel,
   billingPhrase,
   claudeAliasLabel,
   effortLabel,
+  frOf,
+  frThat,
   isLocalNoKey,
   modelPlaceholder,
   presetEndpoint,
   providerLabel,
+  TERMINAL_AGENT_FACTS,
+  TERMINAL_AGENTS,
+  terminalUnavailable,
 } from '../shell/src/ai-text.ts';
 
 const en = { t: (enLabel: string) => enLabel };
@@ -87,6 +98,10 @@ test('billingLabel / billingPhrase: the name, and the words inside "The assistan
   assert.equal(billingPhrase(en, 'codex'), 'the Codex terminal');
   assert.equal(billingLabel(en, 'grok-build'), 'The Grok Build terminal');
   assert.equal(billingPhrase(fr, 'grok-build'), 'le terminal Grok Build');
+  assert.equal(billingLabel(en, 'antigravity'), 'The Antigravity terminal');
+  assert.equal(billingLabel(fr, 'antigravity'), 'Le terminal Antigravity');
+  assert.equal(billingPhrase(en, 'antigravity'), 'the Antigravity terminal');
+  assert.equal(billingPhrase(fr, 'antigravity'), 'le terminal Antigravity');
   assert.equal(billingPhrase(en, 'key'), 'your own API key');
   assert.equal(billingPhrase(fr, 'claude-code'), 'le terminal Claude Code');
 });
@@ -103,4 +118,94 @@ test('effortLabel, claudeAliasLabel, agentLabel', () => {
   assert.equal(agentLabel('codex'), 'Codex');
   assert.equal(agentLabel('grok-build'), 'Grok Build');
   assert.equal(agentLabel('claude-code'), 'Claude Code');
+  assert.equal(agentLabel('antigravity'), 'Antigravity');
+});
+
+test('antigravityMacWarning: what its cage lets through on macOS, in both languages', () => {
+  const said = antigravityMacWarning(en);
+  assert.match(said, /^On macOS, Antigravity needs a permission the other assistants do not get/);
+  assert.match(said, /accept connections from other devices on your network/);
+  assert.match(said, /your Google sign-in for Antigravity/);
+  assert.match(said, /public Wi-Fi, or turn on “Block all incoming connections”/);
+  assert.match(said, /\(System Settings > Network > Firewall > Options\)\.$/);
+  const dit = antigravityMacWarning(fr);
+  assert.match(dit, /^Sur macOS, Antigravity a besoin d'une permission/);
+  assert.match(dit, /d'autres appareils de votre réseau/);
+  assert.match(dit, /Wi-Fi public, ou activez « Bloquer toutes les connexions entrantes »/);
+  assert.match(dit, /\(Réglages Système > Réseau > Coupe-feu > Options\)\.$/);
+});
+
+test('antigravityDownloadSize: a bare .exe on Windows, an archive elsewhere', () => {
+  assert.equal(antigravityDownloadSize(en, 'win32', 'x64'), 'about 270 MB');
+  assert.equal(antigravityDownloadSize(en, 'win32', 'arm64'), 'about 250 MB');
+  assert.equal(antigravityDownloadSize(fr, 'win32', 'x64'), 'environ 270 Mo');
+  assert.equal(antigravityDownloadSize(fr, 'win32', 'arm64'), 'environ 250 Mo');
+  for (const [platform, arch] of [
+    ['linux', 'x64'],
+    ['linux', 'arm64'],
+    ['darwin', 'arm64'],
+    ['darwin', 'x64'],
+  ]) {
+    assert.equal(
+      antigravityDownloadSize(en, platform, arch),
+      'about 100 MB, about 300 MB once unpacked',
+    );
+    assert.equal(
+      antigravityDownloadSize(fr, platform, arch),
+      'environ 100 Mo, environ 300 Mo une fois décompressé',
+    );
+  }
+});
+
+test('agentCompany: who a terminal agent sends to', () => {
+  assert.deepEqual(
+    (['claude-code', 'codex', 'grok-build', 'antigravity'] as const).map(agentCompany),
+    ['Anthropic', 'OpenAI', 'xAI', 'Google'],
+  );
+});
+
+test('frOf / frThat: the French elision before a product name that starts with a vowel', () => {
+  assert.equal(frOf('Codex'), 'de Codex');
+  assert.equal(frOf('Grok Build'), 'de Grok Build');
+  assert.equal(frOf('Antigravity'), "d'Antigravity");
+  assert.equal(frThat('Claude Code'), 'que Claude Code');
+  assert.equal(frThat('Antigravity'), "qu'Antigravity");
+});
+
+test('the terminal agents: one entry each, and the AI choice that runs each one', () => {
+  assert.deepEqual(TERMINAL_AGENTS, ['claude-code', 'codex', 'grok-build', 'antigravity']);
+  for (const agent of TERMINAL_AGENTS) {
+    const { provider } = TERMINAL_AGENT_FACTS[agent];
+    assert.ok(PROVIDERS.includes(provider), `${agent}: ${provider} is a provider`);
+    assert.equal(agentOfChoice(provider, agent), agent);
+  }
+  // An API key, nothing chosen, or a terminal billing left over from
+  // another provider: no agent.
+  assert.equal(agentOfChoice('google', 'key'), null);
+  assert.equal(agentOfChoice(undefined, undefined), null);
+  assert.equal(agentOfChoice('anthropic', 'codex'), null);
+  assert.equal(agentOfChoice('openai', 'antigravity'), null);
+});
+
+test("an agent's version texts and its not-available notice, for every agent, in both languages", () => {
+  for (const agent of TERMINAL_AGENTS) {
+    const name = agentLabel(agent);
+    for (const context of [en, fr]) {
+      assert.match(agentChannelLabel(context, agent), /:$/);
+      assert.match(
+        agentUpdatePolicy(context, agent),
+        new RegExp(`^Tweakable garde ${name} |^Tweakable keeps ${name} `),
+      );
+      assert.ok(terminalUnavailable(context, agent).includes(name));
+    }
+  }
+  assert.equal(
+    terminalUnavailable(en, 'codex'),
+    'The Codex terminal is not available on this system yet. Pick another option above to use the assistant.',
+  );
+  assert.equal(
+    terminalUnavailable(fr, 'antigravity'),
+    "Le terminal Antigravity n'est pas encore disponible sur ce système. Choisissez une autre option ci-dessus pour utiliser l'assistant.",
+  );
+  assert.equal(agentChannelLabel(en, 'grok-build'), "xAI's stable version for a week:");
 });
