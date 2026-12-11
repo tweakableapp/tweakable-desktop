@@ -41,7 +41,7 @@ import { reproReaderLaunch, REPRO_SKIP_DIRS } from '../src/app-repro.ts';
 import { ensureWinCoreGrant, helperNetnsUsable, winGuiCageUsable } from '../src/sandbox.ts';
 import { nodeInvocation, resolveNodeRuntime } from '../src/node-runtime.ts';
 import type { ContainmentScope } from '../src/containment.ts';
-import { SYMLINK_TEST } from './helpers.ts';
+import { removeDir, SYMLINK_TEST } from './helpers.ts';
 
 const WIN = process.platform === 'win32';
 const coreRoot = path.resolve(import.meta.dirname, '..');
@@ -401,9 +401,19 @@ test('the race: folders swapped for links mid-copy never leak through the caged 
   const why = cageSkip();
   if (why) return t.skip(why);
   const f = cageFixture();
-  t.after(() => fs.rmSync(f.root, { recursive: true, force: true, maxRetries: 10 }));
   const swapper = startSwapper(f.work, f.secretDir, 40);
-  t.after(() => swapper.kill());
+  // ONE hook, in this order: the swapper killed and gone before its folder is
+  // removed (a remove under a running swapper can throw on Windows, and a
+  // throwing hook skips the later ones - a swapper left alive kept the test
+  // process running forever).
+  t.after(async () => {
+    if (swapper.exitCode === null && swapper.signalCode === null) {
+      const gone = new Promise((res) => swapper.once('exit', res));
+      swapper.kill();
+      await gone;
+    }
+    await removeDir(f.root);
+  });
   // The uncaged walk under the same race, as a diagnostic only: its lstat ->
   // list window is a few microseconds, so a win is luck (rare on Windows, where
   // one swap takes several file-system calls).

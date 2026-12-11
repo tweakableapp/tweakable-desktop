@@ -33,10 +33,14 @@
 // Two smaller compatibility fixes ride along: a denied read-only look at a folder ABOVE the cage's
 // granted roots is answered from an empty stand-in folder (the "surroundings" section below), and
 // the package-identity APIs report "no package" (so Electron does not take a Store-app path).
+// A third one is opt-in (CAGE_SHIM_COMMAND_JOBS=1, set by the core for an agent CLI that needs it):
+// the cage's first program gets a job object per command it starts, so its  taskkill /PID n /T /F
+// - refused in an AppContainer - still ends that command's whole tree ("A job per command" below).
 // It is purely a COMPATIBILITY shim: it changes WHERE a pipe lives (the container's own private
-// namespace, which the container is allowed to use) and how a denial looks, never what the cage
-// permits. The pipe redirection is the same brokering Chromium's own sandbox performs for its
-// sandboxed children; here the cage is imposed from the outside, so the shim supplies it.
+// namespace, which the container is allowed to use), how a denial looks and how the cage's own
+// program ends what it started, never what the cage permits. The pipe redirection is the same
+// brokering Chromium's own sandbox performs for its sandboxed children; here the cage is imposed from
+// the outside, so the shim supplies it.
 //
 // It is injected with Microsoft Detours (native/detours, vendored) at the cage launch (sandbox-helper
 // --shim, detours-launch.cpp) and propagates itself to children through its CreateProcess hooks
@@ -415,6 +419,161 @@ static HANDLE WINAPI Hook_CreateNamedPipeA(LPCSTR name, DWORD open_mode, DWORD p
     return Real_CreateNamedPipeA(name, open_mode, pipe_mode, max_inst, out_buf, in_buf, timeout, sa);
 }
 
+// ---- A job per command (opt-in: CAGE_SHIM_COMMAND_JOBS=1 in the cage's environment) --------------
+// A caged agent CLI must be able to stop a command it started, with everything that command started.
+// On Windows the usual way is  taskkill /PID <pid> /T /F  (Claude Code's only way), which cannot work
+// in the AppContainer: taskkill is refused there, and no caged process can list the others to walk a
+// tree. So, when the core asks for it, the cage's FIRST program (the agent CLI: the one the helper
+// started, not a program a shimmed process started) puts every child it starts in a job object of its
+// own, while the child is still suspended - so everything the child starts later is in that job too,
+// orphans included. When that same program then starts  taskkill /PID <pid> /T /F  for one of those
+// children, the hook ends the child's job (the whole tree) and starts a command that does nothing and
+// exits 0 in taskkill's place. Any other taskkill call runs as it is.
+// Only the first program does it: a job per child at EVERY level would keep a node / libuv program's
+// own kill-on-close job (one job shared by all its children) from taking more than its first child - a
+// process that already has a job of its own cannot join a job another one is already in.
+// The jobs carry no limit (no kill-on-close): a child that outlives its parent still does. They nest
+// under the cage's own kill-on-close job, which still ends everything with the cage.
+
+// The mark a shimmed process leaves in every child it starts (a Detours payload), so the child's shim
+// knows it is NOT the cage's first program.
+static const GUID kStartedByShim = {
+    0x6f3b0a52, 0x8c1d, 0x4e7a, {0x9b, 0x35, 0x2a, 0x61, 0xd4, 0x0e, 0x7c, 0x19}};
+static bool g_jobs_opt_in = false;  // the core asked for command jobs in this cage: mark every child
+static bool g_command_jobs = false; // ... and this process is the cage's first program: a job per child
+
+struct CommandJob {
+    DWORD pid;      // the child's process id (kept ours by the open process handle: never reused)
+    HANDLE process; // the child (SYNCHRONIZE), to tell when it has ended
+    HANDLE job;     // its job
+};
+#define COMMAND_JOBS_MAX 512
+static CommandJob g_jobs[COMMAND_JOBS_MAX];
+static CRITICAL_SECTION g_jobs_lock;
+
+// Put the still-suspended child in a new job and remember it. A failure leaves the child as it was:
+// it runs, only without a job to end it by.
+static void command_job_add(LPPROCESS_INFORMATION pi) {
+    HANDLE job = CreateJobObjectW(NULL, NULL);
+    if (!job) {
+        log_raw("[shim] command job: CreateJobObject failed\n");
+        return;
+    }
+    HANDLE proc = NULL;
+    if (!AssignProcessToJobObject(job, pi->hProcess) ||
+        !DuplicateHandle(GetCurrentProcess(), pi->hProcess, GetCurrentProcess(), &proc, SYNCHRONIZE,
+                         FALSE, 0)) {
+        log_raw("[shim] command job: the child could not be put in its job\n");
+        CloseHandle(job);
+        return;
+    }
+    int slot = -1;
+    EnterCriticalSection(&g_jobs_lock);
+    for (int i = 0; i < COMMAND_JOBS_MAX; i++) {
+        // A child that has ended frees its slot (what it left running stays in the cage's own job).
+        if (g_jobs[i].job && WaitForSingleObject(g_jobs[i].process, 0) == WAIT_OBJECT_0) {
+            CloseHandle(g_jobs[i].process);
+            CloseHandle(g_jobs[i].job);
+            g_jobs[i].job = NULL;
+        }
+        if (!g_jobs[i].job && slot < 0) slot = i;
+    }
+    if (slot >= 0) {
+        g_jobs[slot].pid = pi->dwProcessId;
+        g_jobs[slot].process = proc;
+        g_jobs[slot].job = job;
+    }
+    LeaveCriticalSection(&g_jobs_lock);
+    if (slot < 0) {
+        log_raw("[shim] command job: the table is full\n");
+        CloseHandle(proc);
+        CloseHandle(job);
+    } else if (g_log != INVALID_HANDLE_VALUE) {
+        char b[64];
+        wsprintfA(b, "[shim] command job for pid=%lu\n", pi->dwProcessId);
+        log_raw(b);
+    }
+}
+
+// End the jobs of these children - all of them or none: false when one is not a child we hold a job
+// for (the call then runs as it is).
+static bool command_jobs_end(const DWORD *pids, int count) {
+    bool ok = true;
+    EnterCriticalSection(&g_jobs_lock);
+    HANDLE jobs[16];
+    for (int k = 0; k < count && ok; k++) {
+        jobs[k] = NULL;
+        for (int i = 0; i < COMMAND_JOBS_MAX; i++) {
+            if (g_jobs[i].job && g_jobs[i].pid == pids[k]) jobs[k] = g_jobs[i].job;
+        }
+        if (!jobs[k]) ok = false;
+    }
+    for (int k = 0; k < count && ok; k++) {
+        if (!TerminateJobObject(jobs[k], 1)) ok = false;
+    }
+    LeaveCriticalSection(&g_jobs_lock);
+    return ok;
+}
+
+// The next argument of a command line (a quoted run may hold spaces; the quotes are dropped). Returns
+// where to go on, NULL when there is none left.
+static const wchar_t *next_arg(const wchar_t *p, wchar_t *out, size_t cap) {
+    while (*p == L' ' || *p == L'\t') p++;
+    if (!*p) return NULL;
+    size_t n = 0;
+    bool quoted = false;
+    for (; *p && (quoted || (*p != L' ' && *p != L'\t')); p++) {
+        if (*p == L'"') {
+            quoted = !quoted;
+        } else if (n + 1 < cap) {
+            out[n++] = lc(*p);
+        }
+    }
+    out[n] = L'\0';
+    return p;
+}
+
+// Is this  taskkill /PID <pid> [/PID <pid>]... /T /F  (any order, / or -, any case) and nothing else?
+// The process ids go to pids (at most 16).
+static bool parse_tree_kill(LPCWSTR app, LPCWSTR cmd, DWORD *pids, int *count) {
+    wchar_t arg[MAX_PATH * 2];
+    if (!cmd) return false;
+    const wchar_t *p = next_arg(cmd, arg, MAX_PATH * 2);
+    if (!p) return false;
+    if (app) {
+        size_t n = 0;
+        for (; app[n] && n + 1 < MAX_PATH * 2; n++) arg[n] = lc(app[n]);
+        arg[n] = L'\0';
+    }
+    const wchar_t *base = arg;
+    for (const wchar_t *q = arg; *q; q++) {
+        if (*q == L'\\' || *q == L'/') base = q + 1;
+    }
+    if (wcscmp(base, L"taskkill.exe") != 0 && wcscmp(base, L"taskkill") != 0) return false;
+    bool force = false, tree = false;
+    *count = 0;
+    while ((p = next_arg(p, arg, MAX_PATH * 2)) != NULL) {
+        if (arg[0] != L'/' && arg[0] != L'-') return false;
+        if (wcscmp(arg + 1, L"f") == 0) {
+            force = true;
+        } else if (wcscmp(arg + 1, L"t") == 0) {
+            tree = true;
+        } else if (wcscmp(arg + 1, L"pid") == 0) {
+            p = next_arg(p, arg, MAX_PATH * 2);
+            if (!p || !arg[0] || *count >= 16) return false;
+            DWORD pid = 0;
+            for (const wchar_t *d = arg; *d; d++) {
+                if (*d < L'0' || *d > L'9' || pid > 400000000) return false;
+                pid = pid * 10 + (DWORD)(*d - L'0');
+            }
+            pids[(*count)++] = pid;
+        } else {
+            return false;
+        }
+    }
+    return force && tree && *count > 0;
+}
+
 // A child inherits the cage (the AppContainer token is inherited), so it hits the SAME pipe
 // restriction - it needs the shim too. It is started suspended, this DLL is added to its import table
 // (DetourUpdateProcessWithDll: the DLL loads before any of the child's own code runs), then it is
@@ -434,6 +593,13 @@ static void finish_child(LPPROCESS_INFORMATION pi, BOOL want_suspended) {
         log_raw(picked);
         log_raw("\n");
     }
+    if (g_jobs_opt_in) {
+        BYTE mark = 1;
+        if (!DetourCopyPayloadToProcess(pi->hProcess, kStartedByShim, &mark, sizeof(mark))) {
+            log_raw("[shim] the child could not be marked as started by the shim\n");
+        }
+    }
+    if (g_command_jobs) command_job_add(pi);
     if (!want_suspended) ResumeThread(pi->hThread);
 }
 
@@ -447,6 +613,23 @@ static BOOL WINAPI Hook_CreateProcessW(LPCWSTR app, LPWSTR cmd, LPSECURITY_ATTRI
         log_raw("\n");
     }
     if (!g_shim_dll[0]) return Real_CreateProcessW(app, cmd, pa, ta, inherit, flags, env, cwd, si, pi);
+    // The tree kill of a child this program holds a job for: the job is ended here, and a command
+    // that does nothing and exits 0 starts in taskkill's place ("A job per command" above).
+    wchar_t noop_app[MAX_PATH + 16];
+    wchar_t noop_cmd[MAX_PATH + 48];
+    DWORD pids[16];
+    int count = 0;
+    if (g_command_jobs && parse_tree_kill(app, cmd, pids, &count)) {
+        wchar_t sys[MAX_PATH];
+        UINT n = GetSystemDirectoryW(sys, MAX_PATH);
+        if (n > 0 && n < MAX_PATH && command_jobs_end(pids, count)) {
+            log_raw("[shim] tree kill: the command's job ended\n");
+            swprintf_s(noop_app, MAX_PATH + 16, L"%ls\\cmd.exe", sys);
+            swprintf_s(noop_cmd, MAX_PATH + 48, L"\"%ls\" /d /c exit 0", noop_app);
+            app = noop_app;
+            cmd = noop_cmd;
+        }
+    }
     if (!Real_CreateProcessW(app, cmd, pa, ta, inherit, flags | CREATE_SUSPENDED, env, cwd, si, pi)) {
         return FALSE;
     }
@@ -505,6 +688,13 @@ BOOL WINAPI DllMain(HINSTANCE self, DWORD reason, LPVOID) {
             log_raw(head);
         }
         DisableThreadLibraryCalls(self);
+        char opt[8];
+        DWORD on = GetEnvironmentVariableA("CAGE_SHIM_COMMAND_JOBS", opt, sizeof(opt));
+        g_jobs_opt_in = on == 1 && opt[0] == '1';
+        DWORD marked = 0;
+        g_command_jobs = g_jobs_opt_in && !DetourFindPayloadEx(kStartedByShim, &marked);
+        InitializeCriticalSection(&g_jobs_lock);
+        if (g_command_jobs) log_raw("[shim] command jobs: on (the cage's first program)\n");
         DetourTransactionBegin();
         DetourUpdateThread(GetCurrentThread());
         DetourAttach((PVOID *)&Real_CreateFileW, (PVOID)Hook_CreateFileW);

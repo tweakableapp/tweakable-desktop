@@ -282,7 +282,7 @@ test('claudeLaunchArgs: hook settings, user-only sources, app instructions, acce
   );
 });
 
-test('claudeLaunchArgs: one --add-dir per extra folder; main.ts passes the uploads + the run scratch', () => {
+test('claudeLaunchArgs: one --add-dir per extra folder; its start passes the uploads + the run scratch', () => {
   // Read without Claude Code's "allow?" prompt: the pasted / dropped files and
   // the run scratch (the repro screenshots + the app log - asked before each
   // read until core 1.0.401, the Mac re-check).
@@ -302,13 +302,17 @@ test('claudeLaunchArgs: one --add-dir per extra folder; main.ts passes the uploa
   ]);
   assert.equal(args.filter((a) => a === '--add-dir').length, 2);
 
-  // main.ts: the two folders go through claudeSessionFolders, whose result
-  // feeds BOTH the --add-dir list and the trust (2.1.326: an untrusted
-  // --add-dir folder opens a screen at the start).
-  const main = fs.readFileSync(path.join(import.meta.dirname, '..', 'src', 'main.ts'), 'utf8');
-  assert.match(main, /readDirs: \[uploadsDir, session\.runScratchDir\]/);
-  assert.match(main, /addDirs: folders\.addDirs/);
-  assert.match(main, /writeClaudeTrust\(dirs\.configDir, folders\.trusted\)/);
+  // Its start (terminal-agents.ts prepareClaudeStart): the two folders go
+  // through claudeSessionFolders, whose result feeds BOTH the --add-dir list
+  // and the trust (2.1.326: an untrusted --add-dir folder opens a screen at
+  // the start).
+  const start = fs.readFileSync(
+    path.join(import.meta.dirname, '..', 'src', 'terminal-agents.ts'),
+    'utf8',
+  );
+  assert.match(start, /readDirs: \[uploadsDir, session\.runScratchDir\]/);
+  assert.match(start, /addDirs: folders\.addDirs/);
+  assert.match(start, /writeClaudeTrust\(configDir, folders\.trusted\)/);
 });
 
 test('Windows: PowerShell instead of Bash (env + flag), never elsewhere', () => {
@@ -616,13 +620,22 @@ test('claudeEgressHosts adds Anthropic to the scope hosts once', () => {
 });
 
 test('claudeCageEnv: proxy to the broker, scratch as HOME / TMP, npm scripts off', () => {
-  const env = claudeCageEnv({ HTTPS_PROXY: 'http://proxy:t@127.0.0.1:9' }, '/scratch');
-  assert.deepEqual(env, {
+  const base = {
     HTTPS_PROXY: 'http://proxy:t@127.0.0.1:9',
     HOME: '/scratch',
     TMPDIR: '/scratch',
     CLAUDE_CODE_TMPDIR: '/scratch',
     npm_config_ignore_scripts: 'true',
+  };
+  const proxy = { HTTPS_PROXY: 'http://proxy:t@127.0.0.1:9' };
+  assert.deepEqual(claudeCageEnv(proxy, '/scratch', 'linux'), base);
+  assert.deepEqual(claudeCageEnv(proxy, '/scratch', 'darwin'), base);
+
+  // Windows only: the shim's job per command, so Claude Code's taskkill stops
+  // a command's whole tree.
+  assert.deepEqual(claudeCageEnv(proxy, '/scratch', 'win32'), {
+    ...base,
+    CAGE_SHIM_COMMAND_JOBS: '1',
   });
 });
 

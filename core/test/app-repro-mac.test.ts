@@ -99,7 +99,13 @@ test(
     assert.deepEqual(made.preArgs, []);
     assert.equal(made.bundleId, 'com.example.app.repro');
     assert.ok(fs.existsSync(made.file));
-    assert.ok((fs.statSync(made.file).mode & 0o111) !== 0, 'the executable bit survives the clone');
+    // (Windows keeps no POSIX mode bits.)
+    if (process.platform !== 'win32') {
+      assert.ok(
+        (fs.statSync(made.file).mode & 0o111) !== 0,
+        'the executable bit survives the clone',
+      );
+    }
     // A symlink stays a symlink (never a copied folder), with its relative
     // target.
     const link = path.join(clone, 'Contents', 'Frameworks', 'Fw.framework', 'Versions', 'Current');

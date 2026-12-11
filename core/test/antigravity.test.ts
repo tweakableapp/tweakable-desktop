@@ -102,6 +102,10 @@ import {
   ANTIGRAVITY_HOOK_SIGNALS,
   ANTIGRAVITY_RULES_BUDGET_CHARS,
   ANTIGRAVITY_RULES_FILE_MAX_BYTES,
+  ANTIGRAVITY_SESSION_LOCK_FILE,
+  ANTIGRAVITY_SESSION_LOCK_STALE_MS,
+  acquireAntigravitySessionLock,
+  antigravitySessionLockLive,
 } from '../src/antigravity.ts';
 import { claudeWinCageEnv } from '../src/claude-code.ts';
 import { agentCliInstructions } from '../src/agent-cli.ts';
@@ -1284,4 +1288,82 @@ test('ready later: the watch reads the two files of the home it is given', (t) =
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }
+});
+
+test('the Antigravity session lock: one app at a time on the machine, named to the others', () => {
+  const dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tweakable-agy-lock-')), 'tools');
+  const file = path.join(dir, ANTIGRAVITY_SESSION_LOCK_FILE);
+  const now = 1_000_000_000;
+  const alive = (pid: number) => pid === 1 || pid === 2;
+  const take = (pid: number, at = now) =>
+    acquireAntigravitySessionLock(dir, `App ${pid}`, { pid, now: at, isAlive: alive });
+  try {
+    const first = take(1);
+    assert.ok('lock' in first);
+    // Refreshed well within the stale time.
+    assert.ok(first.lock.refreshEveryMs * 2 <= ANTIGRAVITY_SESSION_LOCK_STALE_MS);
+    // Another app's core: refused, told who holds it.
+    assert.deepEqual(take(2), { heldBy: 'App 1' });
+    // The file appears whole; no temporary file stays beside it.
+    assert.deepEqual(fs.readdirSync(dir), [ANTIGRAVITY_SESSION_LOCK_FILE]);
+    const held = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.equal(held.pid, 1);
+    assert.equal(held.app, 'App 1');
+    // Refreshed, it stays live past the stale time; not refreshed, it is
+    // stale even with its pid alive (a pid can be reused).
+    const later = now + ANTIGRAVITY_SESSION_LOCK_STALE_MS + 1000;
+    first.lock.refresh(later);
+    assert.deepEqual(fs.readdirSync(dir), [ANTIGRAVITY_SESSION_LOCK_FILE]);
+    assert.deepEqual(take(2, later), { heldBy: 'App 1' });
+    const second = take(2, later + ANTIGRAVITY_SESSION_LOCK_STALE_MS);
+    assert.ok('lock' in second);
+    // The first holder, late: its refresh and release leave the new lock be.
+    first.lock.refresh(later);
+    first.lock.release();
+    assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).pid, 2);
+    second.lock.release();
+    assert.equal(fs.existsSync(file), false);
+    // A dead holder, or an unreadable file: taken over.
+    fs.writeFileSync(file, JSON.stringify({ pid: 3, token: 'x', app: 'App 3', at: now }));
+    const third = take(2);
+    assert.ok('lock' in third);
+    fs.writeFileSync(file, '{"pid":');
+    assert.ok('lock' in take(1));
+    // This core's own earlier session, still ending (a restart): taken over,
+    // and that session's release then leaves the new lock alone.
+    const again = take(1);
+    assert.ok('lock' in again);
+    third.lock.release();
+    assert.equal(fs.existsSync(file), true);
+    again.lock.release();
+    assert.equal(fs.existsSync(file), false);
+    // The real process check: this process is alive.
+    const real = acquireAntigravitySessionLock(dir, 'Real');
+    assert.ok('lock' in real);
+    assert.deepEqual(acquireAntigravitySessionLock(dir, 'Other', { pid: process.pid + 1 }), {
+      heldBy: 'Real',
+    });
+    real.lock.release();
+  } finally {
+    fs.rmSync(path.dirname(dir), { recursive: true, force: true });
+  }
+});
+
+test('antigravitySessionLockLive: another live pid, refreshed recently', () => {
+  const now = 1_000_000_000;
+  const opts = { pid: 1, now, isAlive: (pid: number) => pid !== 9 };
+  assert.equal(antigravitySessionLockLive({ pid: 2, at: now }, opts), true);
+  assert.equal(antigravitySessionLockLive({ pid: 1, at: now }, opts), false);
+  assert.equal(antigravitySessionLockLive({ pid: 9, at: now }, opts), false);
+  assert.equal(
+    antigravitySessionLockLive({ pid: 2, at: now - ANTIGRAVITY_SESSION_LOCK_STALE_MS }, opts),
+    false,
+  );
+  // A time far ahead (a clock set back since): stale too.
+  assert.equal(
+    antigravitySessionLockLive({ pid: 2, at: now + 2 * ANTIGRAVITY_SESSION_LOCK_STALE_MS }, opts),
+    false,
+  );
+  assert.equal(antigravitySessionLockLive({ pid: '2', at: now }, opts), false);
+  assert.equal(antigravitySessionLockLive(null, opts), false);
 });

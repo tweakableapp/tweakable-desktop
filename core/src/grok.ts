@@ -275,7 +275,11 @@ export function isGrokOverrideEnv(name: string): boolean {
  *   GROK_CLOUD_AGENTS=0, GROK_CLOUD_AGENT_SESSIONS=0: no cloud agents / cloud
  *     workspaces (on by default) - they send the app folder or a session to
  *     xAI's cloud and run it there, outside our cage and review (the broker
- *     refuses their hosts anyway).
+ *     refuses their hosts anyway);
+ *   GROK_REMOTE_CONTROL=0: no Remote Control (`/remote`) - it runs sessions
+ *     on another computer, or lets another device start turns here, through
+ *     xAI's computer hub: outside our cage and review (the broker refuses its
+ *     host anyway).
  */
 export const GROK_OFF_ENV: Readonly<Record<string, string>> = {
   ...Object.fromEntries(
@@ -302,6 +306,7 @@ export const GROK_OFF_ENV: Readonly<Record<string, string>> = {
   GROK_SANDBOX: 'off',
   GROK_CLOUD_AGENTS: '0',
   GROK_CLOUD_AGENT_SESSIONS: '0',
+  GROK_REMOTE_CONTROL: '0',
 };
 
 /**

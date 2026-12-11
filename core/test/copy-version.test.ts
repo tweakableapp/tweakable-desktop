@@ -22,7 +22,7 @@ import {
   withoutVersionOnlyChanges,
   writeWorkTreeVersion,
 } from '../src/copy-version.ts';
-import { test, fs, path, makeRepo, writeFile, readFileOrNull } from './helpers.ts';
+import { test, fs, path, makeRepo, writeFile, readFileOrNull, SYMLINK_TEST } from './helpers.ts';
 
 test('bumpVersion: patch, minor, major; a suffix is dropped; garbage restarts at 1.0.0', () => {
   assert.equal(bumpVersion('1.4.2', 'patch'), '1.4.3');
@@ -127,19 +127,15 @@ test('stampTreeVersion + writeWorkTreeVersion: the three files, nothing else', a
   assert.equal(await versionAt(repo, next), '1.0.1');
 });
 
-test(
-  'writeWorkTreeVersion: never through a symlink',
-  { skip: process.platform === 'win32' },
-  async (t) => {
-    const repo = makeRepo(t);
-    const outside = path.join(repo.base, 'outside.json');
-    fs.writeFileSync(outside, '{"version":"1.0.0"}');
-    fs.symlinkSync(outside, path.join(repo.dir, 'tweakable.json'));
-    await snapshotWorkingTree(repo, 'Base');
-    assert.deepEqual(await writeWorkTreeVersion(repo, '9.0.0'), []);
-    assert.equal(fs.readFileSync(outside, 'utf8'), '{"version":"1.0.0"}');
-  },
-);
+test('writeWorkTreeVersion: never through a symlink', SYMLINK_TEST, async (t) => {
+  const repo = makeRepo(t);
+  const outside = path.join(repo.base, 'outside.json');
+  fs.writeFileSync(outside, '{"version":"1.0.0"}');
+  fs.symlinkSync(outside, path.join(repo.dir, 'tweakable.json'));
+  await snapshotWorkingTree(repo, 'Base');
+  assert.deepEqual(await writeWorkTreeVersion(repo, '9.0.0'), []);
+  assert.equal(fs.readFileSync(outside, 'utf8'), '{"version":"1.0.0"}');
+});
 
 test('sameCodeIgnoringVersion: the number aside, any other difference counts', async (t) => {
   const repo = makeRepo(t);

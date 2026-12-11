@@ -209,6 +209,21 @@
       stopped = true;
       return;
     }
+    if (!res.ok && res.error === 'agent-busy') {
+      // Antigravity runs in another app on this computer: one session at a
+      // time (main.ts startTerminal). Its Start button tries again.
+      stopped = true;
+      const where = res.heldBy
+        ? context.t(`in ${res.heldBy}`, `dans ${res.heldBy}`)
+        : context.t('in another app', 'dans une autre application');
+      term.writeln(
+        `\x1b[33m${context.t(
+          `${agentName} is already open ${where} on this computer, and only one app at a time can use it. Stop it there, then start it here.`,
+          `${agentName} est déjà ouvert ${where} sur cet ordinateur, et une seule application à la fois peut l'utiliser. Arrêtez-le là-bas, puis démarrez-le ici.`,
+        )}\x1b[0m`,
+      );
+      return;
+    }
     if (!res.ok && res.error === 'needs-admin') {
       adminFolders = (await window.shell.claudeCode.adminStatus()).folders;
       installPhase = 'admin';

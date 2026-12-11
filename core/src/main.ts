@@ -174,8 +174,6 @@ import {
   terminalPrompts,
   terminalUploadsDir,
   updateAgent,
-  writeClaudeTrust,
-  writeGrokTrust,
 } from './terminal-agents';
 import { registerEgressIpc, startEgressBroker } from './egress-actions';
 import { isShellSender, sendToAssistant } from './assistant-channel';
@@ -197,7 +195,7 @@ import {
 } from './core-exit';
 import { readManifest } from './manifest';
 import { exportAppFrom, registerAppsIpc } from './apps-actions';
-import { appLogFile, logRing, logShell, startAppLogMirror } from './shell-log';
+import { logRing, logShell, startAppLogMirror } from './shell-log';
 import {
   REVOKE_CAGE_GRANTS_FLAG,
   SYNC_OPEN_WITH_FLAG,
@@ -324,7 +322,6 @@ import {
   macReproCage,
   winReproCage,
   winReproUncaged,
-  reproPrompt,
   saveReproShot,
   REPRO_DRIVER_FLAG,
   type ReproController,
@@ -350,18 +347,14 @@ import { APP_CHANNEL_FLAG, screenshotFileName, type CaptureResult } from './app-
 import { installAppChannel } from './app-capture-driver';
 import {
   CLAUDE_READY_HOOK,
-  claudeLaunchArgs,
-  CLAUDE_APPEND_PROMPT_FILENAME,
   CLAUDE_AUTH_STATUS_ARGS,
   claudeCredentialsPresent,
   claudeNeedsSignInCage,
   claudeOnboardingDone,
-  claudeSessionFolders,
   createForwarderFailureGate,
   createOnboardingRestartWatch,
 } from './claude-code';
 import { signInPromptKey } from './agent-cli';
-import { readFileBelow, writeFileBelow } from './atomic-file';
 import {
   CODEX_AUTH_FILE,
   CODEX_LOGIN_ARGS,
@@ -371,23 +364,14 @@ import {
   codexSignedIn,
   moveCodexLogin,
   removeStaleCodexLogins,
-  codexConfigWithDefaults,
   codexEnv,
-  codexLaunchArgs,
-  codexTrustRoot,
   watchCodexSignInEnd,
 } from './codex';
 import {
   ANTIGRAVITY_CONTEXT_HOOK,
-  ANTIGRAVITY_RULES_FILE_MAX_BYTES,
-  antigravityLaunchArgs,
   antigravityOpensOnPrompt,
   antigravitySignInLinkWatcher,
   watchAntigravityReady,
-  writeAntigravityHookFile,
-  writeAntigravityMcpFile,
-  writeAntigravityRulesFile,
-  writeAntigravitySessionRulesFile,
 } from './antigravity';
 import {
   GROK_AUTH_FILE,
@@ -397,17 +381,12 @@ import {
   GROK_MODELS_ARGS,
   GROK_READY_HOOK,
   grokEnv,
-  grokHookFilePath,
-  grokHookFileText,
-  grokLastPromptedSession,
-  grokLaunchArgs,
   grokSignInPrompt,
   grokDeviceCodeWatcher,
   grokSignedInRenewed,
   grokUserHome,
   moveGrokLogin,
   removeStaleGrokLogins,
-  writeGrokHookFile,
 } from './grok';
 import {
   ensureRepo,
@@ -444,10 +423,6 @@ import { formatAppLog } from './app-log-file';
 import {
   startChat,
   getPublicConfig,
-  buildAntigravityRules,
-  buildClaudeCodePrompt,
-  buildCodexPrompt,
-  buildGrokPrompt,
   claudeCodeApplyModeUpdate,
   summarizeChange,
   describePendingChanges,
@@ -4209,12 +4184,10 @@ async function startTerminal(
   // one. Taken before any wait: a start still under way elsewhere sees it is
   // replaced, and a Stop during the wait below is seen.
   const id = ++session.terminalPreviewSeq;
-  // Antigravity keeps a lock on a conversation while its process lives, and
-  // warns ("Conversation already open in another CLI instance") when a new
-  // one opens it meanwhile (measured with its 1.5.25: History right after a
-  // stop). So its start waits for the previous session's process to be gone,
-  // a few seconds at most.
-  if (antigravity) {
+  // An agent that keeps its conversation locked while its process lives
+  // (Antigravity: terminal-agents.ts waitsForPreviousExit) waits for the
+  // previous session's process to be gone, a few seconds at most.
+  if (a.waitsForPreviousExit) {
     await Promise.race([
       terminalAgentEnded,
       new Promise<void>((resolve) => setTimeout(resolve, 3000)),
@@ -4323,7 +4296,40 @@ async function startTerminal(
       }
     },
   );
+  // An agent limited to one session on the machine (Antigravity:
+  // terminal-agents.ts sessionLock): this core's hold on it, given up when the
+  // session ends or fails to start.
+  let releaseSessionLock = () => {};
   try {
+    if (a.sessionLock) {
+      const taken = a.sessionLock(session.manifest.name || '');
+      if ('heldBy' in taken) {
+        hookReg?.unregister();
+        logShell(
+          'info',
+          'terminal',
+          `${a.name} is already running in another app (${taken.heldBy || 'unknown'}): not started`,
+        );
+        return { ok: false, error: 'agent-busy', heldBy: taken.heldBy };
+      }
+      const refresh = setInterval(() => {
+        try {
+          taken.lock.refresh();
+        } catch (err) {
+          logShell('warn', 'terminal', `could not refresh the ${a.name} lock: ${String(err)}`);
+        }
+      }, taken.lock.refreshEveryMs);
+      refresh.unref();
+      releaseSessionLock = () => {
+        releaseSessionLock = () => {};
+        clearInterval(refresh);
+        try {
+          taken.lock.release();
+        } catch (err) {
+          logShell('warn', 'terminal', `could not release the ${a.name} lock: ${String(err)}`);
+        }
+      };
+    }
     // Launched by absolute path (never on PATH), interactive, no prompt: the
     // user types. Our flags: the turn hooks above + our instructions + the
     // Model / Effort from Settings > AI.
@@ -4337,7 +4343,6 @@ async function startTerminal(
       typeof opts === 'object' &&
       (opts as { resume?: unknown }).resume === true
     );
-    let sessionArgs: string[];
     // The folder the agent trusts without asking (no "Trust this folder?"
     // screen - it is caged anyway). The real path: the agents key the trust on
     // it - a symlink would bring the screen back.
@@ -4347,155 +4352,17 @@ async function startTerminal(
     } catch {
       /* keep it as is */
     }
-    if (codex) {
-      // Its config file gets what Codex reads nowhere else: the app folder
-      // trusted (codex.ts codexConfigWithDefaults - only added when missing).
-      // (None yet: its first start. The agent can write this folder: a link
-      // there is refused, never read or written through - atomic-file.ts.)
-      const configFile = path.join(dirs.configDir, 'config.toml');
-      const configText = readFileBelow(dirs.configDir, configFile) ?? '';
-      const withDefaults = codexConfigWithDefaults(configText, codexTrustRoot(trustFrom));
-      if (withDefaults !== configText) writeFileBelow(dirs.configDir, configFile, withDefaults);
-      // Codex: our instructions as its developer instructions (it reads the
-      // app's AGENTS.md itself), the hooks + its settings as command-line
-      // overrides (codex.ts codexLaunchArgs).
-      sessionArgs = codexLaunchArgs({
-        hookCommand: hooks?.posixHookCommand ?? null,
-        instructions: buildCodexPrompt(
-          session.appDir,
-          session.applyMode,
-          session.activeScope?.grants ?? [],
-          appLogFile(),
-          reproPrompt(reproAvailable() && !!hooks),
-        ),
-        model,
-        effort,
-        resume,
-      });
-    } else if (grok) {
-      // Grok loads hooks only from files: ours is rewritten at every start
-      // (grok.ts writeGrokHookFile); without the hook channel, no stale one is
-      // left to run. Its HOME of its own (grok.ts grokUserHome) must exist at
-      // the Unconfined level too.
-      if (hooks) writeGrokHookFile(dirs.configDir, grokHookFileText(hooks.grokHookHandler));
-      else fs.rmSync(grokHookFilePath(dirs.configDir), { force: true });
-      fs.mkdirSync(grokUserHome(dirs.configDir), { recursive: true });
-      // The app folder trusted in its own store (no "Do you trust the contents
-      // of this directory?" screen - it is caged anyway; an untrusted folder
-      // would also hold our hooks back): keyed on the real path, as Grok does.
-      writeGrokTrust(dirs.configDir, trustFrom);
-      // Our rules appended to Grok's prompt (--rules; it reads the app's
-      // AGENTS.md itself), its off switches + the removed tools as flags
-      // (grok.ts grokLaunchArgs).
-      sessionArgs = grokLaunchArgs({
-        instructions: buildGrokPrompt(
-          session.appDir,
-          session.applyMode,
-          session.activeScope?.grants ?? [],
-          appLogFile(),
-          reproPrompt(reproAvailable() && !!hooks),
-        ),
-        model,
-        effort,
-        resume,
-        // History: the folder's last conversation, not an empty session
-        // (grok.ts grokLastPromptedSession).
-        resumeSession: resume
-          ? grokLastPromptedSession(dirs.configDir, [session.appDir, trustFrom])
-          : null,
-      });
-    } else if (antigravity) {
-      // Antigravity loads its hooks, its MCP servers and its rules only from
-      // files in its home: ours are rewritten at every start (antigravity.ts).
-      // It does not start without the hook channel: our hook is what answers
-      // every tool call (its own command tool cannot run in the cage - ours
-      // takes its place), and the command tool's server runs on the bundled
-      // node, as the hook program does.
-      if (!hooks) {
-        throw new Error("Antigravity needs the Assistant's hook channel, which is unavailable");
-      }
-      writeAntigravityHookFile(dirs.configDir, hooks.antigravityHookCommand);
-      // Commands run in the app folder, with the run scratch as their HOME
-      // (never Antigravity's own home, where its login is).
-      writeAntigravityMcpFile(
-        dirs.configDir,
-        hooks.antigravityMcpEntry({
-          appDir: trustFrom,
-          commandHome: session.runScratchDir || null,
-        }),
-      );
-      // Our instructions as its two global rules files (it has no flag for
-      // them, and reads the app's AGENTS.md itself), fitted to the sizes it
-      // cuts at without a word (assistant.ts buildAntigravityRules).
-      const rules = buildAntigravityRules(
-        session.appDir,
-        session.applyMode,
-        session.activeScope?.grants ?? [],
-        appLogFile(),
-        reproPrompt(reproAvailable()),
-      );
-      writeAntigravityRulesFile(dirs.configDir, rules.contract);
-      writeAntigravitySessionRulesFile(dirs.configDir, rules.session.text);
-      if (Buffer.byteLength(rules.contract, 'utf8') > ANTIGRAVITY_RULES_FILE_MAX_BYTES) {
-        logShell(
-          'warn',
-          'terminal',
-          `the Antigravity contract is over ${ANTIGRAVITY_RULES_FILE_MAX_BYTES} bytes: Antigravity cuts its end`,
-        );
-      }
-      if (rules.session.blocksLeftOut || rules.session.importsLeftOut.length) {
-        logShell(
-          'warn',
-          'terminal',
-          `Antigravity's rules are full: ${rules.session.blocksLeftOut} part(s) left out, ` +
-            `${rules.session.importsLeftOut.length} imported file(s) only named for it to read`,
-        );
-      }
-      // The app folder trusted for this launch (no "Do you trust the contents
-      // of this project?" question - it is caged anyway), its off settings,
-      // the Model / Effort; History = its own "continue", which resumes this
-      // FOLDER's last conversation (antigravity.ts antigravityLaunchArgs).
-      sessionArgs = antigravityLaunchArgs({ appDir: trustFrom, model, effort, resume });
-    } else {
-      // The pasted / dropped files + the run scratch (the repro screenshots,
-      // the app log): both read without its "allow?" prompt (--add-dir).
-      // Run-scratch is already in the agent's write cage.
-      const folders = claudeSessionFolders({
-        appDir: trustFrom,
-        trustRoot: codexTrustRoot(trustFrom),
-        readDirs: [uploadsDir, session.runScratchDir],
-      });
-      // The app folder, the git root above it (which Claude Code may key the
-      // trust on) and those read folders, trusted in its .claude.json
-      // (claude-code.ts claudeSessionFolders, claudeConfigWithTrust). Written
-      // atomically: Claude Code in another app's session may read the same
-      // file.
-      writeClaudeTrust(dirs.configDir, folders.trusted);
-      // Our instructions for Claude Code's system prompt (appended, never
-      // replacing its own): the Claude Code built-in contract + apply mode +
-      // technical level + shared folders + the app's AGENTS.md (read through
-      // the symlink-safe gate). Rewritten at every start.
-      const appendFile = path.join(dirs.configDir, CLAUDE_APPEND_PROMPT_FILENAME);
-      fs.writeFileSync(
-        appendFile,
-        buildClaudeCodePrompt(
-          session.appDir,
-          session.applyMode,
-          session.activeScope?.grants ?? [],
-          appLogFile(),
-          reproPrompt(reproAvailable() && !!hooks),
-        ),
-      );
-      sessionArgs = claudeLaunchArgs({
-        settingsFile: hooks?.claudeSettingsFile ?? null,
-        appendPromptFile: appendFile,
-        model,
-        effort,
-        permissionMode: claudePermissionMode,
-        resume,
-        addDirs: folders.addDirs,
-      });
-    }
+    const sessionArgs = a.prepare({
+      configDir: dirs.configDir,
+      hooks,
+      trustFrom,
+      model,
+      effort,
+      claudePermissionMode,
+      resume,
+      uploadsDir,
+      reproAvailable: reproAvailable(),
+    });
     const hookFolder = hooks ? [path.dirname(hooks.claudeSettingsFile)] : [];
     const hookSockets = hooks ? [hooks.server.dir] : [];
     const callbackSocket = hooks ? path.join(hooks.server.dir, `callback-${id}.sock`) : null;
@@ -4633,6 +4500,7 @@ async function startTerminal(
       error: string | undefined,
     ) => {
       agentEnded();
+      releaseSessionLock();
       if (!sender.isDestroyed()) sender.removeListener('destroyed', onSenderGone);
       stopSignInWatch();
       stopReadyWatch();
@@ -4955,6 +4823,7 @@ async function startTerminal(
     return { ok: true, id, caged };
   } catch (err) {
     hookReg?.unregister();
+    releaseSessionLock();
     logShell('warn', 'terminal', `could not start the terminal preview: ${String(err)}`);
     return { ok: false, error: errorText(err) };
   }

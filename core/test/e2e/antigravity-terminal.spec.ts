@@ -90,6 +90,7 @@ import {
   ANTIGRAVITY_MCP_TOOL,
   ANTIGRAVITY_OFF_ENV,
   ANTIGRAVITY_READY_POLL_MS,
+  ANTIGRAVITY_SESSION_LOCK_FILE,
   ANTIGRAVITY_VERSION,
   ANTIGRAVITY_WIN_NO_BROWSER_ENV,
   antigravityHookFilePath,
@@ -763,6 +764,34 @@ test('Antigravity terminal: the Google account card, then the account’s models
       '--effort',
       'low',
     ]);
+
+    // One Antigravity session on the machine (every app's core shares its
+    // home): the running session's lock, in its tools folder, is this core's.
+    // Another app's live session (this test process stands in for its core)
+    // refuses the next start - its end leaves that lock alone - and the panel
+    // offers Start again; once that session is gone, Start runs it.
+    const lockFile = path.join(ax.toolsDir, ANTIGRAVITY_SESSION_LOCK_FILE);
+    const ours = JSON.parse(fs.readFileSync(lockFile, 'utf8')) as { pid: number; app: string };
+    expect(ours.pid).not.toBe(process.pid);
+    const other = { pid: process.pid, token: 'other', app: 'Other App', at: Date.now() };
+    fs.writeFileSync(lockFile, JSON.stringify(other));
+    fs.rmSync(rec('args.json'), { force: true });
+    await assistant.getByRole('button', { name: 'New conversation' }).click();
+    expect(
+      await sawMarker('Antigravity is already running in another app (Other App)', 15_000),
+      dump(),
+    ).toBe(true);
+    const startButton = assistant.getByRole('button', { name: 'Start Antigravity' });
+    await expect(startButton).toBeVisible({ timeout: 15_000 });
+    expect(fs.existsSync(rec('args.json'))).toBe(false);
+    expect(JSON.parse(fs.readFileSync(lockFile, 'utf8'))).toEqual(other);
+    fs.rmSync(lockFile);
+    await startButton.click();
+    expect(await poll(async () => fs.existsSync(rec('args.json')), 15_000), dump()).toBe(true);
+    expect(JSON.parse(fs.readFileSync(lockFile, 'utf8'))).toMatchObject({
+      pid: ours.pid,
+      app: ours.app,
+    });
 
     // "Other model name": a row typed whole names its own level - no effort
     // goes beside it.

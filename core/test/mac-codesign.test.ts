@@ -156,8 +156,9 @@ test(
     const exeOf = (bundle: string) =>
       bundle === app ? 'tweakable' : path.basename(bundle, '.app');
     const steps = planMacSigning(app, { exeOf });
+    // POSIX names, whatever OS runs the test.
     const rel = steps.map((s: { path: string; kind: string; role: string | null }) => [
-      path.relative(app, s.path) || '.',
+      path.relative(app, s.path).split(path.sep).join('/') || '.',
       s.kind,
       s.role,
     ]);

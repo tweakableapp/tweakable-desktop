@@ -25,6 +25,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   buildAppInstallerManifest,
   buildKitArtifactManifest,
@@ -278,7 +279,7 @@ test('verifyKitArtifactFile verifies a real file and refuses a missing one', asy
  *    Skipped when the gitignored dev key is absent (prod/CI), mirroring the
  *    website's kitSigner degrade-when-no-dev-key behaviour.
  */
-const DEV_KEY_PATH = new URL('../.dev-keys/kit-signing.json', import.meta.url).pathname;
+const DEV_KEY_PATH = fileURLToPath(new URL('../.dev-keys/kit-signing.json', import.meta.url));
 
 test(
   'a dev-key signature verifies against the EMBEDDED ring (website<->core interop)',

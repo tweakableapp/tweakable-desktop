@@ -179,19 +179,21 @@ export interface ShellBridge {
   terminal: {
     available(): Promise<boolean>;
     /**
-     * Start the coding-agent CLI - Claude Code, Codex or Grok Build (error
-     * 'not-installed' until installed). `resume` opens the agent's own picker
-     * of its past sessions in this app. `id` tags this session's data / exit
-     * events (a replaced session's late events are ignored); `caged` = the
-     * agent runs inside the sandbox (false = Unconfined level, or no cage on
-     * this machine).
+     * Start the coding-agent CLI - Claude Code, Codex, Grok Build or
+     * Antigravity (error 'not-installed' until installed; Antigravity:
+     * 'agent-busy' while another app's core runs it, `heldBy` = that app's
+     * name, '' when unknown). `resume` opens the agent's own picker of its
+     * past sessions in this app. `id` tags this session's data / exit events
+     * (a replaced session's late events are ignored); `caged` = the agent runs
+     * inside the sandbox (false = Unconfined level, or no cage on this
+     * machine).
      */
     start(
       cols: number,
       rows: number,
       agent: TerminalAgent,
       opts?: { resume?: boolean },
-    ): Promise<{ ok: boolean; id?: number; caged?: boolean; error?: string }>;
+    ): Promise<{ ok: boolean; id?: number; caged?: boolean; error?: string; heldBy?: string }>;
     input(data: string): void;
     /**
      * About to paste a hand-off (fix the build...) into the agent's prompt: if

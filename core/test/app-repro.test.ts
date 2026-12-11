@@ -122,7 +122,8 @@ test(
     fs.symlinkSync(outside, path.join(src, 'linkdir'));
     fs.symlinkSync(path.join(outside, 'secret.txt'), path.join(src, 'linkfile'));
     const fifo = path.join(src, 'pipe');
-    const mk = spawnSync('mkfifo', [fifo]);
+    // Windows has no FIFO (Git for Windows' mkfifo writes a pipe.lnk shortcut).
+    const mk = process.platform === 'win32' ? { status: null } : spawnSync('mkfifo', [fifo]);
     const dest = path.join(root, 'dest');
     fs.mkdirSync(dest);
     const stats = await copyTreeNoFollow(src, dest, { skipDirs: REPRO_SKIP_DIRS });
@@ -313,7 +314,7 @@ test('parseKeyCombo maps names, letters and modifiers to the Input domain fields
   });
   assert.deepEqual(parseKeyCombo('Shift+Tab'), { key: 'Tab', code: 'Tab', vk: 9, modifiers: 8 });
   assert.deepEqual(parseKeyCombo('F5'), { key: 'F5', code: 'F5', vk: 116, modifiers: 0 });
-  assert.equal(parseKeyCombo('Ctrl++').key, '+');
+  assert.equal((parseKeyCombo('Ctrl++') as { key?: string }).key, '+');
   assert.ok('error' in parseKeyCombo('Hyper+X'));
   assert.ok('error' in parseKeyCombo('Banana'));
 });
@@ -484,7 +485,11 @@ test(
     assert.equal(manifestDevCommand(app), null);
     assert.equal(readSmallFileNoFollow(path.join(app, 'tweakable.json')), null);
     fs.unlinkSync(path.join(app, 'tweakable.json'));
-    if (spawnSync('mkfifo', [path.join(app, 'tweakable.json')]).status === 0) {
+    // Windows has no FIFO (Git for Windows' mkfifo writes a .lnk shortcut).
+    const fifoOk =
+      process.platform !== 'win32' &&
+      spawnSync('mkfifo', [path.join(app, 'tweakable.json')]).status === 0;
+    if (fifoOk) {
       // Would block forever with a plain readFileSync.
       assert.equal(manifestDevCommand(app), null);
       fs.writeFileSync(path.join(dir, 'lock'), '{}');
@@ -911,7 +916,7 @@ test('controller: the cage is prepared while the instance is still empty; a lost
       prepared.push({ scope, entries: fs.readdirSync(scope.write[0]) });
       return null;
     },
-    cage: async (scope, command, args, broker) => ({
+    cage: async (_scope, command, args, broker) => ({
       file: '/opt/core/sandbox-helper',
       args: ['--', command, ...args],
       proxyEnv: broker.proxyEnv,

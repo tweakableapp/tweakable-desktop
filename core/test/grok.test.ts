@@ -256,6 +256,7 @@ test('the off switches: every compat surface, telemetry, remote config, daemon, 
     GROK_SANDBOX: 'off',
     GROK_CLOUD_AGENTS: '0',
     GROK_CLOUD_AGENT_SESSIONS: '0',
+    GROK_REMOTE_CONTROL: '0',
   });
 });
 

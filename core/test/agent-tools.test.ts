@@ -780,11 +780,38 @@ test('a LEGITIMATE in-app junction is still followed (the guard does not over-bl
   assert.equal(fs.readFileSync(path.join(root, 'src/real.txt'), 'utf8'), 'changed');
 });
 
+/**
+ * Plant the symlink `evil` -> `target` in `appDir` through the confined `run`
+ * tool. Linux / macOS: the cage permits it (make-symlink is granted inside the
+ * app folder, the target never validated). Windows: the AppContainer cage
+ * refuses it ("A required privilege is not held", Developer Mode or not) - the
+ * test checks that, then plants the same link itself, so the uncaged tool's
+ * guard is tested on every OS.
+ */
+async function plantSymlink(
+  run: (cmd: string, args: string[]) => Promise<string>,
+  appDir: string,
+  target: string,
+): Promise<void> {
+  const linkOut = await run('ln', ['-sf', target, 'evil']);
+  if (process.platform === 'win32') {
+    assert.doesNotMatch(linkOut, /\[exit 0\]/, `the Windows cage refuses ln -s: ${linkOut}`);
+    assert.equal(fs.existsSync(path.join(appDir, 'evil')), false);
+    fs.symlinkSync(target, path.join(appDir, 'evil'), 'file');
+  } else {
+    assert.match(linkOut, /\[exit 0\]/, `confined ln should succeed: ${linkOut}`);
+  }
+  assert.ok(
+    fs.lstatSync(path.join(appDir, 'evil')).isSymbolicLink(),
+    'a symlink was planted inside the app folder',
+  );
+}
+
 // End to end: the REAL attack chain. The confined `run` tool plants the symlink
-// through the actual kernel cage (proving the cage permits it), then the
-// uncaged in-process write_file must REFUSE to follow it out. Gated on a usable
-// cage + the bundled `ln` for this machine, so it runs on Linux CI (Landlock)
-// and skips cleanly where neither is present.
+// through the actual kernel cage (proving the cage permits it; Windows refuses
+// it, plantSymlink), then the uncaged in-process write_file must REFUSE to
+// follow it out. Gated on a usable cage + the bundled `ln` for this machine, so
+// it runs on Linux CI (Landlock) and skips cleanly where neither is present.
 test(
   'e2e: a symlink planted by the confined `run` tool cannot be followed out to /tmp',
   SYMLINK_TEST,
@@ -820,12 +847,7 @@ test(
     //    (make-symlink is granted inside the app folder and the target is never
     //    validated) - that is exactly why the in-process tools, not the cage,
     //    must guard against following it.
-    const linkOut = await run('ln', ['-sf', out.file, 'evil']);
-    assert.match(linkOut, /\[exit 0\]/, `confined ln should succeed: ${linkOut}`);
-    assert.ok(
-      fs.lstatSync(path.join(appDir, 'evil')).isSymbolicLink(),
-      'the confined run tool planted a symlink inside the app folder',
-    );
+    await plantSymlink(run, appDir, out.file);
 
     // 2. The uncaged in-process write_file must refuse to follow it out of the
     //    cage.
@@ -881,9 +903,7 @@ test(
 
     // 1. Plant a DANGLING symlink (target absent) through the real cage - still
     //    granted.
-    const linkOut = await run('ln', ['-sf', victim, 'evil']);
-    assert.match(linkOut, /\[exit 0\]/, `confined ln should succeed: ${linkOut}`);
-    assert.ok(fs.lstatSync(path.join(appDir, 'evil')).isSymbolicLink());
+    await plantSymlink(run, appDir, victim);
     assert.ok(!fs.existsSync(victim), 'precondition: the target does not exist yet');
 
     // 2. The uncaged in-process write_file must refuse - and create nothing

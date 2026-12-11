@@ -12,6 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { readAppManifestSafe, readCoreOwnedManifest, readManifest } from '../src/manifest.ts';
+import { SYMLINK_TEST } from './helpers.ts';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tw-manifest-'));
 after(() => fs.rmSync(tmp, { recursive: true, force: true }));
@@ -38,14 +39,10 @@ test('a missing or broken manifest: readManifest throws, the fail-soft readers g
   }
 });
 
-test(
-  'an agent-editable folder whose manifest links outside it reads as {}',
-  { skip: process.platform === 'win32' },
-  () => {
-    const outside = folder('outside', '{"name":"Not yours"}');
-    const app = folder('linked');
-    fs.symlinkSync(path.join(outside, 'tweakable.json'), path.join(app, 'tweakable.json'));
-    assert.deepEqual(readAppManifestSafe(app), {});
-    assert.throws(() => readManifest(app));
-  },
-);
+test('an agent-editable folder whose manifest links outside it reads as {}', SYMLINK_TEST, () => {
+  const outside = folder('outside', '{"name":"Not yours"}');
+  const app = folder('linked');
+  fs.symlinkSync(path.join(outside, 'tweakable.json'), path.join(app, 'tweakable.json'));
+  assert.deepEqual(readAppManifestSafe(app), {});
+  assert.throws(() => readManifest(app));
+});

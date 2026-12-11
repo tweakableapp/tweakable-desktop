@@ -17,6 +17,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { CheckResult } from './agent-check';
 import {
+  type AgentSessionLockResult,
   agentWinTempDir,
   macAgentDeveloperBin,
   macAgentProfileOpts,
@@ -48,8 +49,14 @@ import {
   shownLastTest,
 } from './agent-updates';
 import { tweakableDataRoot } from './app-location';
-import { REPRO_CLI_NAME } from './app-repro';
-import { uploadMaxMB } from './assistant';
+import { REPRO_CLI_NAME, reproPrompt } from './app-repro';
+import {
+  buildAntigravityRules,
+  buildClaudeCodePrompt,
+  buildCodexPrompt,
+  buildGrokPrompt,
+  uploadMaxMB,
+} from './assistant';
 import { sendToAssistant } from './assistant-channel';
 import { readFileBelow, writeFileBelow } from './atomic-file';
 import { type CallbackRelay, startCallbackRelay } from './callback-relay';
@@ -61,6 +68,7 @@ import {
   CLAUDE_CODE_VERSION,
   installClaudeCode,
   CLAUDE_WIN_CAPABILITY,
+  CLAUDE_WIN_COMMAND_JOBS_ENV,
   claudeCodeEnv,
   claudeWinCageScope,
   claudeWinCageEnv,
@@ -78,6 +86,9 @@ import {
   parseClaudeAuthStatus,
   proxyEnvAtPort,
   CLAUDE_HOOK_SIGNALS,
+  CLAUDE_APPEND_PROMPT_FILENAME,
+  claudeLaunchArgs,
+  claudeSessionFolders,
 } from './claude-code';
 import { checkClaudeCode } from './claude-code-check';
 import { fetchStableVersion } from './claude-code-updates';
@@ -99,6 +110,9 @@ import {
   codexEgressHosts,
   codexCageEnv,
   CODEX_SIGN_IN_PORT,
+  codexConfigWithDefaults,
+  codexLaunchArgs,
+  codexTrustRoot,
 } from './codex';
 import { checkCodex } from './codex-check';
 import { fetchCodexChannelVersion } from './codex-updates';
@@ -124,6 +138,11 @@ import {
   parseGrokModels,
   writeGrokMacZshrc,
   type GrokModels,
+  grokHookFilePath,
+  grokHookFileText,
+  grokLastPromptedSession,
+  grokLaunchArgs,
+  writeGrokHookFile,
 } from './grok';
 import { checkGrok } from './grok-check';
 import { installGrok } from './grok-install';
@@ -149,6 +168,13 @@ import {
   parseAntigravityModels,
   writeAntigravityMacOpen,
   type AntigravityModel,
+  ANTIGRAVITY_RULES_FILE_MAX_BYTES,
+  acquireAntigravitySessionLock,
+  antigravityLaunchArgs,
+  writeAntigravityHookFile,
+  writeAntigravityMcpFile,
+  writeAntigravityRulesFile,
+  writeAntigravitySessionRulesFile,
 } from './antigravity';
 import { checkAntigravity } from './antigravity-check';
 import { installAntigravity } from './antigravity-install';
@@ -181,7 +207,7 @@ import {
   winProfileName,
 } from './sandbox';
 import { session } from './session-state';
-import { logShell } from './shell-log';
+import { appLogFile, logShell } from './shell-log';
 import {
   parseClipboardFiles,
   parseFileDropList,
@@ -212,34 +238,76 @@ export function getPtyHost(): PtyHostClient {
 }
 
 /**
- * Claude Code's private install + config folders, under the per-machine
- * Tweakable data root (shared by every app and Kit on the machine:
- * <dataRoot>/tools/claude-code/<version>). The version defaults to the one a
- * start uses (claudeActiveVersion).
+ * The per-machine Tweakable data root, shared by every app and Kit on the
+ * machine: each agent's private copies live under <dataRoot>/tools/<agent>/
+ * <version>, its config folder (or home) beside them.
  */
-function claudeDataRoot(): string {
+function agentsDataRoot(): string {
   return tweakableDataRoot(process.platform, process.env, os.homedir());
 }
 
-function claudeCodeDirs(version: string = claudeActiveVersion()) {
-  return claudeCodePaths(claudeDataRoot(), version);
-}
-
-function claudeVersionInstalled(version: string): boolean {
-  return !!findClaudeBinary(
-    claudeCodePaths(claudeDataRoot(), version).installDir,
-    currentClaudePlatform(),
-  );
+/**
+ * An agent's folders: every installed version under `toolsDir`, one in
+ * `installDir`, and its config folder (Antigravity: its home).
+ */
+interface AgentDirs {
+  toolsDir: string;
+  installDir: string;
+  configDir: string;
 }
 
 /**
- * The version a terminal start uses: the last tested stable update, else the
- * pinned one (agent-updates.ts activeVersion).
+ * What every agent derives the same way from its pinned version, its build for
+ * this machine and its folders: `dirs(version)` (by default the version a
+ * start uses), `findBinary(installDir)`, `installed(version)`, `active()` (the
+ * last tested update, else the pinned one - agent-updates.ts activeVersion),
+ * and the AgentUpdater fields these give (`updaterFields`, spread into each
+ * updater).
  */
-function claudeActiveVersion(): string {
-  const toolsDir = claudeCodePaths(claudeDataRoot()).toolsDir;
-  return activeVersion(readUpdateState(toolsDir), CLAUDE_CODE_VERSION, claudeVersionInstalled);
+function agentVersions<P>(o: {
+  pinned: string;
+  platform: () => P | null;
+  paths: (dataRoot: string, version: string) => AgentDirs;
+  find: (installDir: string, plat: P | null) => string | null;
+}) {
+  const findBinary = (installDir: string) => o.find(installDir, o.platform());
+  const installed = (version: string) =>
+    !!findBinary(o.paths(agentsDataRoot(), version).installDir);
+  const active = () =>
+    activeVersion(
+      readUpdateState(o.paths(agentsDataRoot(), o.pinned).toolsDir),
+      o.pinned,
+      installed,
+    );
+  const dirs = (version: string = active()) => o.paths(agentsDataRoot(), version);
+  return {
+    platform: o.platform,
+    dirs,
+    findBinary,
+    installed,
+    active,
+    updaterFields: {
+      pinned: o.pinned,
+      supported: () => !!o.platform() && !!resolveNodeRuntime(INSTALL_DIR),
+      toolsDir: () => dirs().toolsDir,
+      installed,
+      active,
+      installDir: (version: string) => dirs(version).installDir,
+    },
+  };
 }
+
+/**
+ * Claude Code's private install + config folders (<dataRoot>/tools/
+ * claude-code/<version>, <dataRoot>/claude-code-config), kept on Anthropic's
+ * `stable` tag (claudeUpdater).
+ */
+const claudeVersions = agentVersions({
+  pinned: CLAUDE_CODE_VERSION,
+  platform: currentClaudePlatform,
+  paths: claudeCodePaths,
+  find: findClaudeBinary,
+});
 
 // ---- Keeping a terminal agent on its vendor's channel (agent-updates.ts) ----
 /**
@@ -448,24 +516,19 @@ export function rollbackAgent(u: AgentUpdater): { ok: boolean; error?: string } 
   return { ok: true };
 }
 const claudeUpdater: AgentUpdater = {
+  ...claudeVersions.updaterFields,
   name: 'Claude Code',
-  pinned: CLAUDE_CODE_VERSION,
   autoUpdatesEnv: 'TWEAKABLE_CLAUDE_CODE_UPDATES',
   changedEvent: 'shell:claude-code-changed',
-  supported: () => !!currentClaudePlatform() && !!resolveNodeRuntime(INSTALL_DIR),
-  toolsDir: () => claudeCodeDirs().toolsDir,
-  installed: claudeVersionInstalled,
-  active: claudeActiveVersion,
   fetchChannel: () => fetchStableVersion(),
   install: (version, onOutput = () => {}) =>
     installClaudeCode({
-      paths: claudeCodeDirs(version),
+      paths: claudeVersions.dirs(version),
       runtime: resolveNodeRuntime(INSTALL_DIR)!,
       plat: currentClaudePlatform()!,
       version,
       onOutput,
     }),
-  installDir: (version) => claudeCodeDirs(version).installDir,
   test: (installDir, binary) => testClaudeVersion(installDir, binary),
   /**
    * Windows: the caged test needs the one-time admin permission like a start
@@ -549,7 +612,8 @@ async function testClaudeVersion(installDir: string, binary: string): Promise<Ch
           // Windows: the hook bridge as for a terminal start; in the cage, the
           // fake API (on the host's loopback, out of the cage's reach) through
           // its own pipe bridge + the in-cage forwarder (claude-code-check.ts
-          // retries a lost forwarder port).
+          // retries a lost forwarder port), and the shim's job per command as
+          // in a session.
           const profile = claudeWinProfile(scope);
           const hookEnv = await claudeWinHookEnv(profile);
           if (!caged || !scope) return { file, args, env: { ...e, ...hookEnv } };
@@ -570,6 +634,7 @@ async function testClaudeVersion(installDir: string, binary: string): Promise<Ch
               ...e,
               ...hookEnv,
               ...claudeWinCageEnv(checkDir),
+              ...CLAUDE_WIN_COMMAND_JOBS_ENV,
               ANTHROPIC_BASE_URL: `http://127.0.0.1:${inCage}`,
             },
             cleanup: () => api.close(),
@@ -627,27 +692,15 @@ async function testClaudeVersion(installDir: string, binary: string): Promise<Ch
 
 // ---- OpenAI's Codex CLI in the terminal (codex.ts) --------------------------
 /**
- * In the same data root as Claude Code; kept on its channel like Claude Code
- * (codexUpdater).
+ * Codex's private install + config folders (<dataRoot>/tools/codex/<version>,
+ * <dataRoot>/codex-home), kept on its channel like Claude Code (codexUpdater).
  */
-function codexDirs(version: string = codexActiveVersion()) {
-  return codexPaths(claudeDataRoot(), version);
-}
-
-function codexVersionInstalled(version: string): boolean {
-  return !!findCodexBinary(
-    codexPaths(claudeDataRoot(), version).installDir,
-    currentCodexPlatform(),
-  );
-}
-
-/**
- * The version a Codex start uses: the last tested update, else the pinned one.
- */
-function codexActiveVersion(): string {
-  const toolsDir = codexPaths(claudeDataRoot()).toolsDir;
-  return activeVersion(readUpdateState(toolsDir), CODEX_VERSION, codexVersionInstalled);
-}
+const codexVersions = agentVersions({
+  pinned: CODEX_VERSION,
+  platform: currentCodexPlatform,
+  paths: codexPaths,
+  find: findCodexBinary,
+});
 /**
  * Codex's model catalog for Settings > AI's model dropdown (codex.ts
  * CODEX_MODELS_ARGS): the list shipped inside the Codex version in use, read
@@ -661,8 +714,8 @@ const codexModelsByVersion = new Map<string, Promise<CodexModelInfo[] | null>>()
 export function codexModels(): Promise<CodexModelInfo[] | null> {
   const plat = currentCodexPlatform();
   if (!plat) return Promise.resolve(null);
-  const version = codexActiveVersion();
-  const bin = findCodexBinary(codexDirs(version).installDir, plat);
+  const version = codexVersions.active();
+  const bin = findCodexBinary(codexVersions.dirs(version).installDir, plat);
   if (!bin) return Promise.resolve(null);
   let models = codexModelsByVersion.get(version);
   if (!models) {
@@ -710,24 +763,19 @@ function readCodexModels(bin: string): Promise<CodexModelInfo[] | null> {
   });
 }
 const codexUpdater: AgentUpdater = {
+  ...codexVersions.updaterFields,
   name: 'Codex',
-  pinned: CODEX_VERSION,
   autoUpdatesEnv: 'TWEAKABLE_CODEX_UPDATES',
   changedEvent: 'shell:codex-changed',
-  supported: () => !!currentCodexPlatform() && !!resolveNodeRuntime(INSTALL_DIR),
-  toolsDir: () => codexDirs().toolsDir,
-  installed: codexVersionInstalled,
-  active: codexActiveVersion,
   fetchChannel: () => fetchCodexChannelVersion(),
   install: (version, onOutput = () => {}) =>
     installCodex({
-      paths: codexDirs(version),
+      paths: codexVersions.dirs(version),
       runtime: resolveNodeRuntime(INSTALL_DIR)!,
       plat: currentCodexPlatform()!,
       version,
       onOutput,
     }),
-  installDir: (version) => codexDirs(version).installDir,
   test: (installDir, binary) => testCodexVersion(installDir, binary),
 };
 
@@ -829,47 +877,32 @@ async function testCodexVersion(installDir: string, binary: string): Promise<Che
 // ---- xAI's Grok Build CLI in the terminal (grok.ts) -------------------------
 /**
  * Grok Build's private install + config folders (<dataRoot>/tools/grok/
- * <version>, <dataRoot>/grok-home); the version defaults to the one a start
- * uses (grokUpdater).
+ * <version>, <dataRoot>/grok-home), kept on xAI's `stable` (grokUpdater).
  */
-function grokDirs(version: string = grokActiveVersion()) {
-  return grokPaths(claudeDataRoot(), version);
-}
-
-function grokVersionInstalled(version: string): boolean {
-  return !!findGrokBinary(grokPaths(claudeDataRoot(), version).installDir, currentGrokPlatform());
-}
-
-/**
- * The version a Grok start uses: the last tested update, else the pinned one.
- */
-function grokActiveVersion(): string {
-  const toolsDir = grokPaths(claudeDataRoot()).toolsDir;
-  return activeVersion(readUpdateState(toolsDir), GROK_VERSION, grokVersionInstalled);
-}
+const grokVersions = agentVersions({
+  pinned: GROK_VERSION,
+  platform: currentGrokPlatform,
+  paths: grokPaths,
+  find: findGrokBinary,
+});
 
 const grokUpdater: AgentUpdater = {
+  ...grokVersions.updaterFields,
   name: 'Grok Build',
-  pinned: GROK_VERSION,
   autoUpdatesEnv: 'TWEAKABLE_GROK_UPDATES',
   changedEvent: 'shell:grok-build-changed',
-  supported: () => !!currentGrokPlatform() && !!resolveNodeRuntime(INSTALL_DIR),
-  toolsDir: () => grokDirs().toolsDir,
-  installed: grokVersionInstalled,
-  active: grokActiveVersion,
-  fetchChannel: () => checkGrokChannel(grokDirs().toolsDir),
+  fetchChannel: () => checkGrokChannel(grokVersions.dirs().toolsDir),
   /**
    * A download from xAI, no npm (grok-install.ts): the pinned version is
    * checked against our SHA-256, a channel version first runs in its test.
    */
   install: (version, onOutput = () => {}) =>
     installGrok({
-      installDir: grokDirs(version).installDir,
+      installDir: grokVersions.dirs(version).installDir,
       plat: currentGrokPlatform()!,
       version,
       onOutput,
     }),
-  installDir: (version) => grokDirs(version).installDir,
   test: (installDir, binary) => testGrokVersion(installDir, binary),
 };
 
@@ -1017,10 +1050,10 @@ const grokModelsByVersion = new Map<string, GrokModels>();
 export async function grokModels(): Promise<GrokModels | null> {
   const plat = currentGrokPlatform();
   if (!plat || !session.activeScope) return null;
-  const version = grokActiveVersion();
+  const version = grokVersions.active();
   const cached = grokModelsByVersion.get(version);
   if (cached) return cached;
-  const dirs = grokDirs(version);
+  const dirs = grokVersions.dirs(version);
   const bin = findGrokBinary(dirs.installDir, plat);
   const hooks = await getAgentHooks();
   if (!bin || !hooks) return null;
@@ -1055,38 +1088,23 @@ export async function grokModels(): Promise<GrokModels | null> {
  * `configDir` for the shared start code); the version defaults to the one a
  * start uses (antigravityUpdater).
  */
-function antigravityDirs(version: string = antigravityActiveVersion()) {
-  const p = antigravityPaths(claudeDataRoot(), version);
-  return { toolsDir: p.toolsDir, installDir: p.installDir, configDir: p.homeDir };
-}
-
-function antigravityVersionInstalled(version: string): boolean {
-  return !!findAntigravityBinary(
-    antigravityPaths(claudeDataRoot(), version).installDir,
-    currentAntigravityPlatform(),
-  );
-}
-
-/**
- * The version an Antigravity start uses: the last tested update, else the
- * pinned one.
- */
-function antigravityActiveVersion(): string {
-  const toolsDir = antigravityPaths(claudeDataRoot()).toolsDir;
-  return activeVersion(readUpdateState(toolsDir), ANTIGRAVITY_VERSION, antigravityVersionInstalled);
-}
+const antigravityVersions = agentVersions({
+  pinned: ANTIGRAVITY_VERSION,
+  platform: currentAntigravityPlatform,
+  paths: (dataRoot, version) => {
+    const p = antigravityPaths(dataRoot, version);
+    return { toolsDir: p.toolsDir, installDir: p.installDir, configDir: p.homeDir };
+  },
+  find: findAntigravityBinary,
+});
 
 const antigravityUpdater: AgentUpdater = {
+  ...antigravityVersions.updaterFields,
   name: 'Antigravity',
-  pinned: ANTIGRAVITY_VERSION,
   autoUpdatesEnv: 'TWEAKABLE_ANTIGRAVITY_UPDATES',
   changedEvent: 'shell:antigravity-changed',
-  supported: () => !!currentAntigravityPlatform() && !!resolveNodeRuntime(INSTALL_DIR),
-  toolsDir: () => antigravityDirs().toolsDir,
-  installed: antigravityVersionInstalled,
-  active: antigravityActiveVersion,
   fetchChannel: () =>
-    checkAntigravityChannel(antigravityDirs().toolsDir, currentAntigravityPlatform()!),
+    checkAntigravityChannel(antigravityVersions.dirs().toolsDir, currentAntigravityPlatform()!),
   /**
    * A download from Google, no npm (antigravity-install.ts): the pinned
    * version from the core's own pin, a channel version from what the manifest
@@ -1097,7 +1115,7 @@ const antigravityUpdater: AgentUpdater = {
    */
   install: (version, onOutput = () => {}) => {
     const plat = currentAntigravityPlatform()!;
-    const dirs = antigravityDirs(version);
+    const dirs = antigravityVersions.dirs(version);
     return installAntigravity({
       installDir: dirs.installDir,
       plat,
@@ -1106,7 +1124,6 @@ const antigravityUpdater: AgentUpdater = {
       download: antigravityChannelDownload(readAntigravityChannel(dirs.toolsDir), version, plat),
     });
   },
-  installDir: (version) => antigravityDirs(version).installDir,
   test: (installDir, binary) => testAntigravityVersion(installDir, binary),
 };
 
@@ -1274,10 +1291,10 @@ const antigravityModelsByVersion = new Map<string, AntigravityModel[]>();
 export async function antigravityModels(): Promise<AntigravityModel[] | null> {
   const plat = currentAntigravityPlatform();
   if (!plat || !session.activeScope) return null;
-  const version = antigravityActiveVersion();
+  const version = antigravityVersions.active();
   const cached = antigravityModelsByVersion.get(version);
   if (cached) return cached;
-  const dirs = antigravityDirs(version);
+  const dirs = antigravityVersions.dirs(version);
   const bin = findAntigravityBinary(dirs.installDir, plat);
   const hooks = await getAgentHooks();
   if (!bin || !hooks) return null;
@@ -2456,7 +2473,7 @@ const CLAUDE_NEEDS_ADMIN = 'needs-admin';
  * runs from an ungranted folder). Grok Build's start grants the same list with
  * its own config folder (both live in the same data folder).
  */
-function claudeWinAncestorDirs(configDir: string = claudeCodeDirs().configDir): string[] {
+function claudeWinAncestorDirs(configDir: string = claudeVersions.dirs().configDir): string[] {
   return [
     session.appDir,
     terminalUploadsDir(),
@@ -2648,11 +2665,210 @@ async function agentWinLaunchCommand(opts: {
 export const terminalUploadsDir = (): string =>
   path.join(session.appStoreDir, TERMINAL_UPLOADS_DIRNAME);
 
+// ---- A start's preparation (main.ts startTerminal) --------------------------
+/**
+ * What an agent's start is prepared from: its config folder (Antigravity: its
+ * home), the hook channel (null when unavailable), the app folder's real path
+ * (the agents key their trust on it - a symlink would bring their "Trust this
+ * folder?" screen back), Settings > AI's choices, History (`resume`), the
+ * uploads folder, and whether the app copy can be offered (app-repro.ts).
+ */
+export interface TerminalStart {
+  configDir: string;
+  hooks: AgentHookSetup | null;
+  trustFrom: string;
+  model: string;
+  effort: string;
+  claudePermissionMode: Parameters<typeof claudeLaunchArgs>[0]['permissionMode'];
+  resume: boolean;
+  uploadsDir: string;
+  reproAvailable: boolean;
+}
+
+/**
+ * What every agent's instructions are built from (assistant.ts
+ * buildClaudeCodePrompt and its siblings): the app folder, the apply mode, the
+ * shared folders, the app log, and the app copy's part when `withRepro`
+ * (app-repro.ts reproPrompt).
+ */
+function instructionArgs(withRepro: boolean) {
+  return [
+    session.appDir,
+    session.applyMode,
+    session.activeScope?.grants ?? [],
+    appLogFile(),
+    reproPrompt(withRepro),
+  ] as const;
+}
+
+/**
+ * Claude Code's start: its trust for the app folder, our instructions
+ * appended to its system prompt, and its argv (claude-code.ts
+ * claudeLaunchArgs).
+ */
+function prepareClaudeStart(start: TerminalStart): string[] {
+  const {
+    configDir,
+    hooks,
+    trustFrom,
+    model,
+    effort,
+    claudePermissionMode,
+    resume,
+    uploadsDir,
+    reproAvailable,
+  } = start;
+  // The pasted / dropped files + the run scratch (the repro screenshots,
+  // the app log): both read without its "allow?" prompt (--add-dir).
+  // Run-scratch is already in the agent's write cage.
+  const folders = claudeSessionFolders({
+    appDir: trustFrom,
+    trustRoot: codexTrustRoot(trustFrom),
+    readDirs: [uploadsDir, session.runScratchDir],
+  });
+  // The app folder, the git root above it (which Claude Code may key the
+  // trust on) and those read folders, trusted in its .claude.json
+  // (claude-code.ts claudeSessionFolders, claudeConfigWithTrust). Written
+  // atomically: Claude Code in another app's session may read the same
+  // file.
+  writeClaudeTrust(configDir, folders.trusted);
+  // Our instructions for Claude Code's system prompt (appended, never
+  // replacing its own): the Claude Code built-in contract + apply mode +
+  // technical level + shared folders + the app's AGENTS.md (read through
+  // the symlink-safe gate). Rewritten at every start.
+  const appendFile = path.join(configDir, CLAUDE_APPEND_PROMPT_FILENAME);
+  fs.writeFileSync(
+    appendFile,
+    buildClaudeCodePrompt(...instructionArgs(reproAvailable && !!hooks)),
+  );
+  return claudeLaunchArgs({
+    settingsFile: hooks?.claudeSettingsFile ?? null,
+    appendPromptFile: appendFile,
+    model,
+    effort,
+    permissionMode: claudePermissionMode,
+    resume,
+    addDirs: folders.addDirs,
+  });
+}
+
+/**
+ * Codex's start: the app folder trusted in its config file, and its argv -
+ * our instructions as its developer instructions (codex.ts codexLaunchArgs).
+ */
+function prepareCodexStart(start: TerminalStart): string[] {
+  const { configDir, hooks, trustFrom, model, effort, resume, reproAvailable } = start;
+  // Its config file gets what Codex reads nowhere else: the app folder
+  // trusted (codex.ts codexConfigWithDefaults - only added when missing).
+  // (None yet: its first start. The agent can write this folder: a link
+  // there is refused, never read or written through - atomic-file.ts.)
+  const configFile = path.join(configDir, 'config.toml');
+  const configText = readFileBelow(configDir, configFile) ?? '';
+  const withDefaults = codexConfigWithDefaults(configText, codexTrustRoot(trustFrom));
+  if (withDefaults !== configText) writeFileBelow(configDir, configFile, withDefaults);
+  // Codex: our instructions as its developer instructions (it reads the
+  // app's AGENTS.md itself), the hooks + its settings as command-line
+  // overrides (codex.ts codexLaunchArgs).
+  return codexLaunchArgs({
+    hookCommand: hooks?.posixHookCommand ?? null,
+    instructions: buildCodexPrompt(...instructionArgs(reproAvailable && !!hooks)),
+    model,
+    effort,
+    resume,
+  });
+}
+
+/**
+ * Grok Build's start: our hook file, its own HOME, the app folder trusted, and
+ * its argv - our rules added with --rules (grok.ts grokLaunchArgs).
+ */
+function prepareGrokStart(start: TerminalStart): string[] {
+  const { configDir, hooks, trustFrom, model, effort, resume, reproAvailable } = start;
+  // Grok loads hooks only from files: ours is rewritten at every start
+  // (grok.ts writeGrokHookFile); without the hook channel, no stale one is
+  // left to run. Its HOME of its own (grok.ts grokUserHome) must exist at
+  // the Unconfined level too.
+  if (hooks) writeGrokHookFile(configDir, grokHookFileText(hooks.grokHookHandler));
+  else fs.rmSync(grokHookFilePath(configDir), { force: true });
+  fs.mkdirSync(grokUserHome(configDir), { recursive: true });
+  // The app folder trusted in its own store (no "Do you trust the contents
+  // of this directory?" screen - it is caged anyway; an untrusted folder
+  // would also hold our hooks back): keyed on the real path, as Grok does.
+  writeGrokTrust(configDir, trustFrom);
+  // Our rules appended to Grok's prompt (--rules; it reads the app's
+  // AGENTS.md itself), its off switches + the removed tools as flags
+  // (grok.ts grokLaunchArgs).
+  return grokLaunchArgs({
+    instructions: buildGrokPrompt(...instructionArgs(reproAvailable && !!hooks)),
+    model,
+    effort,
+    resume,
+    // History: the folder's last conversation, not an empty session
+    // (grok.ts grokLastPromptedSession).
+    resumeSession: resume ? grokLastPromptedSession(configDir, [session.appDir, trustFrom]) : null,
+  });
+}
+
+/**
+ * Antigravity's start: our hook, command tool and rules written into its home
+ * (it loads them only from there), and its argv (antigravity.ts
+ * antigravityLaunchArgs).
+ */
+function prepareAntigravityStart(start: TerminalStart): string[] {
+  const { configDir, hooks, trustFrom, model, effort, resume, reproAvailable } = start;
+  // Antigravity loads its hooks, its MCP servers and its rules only from
+  // files in its home: ours are rewritten at every start (antigravity.ts).
+  // It does not start without the hook channel: our hook is what answers
+  // every tool call (its own command tool cannot run in the cage - ours
+  // takes its place), and the command tool's server runs on the bundled
+  // node, as the hook program does.
+  if (!hooks) {
+    throw new Error("Antigravity needs the Assistant's hook channel, which is unavailable");
+  }
+  writeAntigravityHookFile(configDir, hooks.antigravityHookCommand);
+  // Commands run in the app folder, with the run scratch as their HOME
+  // (never Antigravity's own home, where its login is).
+  writeAntigravityMcpFile(
+    configDir,
+    hooks.antigravityMcpEntry({
+      appDir: trustFrom,
+      commandHome: session.runScratchDir || null,
+    }),
+  );
+  // Our instructions as its two global rules files (it has no flag for
+  // them, and reads the app's AGENTS.md itself), fitted to the sizes it
+  // cuts at without a word (assistant.ts buildAntigravityRules).
+  const rules = buildAntigravityRules(...instructionArgs(reproAvailable));
+  writeAntigravityRulesFile(configDir, rules.contract);
+  writeAntigravitySessionRulesFile(configDir, rules.session.text);
+  if (Buffer.byteLength(rules.contract, 'utf8') > ANTIGRAVITY_RULES_FILE_MAX_BYTES) {
+    logShell(
+      'warn',
+      'terminal',
+      `the Antigravity contract is over ${ANTIGRAVITY_RULES_FILE_MAX_BYTES} bytes: Antigravity cuts its end`,
+    );
+  }
+  if (rules.session.blocksLeftOut || rules.session.importsLeftOut.length) {
+    logShell(
+      'warn',
+      'terminal',
+      `Antigravity's rules are full: ${rules.session.blocksLeftOut} part(s) left out, ` +
+        `${rules.session.importsLeftOut.length} imported file(s) only named for it to read`,
+    );
+  }
+  // The app folder trusted for this launch (no "Do you trust the contents
+  // of this project?" question - it is caged anyway), its off settings,
+  // the Model / Effort; History = its own "continue", which resumes this
+  // FOLDER's last conversation (antigravity.ts antigravityLaunchArgs).
+  return antigravityLaunchArgs({ appDir: trustFrom, model, effort, resume });
+}
+
 /**
  * The coding-agent CLIs of the terminal, as data: what the IPC handlers and the
- * terminal start look up by the panel's `agent` id. Their sign-in flows, ready
- * states and Claude Code's Windows console restart differ in behaviour, so the
- * start handler (main.ts startTerminal) keeps those as explicit branches.
+ * terminal start look up by the panel's `agent` id, the preparation of each
+ * start included (`prepare`). Their sign-in flows, ready states and Claude
+ * Code's Windows console restart differ in behaviour, so the start handler
+ * (main.ts startTerminal) keeps those as explicit branches.
  */
 export type TerminalAgentId = 'claude-code' | 'codex' | 'grok-build' | 'antigravity';
 export interface TerminalAgent {
@@ -2697,6 +2913,22 @@ export interface TerminalAgent {
    * others ignore the last argument).
    */
   launchCommand: typeof claudeLaunchCommand;
+  /**
+   * Write what it reads at its start (its config, hooks, trust, our
+   * instructions) and give its argv.
+   */
+  prepare: (start: TerminalStart) => string[];
+  /**
+   * One session of it on the machine at a time: the lock for the app `app`,
+   * or who holds it (Antigravity: antigravity.ts
+   * acquireAntigravitySessionLock). Absent = no limit.
+   */
+  sessionLock?: (app: string) => AgentSessionLockResult;
+  /**
+   * Its start waits (a few seconds at most) for the previous session's
+   * process to be gone.
+   */
+  waitsForPreviousExit?: boolean;
 }
 export const TERMINAL_AGENTS: Readonly<Record<TerminalAgentId, TerminalAgent>> = {
   'claude-code': {
@@ -2709,11 +2941,12 @@ export const TERMINAL_AGENTS: Readonly<Record<TerminalAgentId, TerminalAgent>> =
     hookSignals: CLAUDE_HOOK_SIGNALS,
     pkg: () => currentClaudePlatform()?.pkg,
     notYet: false,
-    dirs: () => claudeCodeDirs(),
-    findBinary: (installDir) => findClaudeBinary(installDir, currentClaudePlatform()),
+    dirs: () => claudeVersions.dirs(),
+    findBinary: claudeVersions.findBinary,
     env: (base, configDir, winPreload) =>
       claudeCodeEnv(base, configDir, process.platform, winPreload),
     launchCommand: claudeLaunchCommand,
+    prepare: prepareClaudeStart,
   },
   codex: {
     id: 'codex',
@@ -2725,10 +2958,11 @@ export const TERMINAL_AGENTS: Readonly<Record<TerminalAgentId, TerminalAgent>> =
     hookSignals: CODEX_HOOK_SIGNALS,
     pkg: () => currentCodexPlatform()?.pkg,
     notYet: true,
-    dirs: () => codexDirs(),
-    findBinary: (installDir) => findCodexBinary(installDir, currentCodexPlatform()),
+    dirs: () => codexVersions.dirs(),
+    findBinary: codexVersions.findBinary,
     env: (base, configDir) => codexEnv(base, configDir),
     launchCommand: codexLaunchCommand,
+    prepare: prepareCodexStart,
   },
   'grok-build': {
     id: 'grok-build',
@@ -2746,10 +2980,11 @@ export const TERMINAL_AGENTS: Readonly<Record<TerminalAgentId, TerminalAgent>> =
       return plat ? `grok-${plat.os}-${plat.cpu}` : undefined;
     },
     notYet: false,
-    dirs: () => grokDirs(),
-    findBinary: (installDir) => findGrokBinary(installDir, currentGrokPlatform()),
+    dirs: () => grokVersions.dirs(),
+    findBinary: grokVersions.findBinary,
     env: (base, configDir) => grokEnv(base, configDir),
     launchCommand: grokLaunchCommand,
+    prepare: prepareGrokStart,
   },
   antigravity: {
     id: 'antigravity',
@@ -2768,10 +3003,24 @@ export const TERMINAL_AGENTS: Readonly<Record<TerminalAgentId, TerminalAgent>> =
       return plat ? `antigravity-${plat.manifest}` : undefined;
     },
     notYet: false,
-    dirs: () => antigravityDirs(),
-    findBinary: (installDir) => findAntigravityBinary(installDir, currentAntigravityPlatform()),
+    dirs: () => antigravityVersions.dirs(),
+    findBinary: antigravityVersions.findBinary,
     env: (base, configDir) => antigravityEnv(base, configDir),
     launchCommand: antigravityLaunchCommand,
+    prepare: prepareAntigravityStart,
+    /**
+     * Every app's core shares its home, whose rules it reads again for every
+     * request: another app's start would rewrite them under a running
+     * session.
+     */
+    sessionLock: (app) => acquireAntigravitySessionLock(antigravityVersions.dirs().toolsDir, app),
+    /**
+     * It keeps a lock on a conversation while its process lives, and warns
+     * ("Conversation already open in another CLI instance") when a new one
+     * opens it meanwhile (measured with its 1.5.25: History right after a
+     * stop).
+     */
+    waitsForPreviousExit: true,
   },
 };
 

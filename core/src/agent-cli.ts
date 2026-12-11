@@ -3,11 +3,12 @@
 //==============================================================================
 // agent-cli.ts - what every terminal coding-agent CLI shares: the private npm
 // install of a pinned version, the Linux + macOS cage scopes around the whole
-// process, its cage env, the sign-in callback port, the Developer ID check of
-// a downloaded macOS build, the Authenticode check of a downloaded Windows
-// build, and TOML strings for config overrides. The per-vendor parts live in
-// claude-code.ts (Anthropic's Claude Code), codex.ts (OpenAI's Codex CLI),
-// grok.ts (xAI's Grok Build) and antigravity.ts (Google's Antigravity).
+// process, its cage env, the shape of a one-session-on-the-machine lock, the
+// sign-in callback port, the Developer ID check of a downloaded macOS build,
+// the Authenticode check of a downloaded Windows build, and TOML strings for
+// config overrides. The per-vendor parts live in claude-code.ts (Anthropic's
+// Claude Code), codex.ts (OpenAI's Codex CLI), grok.ts (xAI's Grok Build) and
+// antigravity.ts (Google's Antigravity).
 // Electron-free.
 //==============================================================================
 
@@ -172,6 +173,26 @@ export function stringEnv(env: NodeJS.ProcessEnv): Record<string, string> {
   for (const [k, v] of Object.entries(env)) if (typeof v === 'string') out[k] = v;
   return out;
 }
+
+// ---- One session on the machine ---------------------------------------------
+/**
+ * A core's hold on an agent that allows one session on the machine at a time
+ * (Antigravity: antigravity.ts acquireAntigravitySessionLock): `refresh` it
+ * every `refreshEveryMs` while the session runs, `release` it at its end. Both
+ * touch the lock only while it is still this hold's: a lock taken over
+ * meanwhile is left alone.
+ */
+export interface AgentSessionLock {
+  refreshEveryMs: number;
+  refresh: (now?: number) => void;
+  release: () => void;
+}
+
+/**
+ * Taking an agent's session lock: the lock, or the app whose core holds it
+ * ('' when that is unknown).
+ */
+export type AgentSessionLockResult = { lock: AgentSessionLock } | { heldBy: string };
 
 // ---- The Linux cage ---------------------------------------------------------
 /**

@@ -23,7 +23,19 @@
 //     fallback, the first case fails with ENOENT;
 //   - an x64 and an Any CPU .NET program (both emulated x64 on Windows on
 //     ARM) run caged with the shim built for their CPU, and so does the
-//     ARM64 node they start (cage-pipe-shim/shim-pick.h).
+//     ARM64 node they start (cage-pipe-shim/shim-pick.h);
+//   - a job per command (CAGE_SHIM_COMMAND_JOBS=1, what the core sets for
+//     Claude Code): the cage's first program stops a command it started with
+//     `taskkill /PID <pid> /T /F` and the command's whole tree ends, a
+//     detached grandchild included, while its other commands run on; a call
+//     for a process that is not its own child, or without /T, runs as it is
+//     (refused in the AppContainer). Without the switch every one of those
+//     calls is refused and the trees run on - the negative control;
+//   - the same job per command when the first program and its command are
+//     of two CPUs on Windows on ARM (an ARM64 node stopping an x64 command,
+//     an x64 program stopping an ARM64 one): the tree ends, and the first
+//     program alone makes jobs - the mark it leaves in its children crosses
+//     between the x64 and the ARM64 shim.
 // Skips off Windows or without the prebuilt helper + shim / the bundled node.
 //==============================================================================
 
@@ -47,6 +59,7 @@ import {
 } from '../src/sandbox.ts';
 import { computeScope } from '../src/containment.ts';
 import { CAGED_REALPATH_FLAGS, resolveNodeRuntime } from '../src/node-runtime.ts';
+import { removeDir } from './helpers.ts';
 
 const coreRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const helper = path.join(
@@ -191,17 +204,39 @@ static class Launcher {
 }
 `;
 
+const NO_CSC = 'no C# compiler (.NET Framework 4) on this Windows';
+
+/**
+ * The C# compiler every Windows ships with the .NET Framework 4.
+ */
+function findCsc(): string | undefined {
+  const netfx = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'Microsoft.NET');
+  return ['Framework64', 'Framework']
+    .map((d) => path.join(netfx, d, 'v4.0.30319', 'csc.exe'))
+    .find((f) => fs.existsSync(f));
+}
+
+/**
+ * Compile a C# source into `<work>\<name>.exe` for that platform (`x64`,
+ * `anycpu`) and return the program.
+ */
+function compileCs(csc: string, work: string, name: string, cs: string, platform: string): string {
+  const source = path.join(work, `${name}.cs`);
+  const exe = path.join(work, `${name}.exe`);
+  fs.writeFileSync(source, cs);
+  const c = spawnSync(csc, ['-nologo', `-platform:${platform}`, `-out:${exe}`, source], {
+    encoding: 'utf8',
+  });
+  assert.equal(c.status, 0, `csc: ${c.stdout}${c.stderr}`);
+  return exe;
+}
+
 test('e2e (Windows): an x64 and an Any CPU program get the shim of their own CPU, and so do their children', async (t) => {
   const why = skipReason();
   if (why) return t.skip(why);
-  const netfx = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'Microsoft.NET');
-  const csc = ['Framework64', 'Framework']
-    .map((d) => path.join(netfx, d, 'v4.0.30319', 'csc.exe'))
-    .find((f) => fs.existsSync(f));
-  if (!csc) return t.skip('no C# compiler (.NET Framework 4) on this Windows');
+  const csc = findCsc();
+  if (!csc) return t.skip(NO_CSC);
   const work = tmpWork(t, 'tw-wshim-arch-');
-  const source = path.join(work, 'launcher.cs');
-  fs.writeFileSync(source, LAUNCHER_CS);
   const script = path.join(work, 'spawn.cjs');
   fs.writeFileSync(
     script,
@@ -217,11 +252,7 @@ console.log('CHILD status=' + r.status + ' out=' + r.stdout);
   // (without a shim its piped spawn hangs, here until the 20 s timeout). On
   // x64 Windows the same runs are all native.
   for (const platform of ['anycpu', 'x64']) {
-    const exe = path.join(work, `launcher-${platform}.exe`);
-    const c = spawnSync(csc, ['-nologo', `-platform:${platform}`, `-out:${exe}`, source], {
-      encoding: 'utf8',
-    });
-    assert.equal(c.status, 0, `csc: ${c.stdout}${c.stderr}`);
+    const exe = compileCs(csc, work, `launcher-${platform}`, LAUNCHER_CS, platform);
     const r = collect(
       spawnConfined(coreRoot, scopeFor(work), exe, [node, ...nodeArgs], {
         cwd: work,
@@ -352,6 +383,256 @@ setInterval(() => {}, 1000);
     await waitFor(() => !alive(grandchild), 5000),
     'a detached grandchild dies with the helper',
   );
+});
+
+/**
+ * The cage's first program for the job-per-command test (the agent CLI's
+ * part): starts two commands, each a node "shell" with a DETACHED grandchild
+ * (outside node's own kill-on-close job), then stops them with taskkill, the
+ * way Claude Code does. After each step it writes `<step>.json` (the taskkill
+ * exit codes) and waits for the test's `<step>.go`.
+ */
+const COMMAND_JOBS_ROOT = `const { spawn, spawnSync } = require('node:child_process');
+const fs = require('node:fs'), path = require('node:path');
+const work = __dirname;
+const idle = [...process.execArgv, '-e', 'setInterval(() => {}, 1000)'];
+if (process.argv[2] === 'shell') {
+  const g = spawn(process.execPath, idle, { stdio: 'ignore', detached: true });
+  fs.writeFileSync(path.join(work, process.argv[3] + '.leaf'), String(g.pid));
+  setInterval(() => {}, 1000);
+} else {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const until = async (name) => { while (!fs.existsSync(path.join(work, name))) await sleep(50); };
+  const step = async (name, data) => {
+    fs.writeFileSync(path.join(work, name + '.tmp'), JSON.stringify(data));
+    fs.renameSync(path.join(work, name + '.tmp'), path.join(work, name + '.json'));
+    await until(name + '.go');
+  };
+  const command = (tag) => spawn(process.execPath, [...process.execArgv, __filename, 'shell', tag], { stdio: 'ignore' });
+  const taskkill = (file, args) => spawnSync(file, args, { encoding: 'utf8', timeout: 20000 }).status;
+  const system = path.join(process.env.SystemRoot, 'System32', 'taskkill.exe');
+  (async () => {
+    const a = command('a'), b = command('b');
+    await until('a.leaf');
+    await until('b.leaf');
+    const leafB = fs.readFileSync(path.join(work, 'b.leaf'), 'utf8');
+    await step('first', { a: a.pid, b: b.pid, tree: taskkill(system, ['/PID', String(a.pid), '/T', '/F']) });
+    await step('second', {
+      notOurs: taskkill(system, ['/PID', leafB, '/T', '/F']),
+      noTree: taskkill(system, ['/PID', String(b.pid), '/F']),
+    });
+    await step('third', { tree: taskkill('taskkill', ['/f', '/t', '/pid', String(b.pid)]) });
+    process.exit(0);
+  })();
+}
+`;
+
+test('e2e (Windows): with command jobs, taskkill /PID <pid> /T /F from the first program ends that command tree', async (t) => {
+  const why = skipReason();
+  if (why) return t.skip(why);
+  for (const jobs of [true, false]) {
+    const label = jobs ? 'command jobs on' : 'command jobs off';
+    const work = tmpWork(t, 'tw-wshim-jobs-');
+    const script = path.join(work, 'root.cjs');
+    fs.writeFileSync(script, COMMAND_JOBS_ROOT);
+    const [file, args] = nodeCmd(script);
+    const confined = winConfinedArgv(coreRoot, scopeFor(work), file, args);
+    const run = spawn(confined.file, confined.args, {
+      cwd: work,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, ...(jobs ? { CAGE_SHIM_COMMAND_JOBS: '1' } : {}) },
+    });
+    const r = collect(run);
+    // Whatever fails below, the helper's end takes the caged tree with it.
+    t.after(async () => {
+      run.kill('SIGKILL');
+      await r.exit;
+    });
+    const step = async (name: string): Promise<Record<string, number>> => {
+      const result = path.join(work, `${name}.json`);
+      assert.ok(await waitFor(() => fs.existsSync(result), 30000), `${label}, ${name}: ${r.out()}`);
+      return JSON.parse(fs.readFileSync(result, 'utf8')) as Record<string, number>;
+    };
+    const go = (name: string) => fs.writeFileSync(path.join(work, `${name}.go`), '');
+    const leaf = (tag: string) => Number(fs.readFileSync(path.join(work, `${tag}.leaf`), 'utf8'));
+
+    // Claude Code's call on command a: with the jobs its shell and its
+    // detached grandchild end, and command b runs on.
+    const first = await step('first');
+    const [a, b] = [first.a!, first.b!];
+    const [leafA, leafB] = [leaf('a'), leaf('b')];
+    if (jobs) {
+      assert.equal(first.tree, 0, `${label}: ${r.out()}`);
+      assert.ok(
+        await waitFor(() => !alive(a) && !alive(leafA), 5000),
+        'command a ended, whole tree',
+      );
+    } else {
+      assert.notEqual(first.tree, 0, 'the AppContainer refuses taskkill');
+      assert.ok(alive(a) && alive(leafA), 'without the jobs command a runs on');
+    }
+    assert.ok(alive(b) && alive(leafB), `${label}: command b runs on`);
+    go('first');
+
+    // Not a tree kill of one of its own children: the call runs as it is.
+    const second = await step('second');
+    assert.notEqual(second.notOurs, 0, `${label}: a process that is not its child`);
+    assert.notEqual(second.noTree, 0, `${label}: no /T`);
+    assert.ok(alive(b) && alive(leafB), `${label}: command b still runs`);
+    go('second');
+
+    // Other spellings of the same call (by name, lower case, another order).
+    const third = await step('third');
+    if (jobs) {
+      assert.equal(third.tree, 0, `${label}: ${r.out()}`);
+      assert.ok(
+        await waitFor(() => !alive(b) && !alive(leafB), 5000),
+        'command b ended, whole tree',
+      );
+    } else {
+      assert.notEqual(third.tree, 0);
+      assert.ok(alive(b) && alive(leafB), 'without the jobs command b runs on');
+    }
+    go('third');
+    assert.equal(await r.exit, 0, `${label}: ${r.out()}`);
+  }
+});
+
+/**
+ * The two-CPU job test's node part. As the cage's first program (its argument:
+ * the LAUNCHER_CS program) it starts the launcher on itself as a "shell",
+ * stops that command the way Claude Code does once the tree is up, writes
+ * `result.json` (the command's pid, taskkill's exit code) and waits for `go`.
+ * As the "shell": a node with a DETACHED grandchild, their pids in `shell`
+ * and `leaf`.
+ */
+const TWO_CPU_ROOT = `const { spawn, spawnSync } = require('node:child_process');
+const fs = require('node:fs'), path = require('node:path');
+const work = __dirname;
+if (process.argv[2] === 'shell') {
+  const idle = [...process.execArgv, '-e', 'setInterval(() => {}, 1000)'];
+  const g = spawn(process.execPath, idle, { stdio: 'ignore', detached: true });
+  fs.writeFileSync(path.join(work, 'shell'), String(process.pid));
+  fs.writeFileSync(path.join(work, 'leaf'), String(g.pid));
+  setInterval(() => {}, 1000);
+} else {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const until = async (name) => { while (!fs.existsSync(path.join(work, name))) await sleep(50); };
+  (async () => {
+    const shell = [process.execPath, ...process.execArgv, __filename, 'shell'];
+    const c = spawn(process.argv[2], shell, { stdio: 'ignore' });
+    await until('leaf');
+    const system = path.join(process.env.SystemRoot, 'System32', 'taskkill.exe');
+    const k = spawnSync(system, ['/PID', String(c.pid), '/T', '/F'], { timeout: 20000 });
+    fs.writeFileSync(path.join(work, 'result.tmp'), JSON.stringify({ command: c.pid, status: k.status }));
+    fs.renameSync(path.join(work, 'result.tmp'), path.join(work, 'result.json'));
+    await until('go');
+    process.exit(0);
+  })();
+}
+`;
+
+/**
+ * The same first program in C#, for an x64 one: its first argument is the work
+ * folder, the others the command to start (the node "shell" above).
+ */
+const TWO_CPU_ROOT_CS = `using System;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Threading;
+static class Root {
+  static int Main(string[] a) {
+    string work = a[0];
+    var psi = new ProcessStartInfo(a[1], string.Join(" ", a.Skip(2).Select(s => "\\"" + s + "\\"")));
+    psi.UseShellExecute = false;
+    var p = Process.Start(psi);
+    while (!File.Exists(Path.Combine(work, "leaf"))) Thread.Sleep(50);
+    var system = Path.Combine(Environment.GetEnvironmentVariable("SystemRoot"), "System32", "taskkill.exe");
+    var kill = new ProcessStartInfo(system, "/PID " + p.Id + " /T /F");
+    kill.UseShellExecute = false;
+    var k = Process.Start(kill);
+    k.WaitForExit();
+    File.WriteAllText(Path.Combine(work, "result.tmp"), "{\\"command\\":" + p.Id + ",\\"status\\":" + k.ExitCode + "}");
+    File.Move(Path.Combine(work, "result.tmp"), Path.Combine(work, "result.json"));
+    while (!File.Exists(Path.Combine(work, "go"))) Thread.Sleep(50);
+    return 0;
+  }
+}
+`;
+
+test('e2e (Windows): with command jobs, a first program and a command of two CPUs - the tree ends, only the first program makes jobs', async (t) => {
+  const why = skipReason();
+  if (why) return t.skip(why);
+  const csc = findCsc();
+  if (!csc) return t.skip(NO_CSC);
+  const node = resolveNodeRuntime(coreRoot)!.node;
+  // On Windows on ARM the C# programs run as emulated x64 and the bundled node
+  // as ARM64: the first program's mark has to cross from the ARM64 shim to the
+  // x64 one and back. On x64 Windows the same runs are all native.
+  const cases: { label: string; argv: (work: string, script: string) => [string, string[]] }[] = [
+    {
+      label: 'a node stops an x64 command',
+      argv: (work, script) => [
+        node,
+        [...CAGED_REALPATH_FLAGS, script, compileCs(csc, work, 'launcher', LAUNCHER_CS, 'x64')],
+      ],
+    },
+    {
+      label: 'an x64 program stops a node command',
+      argv: (work, script) => [
+        compileCs(csc, work, 'root', TWO_CPU_ROOT_CS, 'x64'),
+        [work, node, ...CAGED_REALPATH_FLAGS, script, 'shell'],
+      ],
+    },
+  ];
+  for (const { label, argv } of cases) {
+    const work = fs.mkdtempSync(path.join(os.tmpdir(), 'tw-wshim-cpus-'));
+    const cage: { run?: ChildProcess } = {};
+    // One hook, in this order: the helper's end takes the caged tree with it,
+    // and only then can the folder go.
+    t.after(async () => {
+      const started = cage.run;
+      if (started && started.exitCode === null) {
+        const ended = new Promise((r) => started.on('exit', r));
+        started.kill('SIGKILL');
+        await ended;
+      }
+      await removeDir(work);
+    });
+    const script = path.join(work, 'root.cjs');
+    fs.writeFileSync(script, TWO_CPU_ROOT);
+    const [file, args] = argv(work, script);
+    const confined = winConfinedArgv(coreRoot, scopeFor(work), file, args);
+    const log = path.join(work, 'shim.log');
+    const run = spawn(confined.file, confined.args, {
+      cwd: work,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, CAGE_SHIM_COMMAND_JOBS: '1', CAGE_SHIM_LOG: log },
+    });
+    cage.run = run;
+    const r = collect(run);
+    const result = path.join(work, 'result.json');
+    assert.ok(await waitFor(() => fs.existsSync(result), 40000), `${label}: ${r.out()}`);
+    const { command, status } = JSON.parse(fs.readFileSync(result, 'utf8')) as {
+      command: number;
+      status: number;
+    };
+    const pid = (name: string) => Number(fs.readFileSync(path.join(work, name), 'utf8'));
+    const [shell, leaf] = [pid('shell'), pid('leaf')];
+    assert.equal(status, 0, `${label}: ${r.out()}`);
+    assert.ok(
+      await waitFor(() => !alive(command) && !alive(shell) && !alive(leaf), 5000),
+      `${label}: the command ended, whole tree`,
+    );
+    fs.writeFileSync(path.join(work, 'go'), '');
+    assert.equal(await r.exit, 0, `${label}: ${r.out()}`);
+
+    // Every process of the run had the shim, of one CPU or the other; the
+    // first program alone found no mark and made jobs.
+    const shimLog = fs.readFileSync(log, 'utf8');
+    assert.equal((shimLog.match(/command jobs: on/g) ?? []).length, 1, `${label}: ${shimLog}`);
+  }
 });
 
 test('winShimPath: the shim ships beside the helper (none for an arch without one)', (t) => {

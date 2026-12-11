@@ -37,12 +37,15 @@
 // (ANTIGRAVITY_COMMAND_TOOL).
 //==============================================================================
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { TurnSignal } from './agent-turn';
 import type { ContainmentScope } from './containment';
 import {
   agentCageEnv,
+  type AgentSessionLock,
+  type AgentSessionLockResult,
   fileOrNull,
   linuxAgentCageScope,
   macAgentCageScope,
@@ -51,6 +54,7 @@ import {
   withVendorHosts,
 } from './agent-cli';
 import { readFileBelow, removeFileBelow, writeFileBelow } from './atomic-file';
+import { pidAlive } from './agent-updates';
 import { hookCommand } from './agent-hooks';
 import { stripTerminalEscapes } from './agent-prompts';
 import { CAGED_REALPATH_FLAGS, type NodeInvocation } from './node-runtime';
@@ -1059,6 +1063,125 @@ export function antigravityToolDecision(toolName: unknown): AntigravityToolDecis
     return { decision: 'deny', reason: `${toolName} is turned off in this app.` };
   }
   return { decision: 'allow' };
+}
+
+// ---- One session on the machine --------------------------------------------
+/**
+ * Every app's core gives Antigravity the SAME home, and each start writes this
+ * app's session rules and its command tool's folder there (the files above).
+ * Antigravity reads its rules files again for EVERY request, and its
+ * mcp_config.json again whenever the command tool's server starts (measured
+ * with 1.5.25): a second app starting Antigravity would turn a running
+ * session's instructions - and, once its server restarts, its command folder -
+ * into the other app's. So one
+ * Antigravity session on the machine at a time: a lock file in its tools
+ * folder (outside the home, which the caged agent can write), held by the
+ * core whose panel runs it, `{pid, token, app, at}`.
+ */
+export const ANTIGRAVITY_SESSION_LOCK_FILE = 'session.lock';
+/**
+ * How often the holder refreshes the lock's `at` while its session runs.
+ */
+const ANTIGRAVITY_SESSION_LOCK_REFRESH_MS = 30 * 1000;
+/**
+ * A lock not refreshed for this long is stale whatever its pid (a crashed
+ * core's pid can be reused by another process).
+ */
+export const ANTIGRAVITY_SESSION_LOCK_STALE_MS = 2 * 60 * 1000;
+
+interface SessionLockRecord {
+  pid?: unknown;
+  token?: unknown;
+  app?: unknown;
+  at?: unknown;
+}
+
+function readSessionLock(file: string): SessionLockRecord | null {
+  try {
+    const value = JSON.parse(fs.readFileSync(file, 'utf8')) as unknown;
+    return value && typeof value === 'object' ? (value as SessionLockRecord) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether a record found in the lock file is another core's live session
+ * (pure): its pid alive and not ours, refreshed within
+ * ANTIGRAVITY_SESSION_LOCK_STALE_MS. Our own pid = a session of this core still
+ * ending (a restart): ours to take over.
+ */
+export function antigravitySessionLockLive(
+  held: SessionLockRecord | null,
+  opts: { pid: number; now: number; isAlive: (pid: number) => boolean },
+): boolean {
+  return (
+    !!held &&
+    typeof held.pid === 'number' &&
+    held.pid !== opts.pid &&
+    typeof held.at === 'number' &&
+    opts.now - held.at < ANTIGRAVITY_SESSION_LOCK_STALE_MS &&
+    opts.now >= held.at - ANTIGRAVITY_SESSION_LOCK_STALE_MS &&
+    opts.isAlive(held.pid)
+  );
+}
+
+/**
+ * Take the machine's Antigravity session lock for `app` (its name, shown to
+ * the user of another app that tries to start Antigravity meanwhile). The file
+ * appears whole or not at all: written beside it, then hard-linked into place
+ * (a link fails if the name exists). A stale record is removed and the link
+ * tried once more.
+ */
+export function acquireAntigravitySessionLock(
+  toolsDir: string,
+  app: string,
+  opts: { pid?: number; now?: number; isAlive?: (pid: number) => boolean } = {},
+): AgentSessionLockResult {
+  const pid = opts.pid ?? process.pid;
+  const isAlive = opts.isAlive ?? pidAlive;
+  const file = path.join(toolsDir, ANTIGRAVITY_SESSION_LOCK_FILE);
+  const token = crypto.randomBytes(16).toString('hex');
+  const record = (at: number) => JSON.stringify({ pid, token, app, at });
+  const temp = `${file}.${pid}-${token}`;
+  const ours = () => readSessionLock(file)?.token === token;
+  fs.mkdirSync(toolsDir, { recursive: true });
+  let held: SessionLockRecord | null = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    fs.writeFileSync(temp, record(opts.now ?? Date.now()));
+    let linked = false;
+    try {
+      fs.linkSync(temp, file);
+      linked = true;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+    } finally {
+      // Linked, `temp` is a second name of the lock itself: it goes, so a
+      // refresh writes a new file and renames it over the lock.
+      fs.rmSync(temp, { force: true });
+    }
+    if (linked) {
+      // Its token tells this acquisition's file from a later holder's.
+      const lock: AgentSessionLock = {
+        refreshEveryMs: ANTIGRAVITY_SESSION_LOCK_REFRESH_MS,
+        refresh: (now = Date.now()) => {
+          if (!ours()) return;
+          // Replaced whole (a rename), never read half-written.
+          fs.writeFileSync(temp, record(now));
+          fs.renameSync(temp, file);
+        },
+        release: () => {
+          if (ours()) fs.rmSync(file, { force: true });
+        },
+      };
+      return { lock };
+    }
+    held = readSessionLock(file);
+    const now = opts.now ?? Date.now();
+    if (antigravitySessionLockLive(held, { pid, now, isAlive })) break;
+    fs.rmSync(file, { force: true });
+  }
+  return { heldBy: typeof held?.app === 'string' ? held.app : '' };
 }
 
 // ---- Launch -----------------------------------------------------------------

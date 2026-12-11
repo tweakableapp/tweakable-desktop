@@ -473,12 +473,17 @@ export { copyTreeNoFollow, ReproCopyError, trackedFilter, type CopyStats };
 
 /**
  * Read a small REGULAR file the agent may have planted something at, without
- * following a link or waiting on a FIFO (O_NOFOLLOW | O_NONBLOCK + fstat); null
- * when it is not one or is over `max` bytes.
+ * following a link or waiting on a FIFO (an lstat, then O_NOFOLLOW |
+ * O_NONBLOCK + an fstat of the same file); null when it is not one or is over
+ * `max` bytes. Windows has no O_NOFOLLOW: there the lstat refuses a link, and
+ * the fstat's device + file id a link put in its place after the lstat.
  */
 export function readSmallFileNoFollow(p: string, max = 16 * 1024 * 1024): Buffer | null {
+  let seen: fs.BigIntStats;
   let fd: number;
   try {
+    seen = fs.lstatSync(p, { bigint: true });
+    if (!seen.isFile()) return null;
     fd = fs.openSync(
       p,
       fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0),
@@ -487,9 +492,10 @@ export function readSmallFileNoFollow(p: string, max = 16 * 1024 * 1024): Buffer
     return null;
   }
   try {
-    const st = fs.fstatSync(fd);
-    if (!st.isFile() || st.size > max) return null;
-    const buf = Buffer.alloc(st.size);
+    const st = fs.fstatSync(fd, { bigint: true });
+    if (!st.isFile() || st.dev !== seen.dev || st.ino !== seen.ino) return null;
+    if (st.size > BigInt(max)) return null;
+    const buf = Buffer.alloc(Number(st.size));
     let off = 0;
     while (off < buf.length) {
       const n = fs.readSync(fd, buf, off, buf.length - off, off);

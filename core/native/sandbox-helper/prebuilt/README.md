@@ -27,11 +27,13 @@ or musl) of its arch with a Landlock-capable kernel (>= 5.13). The build is repr
 **Windows:** both `sandbox-helper.exe` binaries are built from
 [`../sandbox-helper-win.c`](../sandbox-helper-win.c) (MSVC 17.14, `cl` 19.44.35229, static CRT,
 `/Brepro` deterministic) with the x64-hosted toolset. The `cage-pipe-shim.dll` beside each is built from
-[`../../cage-pipe-shim/cage-pipe-shim.cpp`](../../cage-pipe-shim/cage-pipe-shim.cpp), and both link the
-vendored Detours ([`../../detours/`](../../detours/VENDORED.md)). `win-arm64/cage-pipe-shim-x64.dll` is
-the x64 shim again (byte-identical to `win-x64/cage-pipe-shim.dll`): Windows on ARM runs x64 programs
-emulated, and each caged process gets the shim of the CPU it runs as
-([`../BUILD.md`](../BUILD.md) "The cage-pipe-shim"). The five Windows binaries stay unsigned here
+[`../../cage-pipe-shim/cage-pipe-shim.cpp`](../../cage-pipe-shim/cage-pipe-shim.cpp) (the three shims:
+`cl` 19.44.35228 since core 1.2.26 - a rebuild is byte-identical only under the same `cl`, so the
+helpers and the shims each reproduce under their own), and both link the vendored Detours
+([`../../detours/`](../../detours/VENDORED.md)). `win-arm64/cage-pipe-shim-x64.dll` is the x64 shim
+again (byte-identical to `win-x64/cage-pipe-shim.dll`): Windows on ARM runs x64 programs emulated, and
+each caged process gets the shim of the CPU it runs as ([`../BUILD.md`](../BUILD.md) "The
+cage-pipe-shim"). The five Windows binaries stay unsigned here
 (reproducible, pinned by `SHA256SUMS`); a release Kit installer Authenticode-signs the copies it packs
 (`tools/kit-packaging/win-sign-hook.mjs`).
 

@@ -883,14 +883,33 @@ export function claudeNeedsSignInCage(signedIn: boolean | null, onboardingDone: 
 /**
  * The env additions for a caged Claude Code: every agent's (agent-cli.ts
  * agentCageEnv: the broker's proxy vars, the run scratch as HOME / TMP, npm
- * install scripts off) plus its own temp folder.
+ * install scripts off) plus its own temp folder, and on Windows the switch for
+ * a job per command (CLAUDE_WIN_COMMAND_JOBS_ENV).
  */
 export function claudeCageEnv(
   proxyEnv: Record<string, string>,
   scratchDir: string,
+  platform: NodeJS.Platform = process.platform,
 ): Record<string, string> {
-  return { ...agentCageEnv(proxyEnv, scratchDir), CLAUDE_CODE_TMPDIR: scratchDir };
+  return {
+    ...agentCageEnv(proxyEnv, scratchDir),
+    CLAUDE_CODE_TMPDIR: scratchDir,
+    ...(platform === 'win32' ? CLAUDE_WIN_COMMAND_JOBS_ENV : {}),
+  };
 }
+
+/**
+ * Windows: asks the cage-pipe-shim for a job object per command Claude Code
+ * starts (native/cage-pipe-shim "A job per command"). Claude Code stops a
+ * command - Esc, its tool time-out, Stop Task - only with `taskkill /PID <pid>
+ * /T /F`, which an AppContainer refuses: the whole tree then ran on while
+ * Claude Code reported it stopped. With the switch, the shim ends the command's
+ * job when Claude Code makes that call. Also set for the update self-test, so
+ * a version that cannot start its commands this way fails there.
+ */
+export const CLAUDE_WIN_COMMAND_JOBS_ENV: Readonly<Record<string, string>> = {
+  CAGE_SHIM_COMMAND_JOBS: '1',
+};
 
 // ---- The Windows cage -------------------------------------------------------
 // The AppContainer helper runs claude.exe (and everything it starts) with the

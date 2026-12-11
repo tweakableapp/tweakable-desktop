@@ -70,6 +70,7 @@ import {
   parseMacLauncherPlist,
 } from '../src/launcher-sync.ts';
 import { listCloneSlugs } from '../src/clones.ts';
+import { CAN_SYMLINK } from './helpers.ts';
 
 /**
  * Frame a signature trailer exactly as the website's appendAppSignatureTrailer
@@ -1393,7 +1394,9 @@ test('buildExportedAppPayload: a directory link in the app folder never fails th
     assert.equal(fs.readFileSync(path.join(ex, 'app', 'src', 'a.txt'), 'utf8'), 'kept');
     const linked = fs.lstatSync(path.join(ex, 'app', 'linked'), { throwIfNoEntry: false });
     assert.ok(!linked || linked.isSymbolicLink(), 'the link is kept as a link or left out');
-    if (process.platform === 'win32') assert.equal(linked, undefined);
+    // Windows: tar recreates the link only with the link privilege (Developer
+    // Mode or elevation); without it, the link is left out.
+    if (process.platform === 'win32' && !CAN_SYMLINK) assert.equal(linked, undefined);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

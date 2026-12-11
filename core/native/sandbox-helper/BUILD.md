@@ -318,7 +318,8 @@ never mistaken for a launch failure, and a crashed `--try-*` probe reads as deni
 ## Prerequisites
 
 - Windows, with the **MSVC Build Tools** and a **Windows 10 SDK (1703 or later)**. The shipped binaries
-  are built with MSVC 17.14 (`cl` 19.44.35229).
+  are built with MSVC 17.14 (the helpers: `cl` 19.44.35229; the three shims: `cl` 19.44.35228 since core
+  1.2.26).
 - For `arm64`: also the MSVC "ARM64 build tools" (the vcvarsall `amd64_arm64` cross toolset), so an x64
   machine can cross-compile.
 - The vendored **Microsoft Detours** source in [`../detours/`](../detours/VENDORED.md) (in the tree;
@@ -491,11 +492,40 @@ AppContainer:
   with piped stdio; the binaries before this fix fail it with `0xC000007B`).
 - Its own path reaches children as ANSI (Detours' `LoadLibraryA`): a path the ANSI code page cannot
   spell goes as its 8.3 short name; the helper refuses a `--shim` path with neither.
+- **A job per command (opt-in, `CAGE_SHIM_COMMAND_JOBS=1` in the cage's environment; the core sets it
+  for Claude Code - `claude-code.ts CLAUDE_WIN_COMMAND_JOBS_ENV`).** An AppContainer refuses `taskkill`
+  ("ERROR: The user name or password is incorrect.", with or without `/T`), and no caged process can
+  list the others, so a caged program cannot stop a command TREE it started: `TerminateProcess` on its
+  own child works, the grandchildren run on. Claude Code's only way to stop a command is `taskkill /PID
+  <pid> /T /F`. With the switch, the cage's FIRST program (the one the helper started) puts every child
+  it starts in a job object of its own while the child is still suspended, and when it then starts
+  `taskkill /PID <pid> /T /F` (any order, `/` or `-`, any case, several `/PID`) for children it holds a
+  job for, the shim ends those jobs - the whole trees, orphans included - and starts `cmd /d /c exit 0`
+  in taskkill's place. Any other taskkill call (another process, no `/T`, `/IM`...) runs as it is.
+  - Only the first program does it: a shimmed process marks every child it starts (a Detours payload),
+    and a marked process makes no jobs. A job per child at EVERY level would break a node / libuv
+    program's own kill-on-close job, which is one job shared by all its children: a process that
+    already has a job of its own can join a shared job only when it is the first one in it (the second
+    gets `ERROR_ACCESS_DENIED`, which libuv ignores - measured). For the first program itself that
+    shared job is not needed: the helper ends the whole cage when it exits.
+  - The jobs carry no limit (no kill-on-close: a child that outlives its parent still does) and nest
+    under the cage's kill-on-close job. At most 512 live children have one; an ended child frees its
+    slot, and what it left running stays in the cage's job.
+  - `test/sandbox-win-shim.test.ts` covers it with the switch on and off (the negative control: every
+    call refused, the trees run on), and with a first program and a command of two CPUs (an ARM64 node
+    and an x64 program on Windows on ARM, each stopping the other kind): the mark is a plain payload,
+    read the same by the x64 and the ARM64 shim.
+  - Known limit, not fixed: `cmd.exe` given a command with a DRIVE-QUALIFIED path (`cmd /c
+    C:\dir\tool.exe`) opens the drive root through ntdll's `NtOpenFile` first, which the cage denies
+    and the empty stand-in does not cover (it hooks the Win32 entry points): cmd answers "Access is
+    denied." without starting anything. By name (`cmd /c tool`) or without the drive (`\dir\tool.exe`)
+    it works.
 
-It widens nothing: the pipes stay in the container's own namespace, and the caged code could unhook it
-anyway. A caged GUI program needs **no** window-station grant (an AppContainer reaches `WinSta0` by
-default), and the clipboard stays out of reach (a background AppContainer process reads it empty; its
-writes do not land).
+It widens nothing: the pipes stay in the container's own namespace, the jobs only hold processes the
+cage's own program started and could end one by one, and the caged code could unhook it anyway. A
+caged GUI program needs **no** window-station grant (an AppContainer reaches `WinSta0` by default), and
+the clipboard stays out of reach (a background AppContainer process reads it empty; its writes do not
+land).
 
 The shim is built with the helper (the three `cl` steps above) against Detours `main` at `1dbd4ea`,
 because the `v4.0.1` tag does not compile for ARM64 (`detour_find_jmp_bounds`); see
