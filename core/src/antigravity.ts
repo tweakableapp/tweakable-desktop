@@ -53,7 +53,7 @@ import {
   winAgentCageScope,
   withVendorHosts,
 } from './agent-cli';
-import { readFileBelow, removeFileBelow, writeFileBelow } from './atomic-file';
+import { readFileBelow, removeFileBelow, writeFileAtomic, writeFileBelow } from './atomic-file';
 import { pidAlive } from './agent-updates';
 import { hookCommand } from './agent-hooks';
 import { stripTerminalEscapes } from './agent-prompts';
@@ -1076,7 +1076,15 @@ export function antigravityToolDecision(toolName: unknown): AntigravityToolDecis
  * into the other app's. So one
  * Antigravity session on the machine at a time: a lock file in its tools
  * folder (outside the home, which the caged agent can write), held by the
- * core whose panel runs it, `{pid, token, app, at}`.
+ * core whose panel runs it, `{pid, token, app, at, yields}`.
+ *
+ * The user of the other app may take the session for it ("Stop it there and
+ * start it here"): that core writes a request beside the lock, naming the
+ * lock's token and its own app; the holder, which looks for one every second,
+ * stops its session - like its user's own Stop - and so releases the lock.
+ * `yields` in the lock says its holder does that (a core from before the
+ * request does not: its lock is never taken by force, the rules above would
+ * mix again). The caged agent cannot write either file.
  */
 export const ANTIGRAVITY_SESSION_LOCK_FILE = 'session.lock';
 /**
@@ -1088,18 +1096,48 @@ const ANTIGRAVITY_SESSION_LOCK_REFRESH_MS = 30 * 1000;
  * core's pid can be reused by another process).
  */
 export const ANTIGRAVITY_SESSION_LOCK_STALE_MS = 2 * 60 * 1000;
+/**
+ * Another app's request for the session, beside the lock: `{token, id, app,
+ * at}` - `token` = the lock it asks for, `id` = this request (its writer
+ * withdraws only its own).
+ */
+export const ANTIGRAVITY_SESSION_REQUEST_FILE = 'session.request';
+/**
+ * How often the holder looks for a request while its session runs.
+ */
+const ANTIGRAVITY_SESSION_REQUEST_CHECK_MS = 1000;
+/**
+ * How long the asking app waits for the lock to go: the holder's check, then
+ * its agent's exit (a few seconds on Windows).
+ */
+const ANTIGRAVITY_SESSION_TAKEOVER_WAIT_MS = 20 * 1000;
+/**
+ * A request older than this is ignored by the holder: the app that wrote it
+ * has stopped waiting (above), so the session would end for nothing. As long
+ * as that wait, so that a holder still starting its session when the request
+ * came honors it once it runs.
+ */
+export const ANTIGRAVITY_SESSION_REQUEST_VALID_MS = ANTIGRAVITY_SESSION_TAKEOVER_WAIT_MS;
 
 interface SessionLockRecord {
   pid?: unknown;
   token?: unknown;
   app?: unknown;
   at?: unknown;
+  yields?: unknown;
 }
 
-function readSessionLock(file: string): SessionLockRecord | null {
+interface SessionRequestRecord {
+  token?: unknown;
+  id?: unknown;
+  app?: unknown;
+  at?: unknown;
+}
+
+function readSessionRecord(file: string): Record<string, unknown> | null {
   try {
     const value = JSON.parse(fs.readFileSync(file, 'utf8')) as unknown;
-    return value && typeof value === 'object' ? (value as SessionLockRecord) : null;
+    return value && typeof value === 'object' ? (value as Record<string, unknown>) : null;
   } catch {
     return null;
   }
@@ -1127,6 +1165,20 @@ export function antigravitySessionLockLive(
 }
 
 /**
+ * The app a request asks the session for, when it names the lock `token` and
+ * is recent (pure): '' = that app's name is unknown, null = no such request.
+ */
+export function antigravitySessionRequestedBy(
+  request: SessionRequestRecord | null,
+  token: string,
+  now: number,
+): string | null {
+  if (!request || request.token !== token || typeof request.at !== 'number') return null;
+  if (Math.abs(now - request.at) >= ANTIGRAVITY_SESSION_REQUEST_VALID_MS) return null;
+  return typeof request.app === 'string' ? request.app : '';
+}
+
+/**
  * Take the machine's Antigravity session lock for `app` (its name, shown to
  * the user of another app that tries to start Antigravity meanwhile). The file
  * appears whole or not at all: written beside it, then hard-linked into place
@@ -1141,10 +1193,11 @@ export function acquireAntigravitySessionLock(
   const pid = opts.pid ?? process.pid;
   const isAlive = opts.isAlive ?? pidAlive;
   const file = path.join(toolsDir, ANTIGRAVITY_SESSION_LOCK_FILE);
+  const requestFile = path.join(toolsDir, ANTIGRAVITY_SESSION_REQUEST_FILE);
   const token = crypto.randomBytes(16).toString('hex');
-  const record = (at: number) => JSON.stringify({ pid, token, app, at });
+  const record = (at: number) => JSON.stringify({ pid, token, app, at, yields: true });
   const temp = `${file}.${pid}-${token}`;
-  const ours = () => readSessionLock(file)?.token === token;
+  const ours = () => readSessionRecord(file)?.token === token;
   fs.mkdirSync(toolsDir, { recursive: true });
   let held: SessionLockRecord | null = null;
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -1171,17 +1224,72 @@ export function acquireAntigravitySessionLock(
           fs.renameSync(temp, file);
         },
         release: () => {
+          // A request for this lock is answered (or moot) once it goes.
+          if (readSessionRecord(requestFile)?.token === token) {
+            fs.rmSync(requestFile, { force: true });
+          }
           if (ours()) fs.rmSync(file, { force: true });
         },
+        requestCheckEveryMs: ANTIGRAVITY_SESSION_REQUEST_CHECK_MS,
+        requestedBy: (now = Date.now()) =>
+          antigravitySessionRequestedBy(readSessionRecord(requestFile), token, now),
       };
       return { lock };
     }
-    held = readSessionLock(file);
+    held = readSessionRecord(file);
     const now = opts.now ?? Date.now();
     if (antigravitySessionLockLive(held, { pid, now, isAlive })) break;
     fs.rmSync(file, { force: true });
   }
-  return { heldBy: typeof held?.app === 'string' ? held.app : '' };
+  return {
+    heldBy: typeof held?.app === 'string' ? held.app : '',
+    yields: held?.yields === true,
+  };
+}
+
+/**
+ * Ask the core that runs Antigravity to give the session to `app` (its user
+ * clicked "Stop it there and start it here"), then wait for its lock to go:
+ * resolves once it is gone or no longer live, when `cancelled` says the start
+ * was dropped, or after the wait - the caller then takes the lock the usual
+ * way (acquireAntigravitySessionLock), which tells whether it worked. Nothing
+ * is asked of a holder that does not yield, and no lock is removed here.
+ */
+export async function takeOverAntigravitySession(
+  toolsDir: string,
+  app: string,
+  opts: {
+    pid?: number;
+    isAlive?: (pid: number) => boolean;
+    cancelled?: () => boolean;
+    waitMs?: number;
+    pollMs?: number;
+  } = {},
+): Promise<void> {
+  const pid = opts.pid ?? process.pid;
+  const isAlive = opts.isAlive ?? pidAlive;
+  const file = path.join(toolsDir, ANTIGRAVITY_SESSION_LOCK_FILE);
+  const requestFile = path.join(toolsDir, ANTIGRAVITY_SESSION_REQUEST_FILE);
+  // The holder to wait for: the same live lock, by its token.
+  const holder = (): SessionLockRecord | null => {
+    const held: SessionLockRecord | null = readSessionRecord(file);
+    return antigravitySessionLockLive(held, { pid, now: Date.now(), isAlive }) ? held : null;
+  };
+  const held = holder();
+  if (!held || held.yields !== true || typeof held.token !== 'string') return;
+  const id = crypto.randomBytes(16).toString('hex');
+  // Replaced whole, never read half-written.
+  writeFileAtomic(requestFile, JSON.stringify({ token: held.token, id, app, at: Date.now() }));
+  try {
+    const until = Date.now() + (opts.waitMs ?? ANTIGRAVITY_SESSION_TAKEOVER_WAIT_MS);
+    while (Date.now() < until && !opts.cancelled?.() && holder()?.token === held.token) {
+      await new Promise<void>((resolve) => setTimeout(resolve, opts.pollMs ?? 200));
+    }
+  } finally {
+    // Still ours (the holder removes it with its lock): withdrawn, so a holder
+    // that answers late keeps its session.
+    if (readSessionRecord(requestFile)?.id === id) fs.rmSync(requestFile, { force: true });
+  }
 }
 
 // ---- Launch -----------------------------------------------------------------

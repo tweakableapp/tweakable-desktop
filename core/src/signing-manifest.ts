@@ -24,6 +24,12 @@
 export const KIT_ARTIFACT_MANIFEST_KIND = 'kit-artifact';
 
 /**
+ * What ends the name of a signed file's signature record, beside the file:
+ * `<file>.tweakable-sig.json`, holding `{ manifest, signature }`.
+ */
+export const SIGNATURE_SIDECAR_SUFFIX = '.tweakable-sig.json';
+
+/**
  * The exact set of fields that get signed for a core (kit) artifact. The
  * `sha256` binds the blob's bytes; the identity fields bind WHICH artifact
  * those bytes are, so a valid blob cannot be re-served under a wrong

@@ -48,6 +48,7 @@ import {
   typeInTerminal,
   terminalReady,
   stubOpenExternal,
+  expectAgentNetns,
 } from './core-harness';
 import { tweakableDataRoot } from '../../src/app-location';
 import {
@@ -288,9 +289,7 @@ test('Codex terminal: Settings > AI "Codex terminal" runs Codex caged in the app
       // cage's reach).
       expect(env).toContain('SSL_CERT_FILE=/etc/ssl/cert.pem\n');
     } else {
-      const netns = fs.readFileSync(path.join(appDir, 'fake-agent-netns.txt'), 'utf8').trim();
-      expect(netns).toMatch(/^net:\[\d+\]$/);
-      expect(netns).not.toBe(fs.readlinkSync('/proc/self/ns/net'));
+      expectAgentNetns(fs.readFileSync(path.join(appDir, 'fake-agent-netns.txt'), 'utf8').trim());
     }
 
     // Its own config file trusts the app folder (no "Trust this folder?"

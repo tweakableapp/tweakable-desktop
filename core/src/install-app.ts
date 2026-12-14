@@ -138,12 +138,14 @@ export type InstalledAppRow = {
  * unit-testable without Electron; apps-actions.ts adds the `current` flag
  * around it. Fail-soft: an unreadable `appsRoot` yields []; a dir with no
  * template manifest (only kept copies, or a half-written install) is skipped.
- * Sorted by display name then slug.
+ * Sorted by display name then slug, with `firstSlug` (the running app) always
+ * on top.
  */
 export function listInstalledAppRows(
   appsRoot: string,
   major: number,
   storeAppsRoot?: string,
+  firstSlug?: string | null,
 ): InstalledAppRow[] {
   let entries: fs.Dirent[];
   try {
@@ -184,7 +186,12 @@ export function listInstalledAppRows(
       copies: copySlugs.length,
     });
   }
-  rows.sort((a, b) => a.name.localeCompare(b.name) || a.slug.localeCompare(b.slug));
+  rows.sort(
+    (a, b) =>
+      Number(b.slug === firstSlug) - Number(a.slug === firstSlug) ||
+      a.name.localeCompare(b.name) ||
+      a.slug.localeCompare(b.slug),
+  );
   return rows;
 }
 
@@ -512,6 +519,18 @@ export interface PayloadAppJson {
  */
 export function isValidPersonalId(id: unknown): id is string {
   return typeof id === 'string' && /^[a-z0-9][a-z0-9-]{0,54}$/.test(id);
+}
+
+/**
+ * Whether a file installed over a copy of the same app may offer "Update and
+ * keep my changes" (app-update.ts updateCopyKeepingChanges): an official file,
+ * and a person's export that carries a stable `personalId` - the newer version
+ * of an app received from its maker, whose earlier version is the copy's first
+ * baseline, hence the merge's base. An export without a valid id never lands on
+ * an installed app (its slug is made unique): no base to merge from. Pure.
+ */
+export function canKeepChangesOnUpdate(isExport: boolean, personalId: unknown): boolean {
+  return !isExport || isValidPersonalId(personalId);
 }
 
 /**

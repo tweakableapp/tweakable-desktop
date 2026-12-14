@@ -7,7 +7,7 @@
 //==============================================================================
 
 import BetterSqlite3 from 'better-sqlite3';
-import { ipcMain, dialog, app } from 'electron';
+import { ipcMain, dialog, app, type BrowserWindow } from 'electron';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -50,7 +50,9 @@ import {
   personalInstallConfirmOptions,
 } from './install-flow';
 import { planNewAppLineage, licensingMajorOf, LINEAGE_POINTER_FIELD } from './installed-licensing';
-import { KIT_SLUG, CORE_MAJOR, BUNDLED_APP_SLUG, ownMacAppBundle } from './kit-identity';
+import { KIT_SLUG, KIT_NAME, CORE_MAJOR, BUNDLED_APP_SLUG, ownMacAppBundle } from './kit-identity';
+import { megabytes } from './agent-download';
+import type { KitInstallerFailure, KitInstallerInfo } from './kit-installer-fetch';
 import { licenseStoreDir, storedLineagePointer } from './license-actions';
 import { readCoreOwnedManifest } from './manifest';
 import { session } from './session-state';
@@ -63,6 +65,14 @@ import {
   writeConfig,
 } from './shell-config';
 import { uninstallAppBySlug, logUninstallRevoke } from './uninstall';
+import type { WithKitChoice, WithKitTarget } from './shell-bridge';
+import { siteUrl } from './web-links';
+import {
+  exportWithKit,
+  parseWithKitTargets,
+  WITH_KIT_TARGETS,
+  type WithKitProgress,
+} from './with-kit-export';
 
 // --- The app's ONE copy (`user-apps/<slug>/`): its template + user-apps roots.
 //     Only meaningful for an installed launch (a cloneSlug under `user-apps/`);
@@ -200,6 +210,19 @@ export async function snapshotAppDataDb(srcDbPath: string): Promise<string | nul
 }
 
 /**
+ * What an export answers: `path` + `bytes` = the file written, with the app's
+ * name and version as exported; `cancelled` = the user dismissed the dialog.
+ */
+interface ExportAppResult {
+  ok: boolean;
+  cancelled?: boolean;
+  path?: string;
+  bytes?: number;
+  appName?: string;
+  version?: string;
+}
+
+/**
  * Export an installed app (Settings > Global > Apps > Export...) to a shareable
  * `.tweakable-<kitSlug>` file the user can give to a friend or move to another
  * computer. Packs the copy's APPROVED version (stageApprovedVersion
@@ -220,7 +243,7 @@ export async function exportAppAction(
   appSlug: string,
   includeData: boolean,
   fixedOutPath?: string,
-): Promise<{ ok: boolean; cancelled?: boolean; path?: string; bytes?: number }> {
+): Promise<ExportAppResult> {
   if (!isValidCloneSlug(appSlug)) throw new Error(`Invalid app: ${appSlug}`);
   const home = os.homedir();
   const templateDir = tweakableKitAppTemplateDir(
@@ -276,7 +299,7 @@ export async function exportAppFrom(
   templateDir: string,
   includeData: boolean,
   fixedOutPath?: string,
-): Promise<{ ok: boolean; cancelled?: boolean; path?: string; bytes?: number }> {
+): Promise<ExportAppResult> {
   const home = os.homedir();
   // The approved version's OWN manifest (the agent may have reshaped its
   // name/version/icon) drives the envelope metadata, falling back to the
@@ -429,7 +452,7 @@ export async function exportAppFrom(
       log: (m) => console.log(m),
     });
     console.log(`[core] export-app: ${appSlug}/${copy} -> ${res.outPath} (${res.bytes} bytes)`);
-    return { ok: true, path: res.outPath, bytes: res.bytes };
+    return { ok: true, path: res.outPath, bytes: res.bytes, appName, version };
   } finally {
     if (dataDbSnapshotPath) {
       try {
@@ -438,6 +461,205 @@ export async function exportAppFrom(
         console.warn('[core] export-app: could not remove the temp data.db snapshot:', err);
       }
     }
+  }
+}
+
+/**
+ * The words for a system ("Linux", "Windows", "Windows on ARM", "macOS"): in a
+ * message, and in the Export form (listInstalledAppsForUi).
+ */
+function systemName(context: ContextServer, target: WithKitTarget): string {
+  if (target.os === 'win') {
+    return target.arch === 'arm64' ? context.t('Windows on ARM', 'Windows sur ARM') : 'Windows';
+  }
+  return target.os === 'macos' ? 'macOS' : 'Linux';
+}
+
+/**
+ * Why the Kit's installer could not be had, in the user's words.
+ */
+function installerFailureText(
+  context: ContextServer,
+  target: WithKitTarget,
+  failure: KitInstallerFailure,
+): string {
+  const system = systemName(context, target);
+  switch (failure.reason) {
+    case 'network':
+      return context.t(
+        `${KIT_NAME}'s installer for ${system} could not be downloaded from tweakable.app. Check your connection and try again.`,
+        `L'installateur de ${KIT_NAME} pour ${system} n'a pas pu être téléchargé depuis tweakable.app. Vérifiez votre connexion et réessayez.`,
+      );
+    case 'not-found':
+    case 'wrong-major':
+      return context.t(
+        `tweakable.app has no ${KIT_NAME} ${CORE_MAJOR} installer for ${system}.`,
+        `tweakable.app n'a pas d'installateur de ${KIT_NAME} ${CORE_MAJOR} pour ${system}.`,
+      );
+    default:
+      // bad-answer, not-signed, wrong-bytes: the file is not the one Tweakable
+      // published. Never bundled.
+      return context.t(
+        `${KIT_NAME}'s installer for ${system} could not be verified as the one Tweakable published, so nothing was exported.`,
+        `L'installateur de ${KIT_NAME} pour ${system} n'a pas pu être vérifié comme celui publié par Tweakable : rien n'a été exporté.`,
+      );
+  }
+}
+
+/**
+ * Where a "with the Kit" export is, in the user's words (the panel shows it
+ * beside the Export form).
+ */
+function withKitProgressText(context: ContextServer, progress: WithKitProgress): string {
+  switch (progress.step) {
+    case 'asking':
+      return context.t(
+        `Looking for ${KIT_NAME}'s installer...`,
+        `Recherche de l'installateur de ${KIT_NAME}...`,
+      );
+    case 'downloading':
+      return context.t(
+        `Downloading ${KIT_NAME} for ${systemName(context, progress.target)}... ${progress.percent}%`,
+        `Téléchargement de ${KIT_NAME} pour ${systemName(context, progress.target)}... ${progress.percent} %`,
+      );
+    case 'composing':
+      return context.t(
+        `Writing the file for ${systemName(context, progress.target)}...`,
+        `Écriture du fichier pour ${systemName(context, progress.target)}...`,
+      );
+  }
+}
+
+/**
+ * The one question before an export "with the Kit" downloads installers: their
+ * systems and signed sizes. True = download.
+ */
+async function confirmKitDownload(
+  context: ContextServer,
+  win: BrowserWindow | null,
+  downloads: { target: WithKitTarget; info: KitInstallerInfo }[],
+): Promise<boolean> {
+  const lines = downloads.map(
+    (d) => `${systemName(context, d.target)}: ${megabytes(d.info.manifest.size)} MB`,
+  );
+  const box: Electron.MessageBoxOptions = {
+    type: 'question',
+    buttons: [context.t('Download', 'Télécharger'), context.t('Cancel', 'Annuler')],
+    defaultId: 0,
+    cancelId: 1,
+    noLink: true,
+    // Named: without a title, Windows shows the program's own name.
+    title: context.t(`Export with ${KIT_NAME}`, `Exporter avec ${KIT_NAME}`),
+    message: context.t(
+      `Download ${KIT_NAME}'s installer from tweakable.app?`,
+      `Télécharger l'installateur de ${KIT_NAME} depuis tweakable.app ?`,
+    ),
+    detail: context.t(
+      `It goes into the exported file, so that whoever receives it needs nothing else. It is downloaded once and kept for your next exports.\n\n${lines.join('\n')}`,
+      `Il est mis dans le fichier exporté : la personne qui le reçoit n'a besoin de rien d'autre. Il est téléchargé une seule fois et conservé pour vos prochains exports.\n\n${lines.join('\n')}`,
+    ),
+  };
+  const answer = win ? await dialog.showMessageBox(win, box) : await dialog.showMessageBox(box);
+  return answer.response === 0;
+}
+
+/**
+ * Export an installed app WITH the Kit (Settings > Global > Apps > Export... >
+ * "With <the Kit>"): one file per system asked for, each holding the Kit's own
+ * installer and the app, for a person who does not have the Kit
+ * (with-kit-export.ts). The user picks a FOLDER (there may be several files);
+ * the Kit's installer comes from tweakable.app, checked against the core's key
+ * ring, after ONE question that states the download's size - nothing is
+ * downloaded for an installer the cache already holds. `targets` = what the
+ * form sent (checked here: only systems the form may offer). `error` = why
+ * the Kit's installer could not be had, in the user's words.
+ */
+export async function exportAppWithKitAction(
+  context: ContextServer,
+  appSlug: string,
+  includeData: boolean,
+  targets: unknown,
+): Promise<{ ok: boolean; cancelled?: boolean; paths?: string[]; error?: string }> {
+  const wanted = parseWithKitTargets(targets);
+  if (!wanted) throw new Error('Invalid systems for an export with the Kit.');
+  const win =
+    session.assistantWin && !session.assistantWin.isDestroyed() ? session.assistantWin : null;
+
+  const folderOpts: Electron.OpenDialogOptions = {
+    title: context.t(
+      `Export with ${KIT_NAME}: choose a folder`,
+      `Exporter avec ${KIT_NAME} : choisissez un dossier`,
+    ),
+    defaultPath: exportDefaultDir(
+      readConfig().lastExportDir,
+      (d) => fs.existsSync(d),
+      () => app.getPath('downloads'),
+      os.homedir(),
+    ),
+    buttonLabel: context.t('Export here', 'Exporter ici'),
+    properties: ['openDirectory', 'createDirectory'],
+  };
+  const picked = win
+    ? await dialog.showOpenDialog(win, folderOpts)
+    : await dialog.showOpenDialog(folderOpts);
+  const outDir = picked.filePaths[0];
+  if (picked.canceled || !outDir) return { ok: false, cancelled: true };
+  try {
+    writeConfig(context, { lastExportDir: outDir });
+  } catch (err) {
+    console.warn('[core] export-app: could not remember the last export folder:', err);
+  }
+
+  // To the panel itself (the assistant's view): the window's own web contents
+  // hold no page, an event sent there reaches nobody.
+  const say = (text: string): void => sendToAssistant('apps:export-progress', text);
+  // The app as an ordinary export first, in a private temp folder: it is the
+  // bundle's app member, the same file for every system.
+  const staging = fs.mkdtempSync(path.join(os.tmpdir(), 'twk-export-kit-'));
+  try {
+    const exported = await exportAppAction(
+      context,
+      appSlug,
+      includeData,
+      path.join(staging, `app${appPayloadExtension(KIT_SLUG)}`),
+    );
+    if (!exported.ok || !exported.path || !exported.appName || !exported.version) {
+      throw new Error(`Could not export "${appSlug}".`);
+    }
+    const res = await exportWithKit(
+      {
+        appName: exported.appName,
+        appVersion: exported.version,
+        appFile: exported.path,
+        outDir,
+        targets: wanted,
+      },
+      {
+        kitSlug: KIT_SLUG,
+        kitName: KIT_NAME,
+        major: CORE_MAJOR,
+        installer: {
+          site: siteUrl(app.isPackaged, process.env),
+          fetchImpl: fetch,
+          cacheDir: path.join(app.getPath('userData'), 'kit-installers'),
+        },
+        confirmDownload: (downloads) => confirmKitDownload(context, win, downloads),
+        onProgress: (progress) => say(withKitProgressText(context, progress)),
+      },
+    );
+    if (res.ok) {
+      console.log(`[core] export-app: ${appSlug} with the Kit -> ${res.files.join(', ')}`);
+      return { ok: true, paths: res.files };
+    }
+    if (res.cancelled) return { ok: false, cancelled: true };
+    console.warn(
+      `[core] export-app: no Kit installer for ${res.target.os}-${res.target.arch}: ${res.failure.reason} (${res.failure.detail})`,
+    );
+    // Answered, not thrown: the panel shows these words as they are.
+    return { ok: false, error: installerFailureText(context, res.target, res.failure) };
+  } finally {
+    say('');
+    fs.rmSync(staging, { recursive: true, force: true });
   }
 }
 
@@ -604,25 +826,35 @@ export function listInstalledAppsForUi(): {
   supported: boolean;
   apps: InstalledAppEntry[];
   kitSlug: string;
+  kitName: string;
+  withKitTargets: WithKitChoice[];
 } {
+  // What the Export form offers: the Kit's display name and the systems an
+  // export "with the Kit" can be made for, named in the user's language.
+  const context = ContextServer.createBasic();
+  const withKit = {
+    kitName: KIT_NAME,
+    withKitTargets: WITH_KIT_TARGETS.map((t) => ({ ...t, label: systemName(context, t) })),
+  };
   // `kitSlug` lets the UI show the real `.tweakable-<kitSlug>` extension (not a
   // literal "<kit>" placeholder).
   // Only an installed launch has the template/copy layout to list (a dev launch
   // hides the Global section).
-  if (!session.cloneSlug) return { supported: false, apps: [], kitSlug: KIT_SLUG };
+  if (!session.cloneSlug) return { supported: false, apps: [], kitSlug: KIT_SLUG, ...withKit };
   const appsRoot = tweakableKitAppsRoot(KIT_SLUG, process.platform, process.env, os.homedir());
   const currentSeg = currentAppSegment();
   const apps = listInstalledAppRows(
     appsRoot,
     CORE_MAJOR,
     path.join(app.getPath('userData'), 'apps'),
+    currentSeg,
   ).map((row) => ({
     ...row,
     current: row.slug === currentSeg,
     starter: row.slug === BUNDLED_APP_SLUG,
     newApp: readCloneMeta(`${row.slug}/main`)?.newApp === true,
   }));
-  return { supported: true, apps, kitSlug: KIT_SLUG };
+  return { supported: true, apps, kitSlug: KIT_SLUG, ...withKit };
 }
 
 /**
@@ -737,10 +969,18 @@ export function registerAppsIpc(): void {
   // agent-editable app must never export (exfiltrate) itself or another app.
   // `includeData` carries its data.db (for moving to your own computer);
   // omitted/false = a fresh-start export for a friend.
-  ipcMain.handle('apps:export', async (e, slug: unknown, includeData: unknown) => {
-    if (!isShellSender(e)) throw new Error('an app can only be exported from the shell');
-    return exportAppAction(ContextServer.createBasic(), String(slug ?? ''), includeData === true);
-  });
+  // `withKit` (the systems ticked under "With <the Kit>") makes one file per
+  // system that also holds the Kit's installer, in a folder the user picks.
+  ipcMain.handle(
+    'apps:export',
+    async (e, slug: unknown, includeData: unknown, withKit: unknown) => {
+      if (!isShellSender(e)) throw new Error('an app can only be exported from the shell');
+      const context = ContextServer.createBasic();
+      return withKit == null
+        ? exportAppAction(context, String(slug ?? ''), includeData === true)
+        : exportAppWithKitAction(context, String(slug ?? ''), includeData === true, withKit);
+    },
+  );
   ipcMain.handle('apps:uninstall', (e, slug: unknown) => {
     if (!isShellSender(e)) throw new Error('an app can only be removed from the shell');
     return uninstallAppFromUiAction(ContextServer.createBasic(), String(slug ?? ''));

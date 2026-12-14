@@ -220,7 +220,9 @@ contextBridge.exposeInMainWorld('shell', {
   listApps: () => ipcRenderer.invoke('apps:list'),
   openApp: (slug) => ipcRenderer.invoke('apps:open', slug),
   uninstallApp: (slug) => ipcRenderer.invoke('apps:uninstall', slug),
-  exportApp: (slug, includeData) => ipcRenderer.invoke('apps:export', slug, includeData),
+  exportApp: (slug, includeData, withKit) =>
+    ipcRenderer.invoke('apps:export', slug, includeData, withKit),
+  onExportProgress: (cb) => listen('apps:export-progress', cb),
   newApp: (sourceSlug, name, from) => ipcRenderer.invoke('apps:new', sourceSlug, name, from),
 } satisfies ShellBridge);
 

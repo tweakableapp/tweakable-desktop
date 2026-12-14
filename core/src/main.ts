@@ -88,10 +88,12 @@ import {
 import { stageFolderData } from './linked-data';
 import {
   clearPendingData,
+  dataFilesIn,
   readPendingData,
   swapInPendingData,
   type SwapResult,
 } from './data-replace';
+import { placeUpdateDataSave, readUpdateDataSave, updateDataSavePath } from './update-data-save';
 import {
   decodeOpenFiles,
   encodeOpenFiles,
@@ -236,6 +238,7 @@ import {
 import { removeAppLoginItem } from './login-items';
 import {
   ASSISTANT_ICON,
+  BUNDLED_APP_SLUG,
   CORE_MAJOR,
   INSTALL_DIR,
   INSTALL_DIR_IDENTITY,
@@ -280,10 +283,21 @@ import { brandingNeedsRelaunch } from './launcher-sync';
 import { resolveAppIdentity } from './app-identity';
 import { macAppBundleKitExe } from './mac-app-bundle';
 import {
+  fileIsReadable,
+  findMacBundledApp,
+  kitVolumeMounted,
+  listMountedImages,
+  readHandedBundledApps,
+  openWithNewKitProcess,
+  recordHandedBundledApp,
+} from './mac-bundled-app';
+import {
   checkInstalledCoreLocation,
   deriveAppSlug,
   deriveCloneSlug,
   packagedUserDataDirName,
+  parseAppArg,
+  parseAppDirArg,
 } from './app-location';
 import { aiChoiceProFeature } from './ai-pro';
 import { buildInitialCloneMeta, readTemplateVersion } from './clones';
@@ -301,7 +315,7 @@ import {
   type CopyVersionChoice,
   type VersionLevel,
 } from './copy-version';
-import { isOwnAppPayloadFilename } from './install-app';
+import { appPayloadExtension, exportFileBaseName, isOwnAppPayloadFilename } from './install-app';
 import {
   ensureWinCoreGrant,
   linuxConfinedArgv,
@@ -1685,6 +1699,10 @@ async function applyAndUpdateApp(
     // Named by the terminal agent's prompts: the user's own words stay (no
     // model title over them).
     let titledFromPrompts = false;
+    // Set when this Apply is an app update (a new version combined with the
+    // user's changes): its data is saved before the new version first runs. A
+    // const object, as `ms`: it is filled in on the snapshot chain.
+    const thisApply: { update: { version: string | null } | null } = { update: null };
     try {
       // Apply the REVIEWED commit (HEAD), NOT a fresh working-tree snapshot.
       // The end-of-turn flushEdits already committed every agent edit into
@@ -1759,7 +1777,10 @@ async function applyAndUpdateApp(
           update ? officialTrailers(update.version, update.officialOid) : [],
           version,
         );
-        if (update) clearOfficialReview(session.appStoreDir);
+        if (update) {
+          clearOfficialReview(session.appStoreDir);
+          thisApply.update = { version: update.version };
+        }
         terminalPrompts.applied(oid);
         titledFromPrompts = promptTitle !== null;
         return oid;
@@ -1806,6 +1827,9 @@ async function applyAndUpdateApp(
       // a one-click AI fix.
       return applyFailed(appServerError, lastBuildErrorDetail);
     }
+    const savedData = thisApply.update
+      ? await saveDataBeforeUpdate(context, session.lastAppliedOid, thisApply.update.version)
+      : null;
     // An Import that chose the folder's data: it goes in now, with the imported
     // code (the app is stopped for the swap; the relaunch below then starts it
     // on the new data).
@@ -1833,6 +1857,7 @@ async function applyAndUpdateApp(
     // (a relaunch will pick it up), but still report the reload failure so the
     // shell can tell the user.
     await markApplied(context, targetOid);
+    reportDataSavedBeforeUpdate(context, savedData);
     // Catch up on the work tree: anything written while this apply ran (an
     // agent edit outside the watched src/, or an edit whose debounced watcher
     // snapshot is still pending) is snapshotted now and shows as pending,
@@ -2129,16 +2154,28 @@ async function restoreFromHistory(
 }
 
 /**
+ * The log / error wording of applyNewMilestone for an app update.
+ */
+const UPDATE_MILESTONE_TEXT = {
+  refused: 'updating is disabled',
+  failed: 'Could not update to the installed version',
+  buildFailed: 'The app failed to build the installed version.',
+  launchFailed: 'The updated app failed to (re)launch',
+};
+
+/**
  * Commit a new milestone over the work tree (`commit`) and apply it like any
  * Apply: promote it across the airgap, rebuild, relaunch, mark it applied.
  * Shared by the History restore and the live app update (the user replaced this
  * app with an installed version). `text` holds the log / error wording of the
- * caller.
+ * caller. `update` = this is an app update: the data is saved before the new
+ * version first runs (saveDataBeforeUpdate), and the user told where.
  */
 async function applyNewMilestone(
   context: ContextServer,
   commit: () => Promise<string>,
   text: { refused: string; failed: string; buildFailed: string; launchFailed: string },
+  update?: { version: string | null },
 ): Promise<{ ok: boolean; error?: string }> {
   if (session.baselineBlocked) {
     const error =
@@ -2182,6 +2219,10 @@ async function applyNewMilestone(
       session.appProcess?.signalApplyAborted();
       return { ok: false, error: text.buildFailed };
     }
+    // An update: the data is saved before the new version first runs.
+    const savedData = update
+      ? await saveDataBeforeUpdate(context, session.lastAppliedOid, update.version)
+      : null;
     try {
       await applyToRunningApp(context, session.lastAppliedOid, targetOid);
     } catch (err) {
@@ -2190,6 +2231,7 @@ async function applyNewMilestone(
       session.appProcess?.signalApplyAborted();
     }
     await markApplied(context, targetOid);
+    reportDataSavedBeforeUpdate(context, savedData);
     return { ok: true };
   });
 }
@@ -2289,19 +2331,28 @@ function swapInReplacedData(context: ContextServer, restore = false): SwapResult
 }
 
 /**
- * An Export-with-data of THIS running copy (its approved code + its data) - the
- * safety copy before an Import replaces the data. Works for an installed copy
- * and a dev launch.
+ * An Export-with-data of THIS copy (its approved code + its data) - the safety
+ * copy before an Import replaces the data, or before an update's new version
+ * first runs (saveDataBeforeUpdate). Works for an installed copy and a dev
+ * launch. `out` = the file to write (default: a dated "data before restore"
+ * file where the user's exports go); `appliedOid` = the approved code to pack
+ * (default: the applied version).
  */
-async function writeSafetyExportOfThisCopy(context: ContextServer): Promise<string> {
-  const dir = safetyExportDir();
-  fs.mkdirSync(dir, { recursive: true });
-  const out = safetyExportPath(context, dir, readAppIdentity(session.appDir).name ?? session.appId);
+async function writeSafetyExportOfThisCopy(
+  context: ContextServer,
+  out?: string,
+  appliedOid: string | null = session.lastAppliedOid,
+): Promise<string> {
+  if (!out) {
+    const dir = safetyExportDir();
+    fs.mkdirSync(dir, { recursive: true });
+    out = safetyExportPath(context, dir, readAppIdentity(session.appDir).name ?? session.appId);
+  }
   const staging = fs.mkdtempSync(path.join(os.tmpdir(), 'twk-safety-src-'));
   try {
     let source = session.appDir;
-    if (session.lastAppliedOid) {
-      await promoteTreeToDir(appRepo(), null, session.lastAppliedOid, staging);
+    if (appliedOid) {
+      await promoteTreeToDir(appRepo(), null, appliedOid, staging);
       source = staging;
     }
     const res = await exportAppFrom(
@@ -2319,6 +2370,76 @@ async function writeSafetyExportOfThisCopy(context: ContextServer): Promise<stri
   } finally {
     fs.rmSync(staging, { recursive: true, force: true });
   }
+}
+
+/**
+ * Save this copy's data as it is BEFORE an update's new version first runs -
+ * that run may change the database (its migrations), and the History restores
+ * code, never data. An Export-with-data of the version applied until now
+ * (`appliedOid`), where the user's exports go; ONE file per app: it replaces
+ * the file of the update before it (update-data-save.ts). `version` = the
+ * version the update brings. Called before the new version first runs, never
+ * for a dev launch, nor an app that holds no data yet. Never throws: an update
+ * goes on without the save, with a warning. Returns the file, or null (nothing
+ * saved).
+ */
+async function saveDataBeforeUpdate(
+  context: ContextServer,
+  appliedOid: string | null,
+  version: string | null,
+): Promise<string | null> {
+  if (!session.cloneSlug || !appliedOid || dataFilesIn(session.appDir).length === 0) return null;
+  try {
+    const dir = safetyExportDir();
+    fs.mkdirSync(dir, { recursive: true });
+    const name = readAppIdentity(session.appDir).name ?? session.appId;
+    const base = `${exportFileBaseName(name)}-${context.t('data-before-update', 'donnees-avant-mise-a-jour')}`;
+    const file = updateDataSavePath(
+      dir,
+      base,
+      appPayloadExtension(KIT_SLUG),
+      readUpdateDataSave(session.appStoreDir)?.path ?? null,
+    );
+    // Written beside its place, then moved over: a failed save leaves the
+    // previous one as it was.
+    const part = `${file}.part`;
+    fs.rmSync(part, { force: true });
+    try {
+      await writeSafetyExportOfThisCopy(context, part, appliedOid);
+      placeUpdateDataSave(session.appStoreDir, part, file, version);
+    } finally {
+      fs.rmSync(part, { force: true });
+    }
+    console.log(`[update] the data from before version ${version ?? '?'} is saved in ${file}`);
+    return file;
+  } catch (err) {
+    console.warn('[update] could not save the data before the update (the update goes on):', err);
+    logShell(
+      'warn',
+      'app',
+      context.t(
+        `Your data could not be saved before this update: ${errorText(err)}`,
+        `Vos données n'ont pas pu être enregistrées avant cette mise à jour : ${errorText(err)}`,
+      ),
+    );
+    return null;
+  }
+}
+
+/**
+ * Tell the user where saveDataBeforeUpdate put their data (`file`; null =
+ * nothing was saved, nothing said).
+ */
+function reportDataSavedBeforeUpdate(context: ContextServer, file: string | null): void {
+  if (!file) return;
+  logShell(
+    'info',
+    'app',
+    context.t(
+      `Your data as it was before this update is saved in ${file} - open that file to get it back.`,
+      `Vos données telles qu'elles étaient avant cette mise à jour sont enregistrées dans ${file} - ouvrez ce fichier pour les récupérer.`,
+    ),
+  );
 }
 
 /**
@@ -2456,14 +2577,14 @@ async function updateKeepingChanges(
   }
   if (r.kind === 'updated') {
     if (!live) {
+      // The app starts on the new version right after: its data is saved now.
+      const saved = await saveDataBeforeUpdate(context, appliedOid, v);
       writeAppliedOid(context, session.storeKey, r.oid);
+      reportDataSavedBeforeUpdate(context, saved);
       return;
     }
-    const res = await applyNewMilestone(context, async () => r.oid, {
-      refused: 'updating is disabled',
-      failed: 'Could not update to the installed version',
-      buildFailed: 'The app failed to build the installed version.',
-      launchFailed: 'The updated app failed to (re)launch',
+    const res = await applyNewMilestone(context, async () => r.oid, UPDATE_MILESTONE_TEXT, {
+      version: v,
     });
     if (res.ok) {
       logShell(
@@ -2638,11 +2759,8 @@ async function resolveOfficialUpdate(
       console.log(
         `[update] version ${v}: the choices leave the code as it is - recorded without a review`,
       );
-      const res = await applyNewMilestone(context, async () => r.oid, {
-        refused: 'updating is disabled',
-        failed: 'Could not update to the installed version',
-        buildFailed: 'The app failed to build the installed version.',
-        launchFailed: 'The updated app failed to (re)launch',
+      const res = await applyNewMilestone(context, async () => r.oid, UPDATE_MILESTONE_TEXT, {
+        version: rec.version,
       });
       if (!res.ok) return { ok: false, reason: 'error', error: res.error };
       const text = keptUpdateText(context, rec.version);
@@ -2758,14 +2876,14 @@ async function applyPendingUpdateLive(context: ContextServer): Promise<void> {
         updateMilestoneTitle(context, pending.version),
         (line) => console.log(line),
       ),
-    {
-      refused: 'updating is disabled',
-      failed: 'Could not update to the installed version',
-      buildFailed: 'The app failed to build the installed version.',
-      launchFailed: 'The updated app failed to (re)launch',
-    },
+    UPDATE_MILESTONE_TEXT,
+    // With a data replace, the data just swapped out was saved by the receiver
+    // (install-flow.ts prepareDataReplace).
+    pending.data ? undefined : { version: pending.version },
   );
-  if (res.ok) logShell('info', 'app', `Updated to version ${pending.version ?? '?'}.`);
+  if (res.ok) {
+    logShell('info', 'app', `Updated to version ${pending.version ?? '?'}.`);
+  }
   // A failed update (or a commit that never reached the relaunch) must not
   // leave the stopped app closed.
   if (pending.data && !session.appProcess?.running && !session.baselineBlocked) {
@@ -2811,6 +2929,11 @@ async function applyPendingUpdateAtLaunch(
       );
       return;
     }
+    // The app starts on the new version right after: its data is saved now
+    // (with a data replace, the receiver saved the data just swapped out).
+    const saved = pending.data
+      ? null
+      : await saveDataBeforeUpdate(context, readAppliedOid(session.storeKey), pending.version);
     const oid = await updateCopyFromTemplate(
       appRepo(),
       templateDir,
@@ -2822,6 +2945,7 @@ async function applyPendingUpdateAtLaunch(
     console.log(
       `[update] updated to the installed version ${pending.version ?? '?'} (${oid.slice(0, 8)})`,
     );
+    reportDataSavedBeforeUpdate(context, saved);
   } catch (err) {
     console.error(
       '[update] could not update to the installed version (the copy runs as it was):',
@@ -4194,6 +4318,22 @@ async function startTerminal(
     ]);
     if (id !== session.terminalPreviewSeq) return { ok: false, error: 'superseded' };
   }
+  // The user's "Stop it there and start it here" (an agent limited to one
+  // session on the machine, held by another app): ask that app's core for the
+  // session and wait for it; the lock below then tells whether it came.
+  const takeOver = !!(
+    opts &&
+    typeof opts === 'object' &&
+    (opts as { takeOver?: unknown }).takeOver === true
+  );
+  if (takeOver && a.sessionTakeover) {
+    try {
+      await a.sessionTakeover(session.manifest.name || '', () => id !== session.terminalPreviewSeq);
+    } catch (err) {
+      logShell('warn', 'terminal', `could not ask for the ${a.name} session: ${String(err)}`);
+    }
+    if (id !== session.terminalPreviewSeq) return { ok: false, error: 'superseded' };
+  }
   const size = clampSize(cols, rows);
   // This session's turn tracking: its hooks (via its own token) + keystrokes +
   // output.
@@ -4300,6 +4440,11 @@ async function startTerminal(
   // terminal-agents.ts sessionLock): this core's hold on it, given up when the
   // session ends or fails to start.
   let releaseSessionLock = () => {};
+  // The app this session was given to on its user's request (below): told to
+  // the panel with the session's end. '' = an app whose name is unknown.
+  let movedTo: string | null = null;
+  // Set once the panel's session exists (below): stops it for that request.
+  let stopForRequest: (() => boolean) | null = null;
   try {
     if (a.sessionLock) {
       const taken = a.sessionLock(session.manifest.name || '');
@@ -4308,9 +4453,19 @@ async function startTerminal(
         logShell(
           'info',
           'terminal',
-          `${a.name} is already running in another app (${taken.heldBy || 'unknown'}): not started`,
+          `${a.name} is already running in another app (${taken.heldBy || 'unknown'}): ${
+            takeOver ? 'it did not stop when asked, ' : ''
+          }not started`,
         );
-        return { ok: false, error: 'agent-busy', heldBy: taken.heldBy };
+        return {
+          ok: false,
+          error: 'agent-busy',
+          heldBy: taken.heldBy,
+          // Whether a click can move it here: not from a core that does not
+          // answer requests, and not when asking just failed.
+          canTakeOver: taken.yields && !takeOver,
+          takeOverFailed: takeOver,
+        };
       }
       const refresh = setInterval(() => {
         try {
@@ -4320,9 +4475,32 @@ async function startTerminal(
         }
       }, taken.lock.refreshEveryMs);
       refresh.unref();
+      // Another app's user asked for the session: this one stops, as on its
+      // own user's Stop (its conversation stays in the agent's history), and
+      // its end releases the lock. A request that comes while it still starts
+      // waits for its next check.
+      const requests = setInterval(() => {
+        if (movedTo !== null) return;
+        let by: string | null = null;
+        try {
+          by = taken.lock.requestedBy();
+        } catch (err) {
+          logShell('warn', 'terminal', `could not read the ${a.name} requests: ${String(err)}`);
+        }
+        if (by === null || !stopForRequest) return;
+        movedTo = by;
+        logShell(
+          'info',
+          'terminal',
+          `${a.name} was asked for by another app (${by || 'unknown'}): stopping it here`,
+        );
+        if (!stopForRequest()) movedTo = null;
+      }, taken.lock.requestCheckEveryMs);
+      requests.unref();
       releaseSessionLock = () => {
         releaseSessionLock = () => {};
         clearInterval(refresh);
+        clearInterval(requests);
         try {
           taken.lock.release();
         } catch (err) {
@@ -4517,7 +4695,9 @@ async function startTerminal(
         session.terminalTurns = null;
       }
       if (error) logShell('warn', 'terminal', error);
-      if (!sender.isDestroyed()) sender.send('shell:terminal-exit', id, code, error);
+      if (!sender.isDestroyed()) {
+        sender.send('shell:terminal-exit', id, code, error, movedTo ?? undefined);
+      }
     };
     const attempt = async (n: number): Promise<boolean> => {
       // Another program in the same panel: clear the modes the previous one may
@@ -4816,6 +4996,11 @@ async function startTerminal(
     }
     session.terminalPreview = panelSession;
     session.terminalTurns = tracker;
+    stopForRequest = () => {
+      if (session.terminalPreview !== panelSession) return false;
+      stopTerminalPreview();
+      return true;
+    };
     sender.once('destroyed', onSenderGone);
     // Keep the agent on its channel (at most once a day; the new version, once
     // tested, is used from the NEXT start).
@@ -5819,6 +6004,13 @@ async function launch(): Promise<void> {
     app.quit();
     return;
   }
+  // macOS: the Kit that came with an app (an export "with the Kit") hands that
+  // app over INSTEAD of opening the starter - once the license is accepted, as
+  // the Windows installer does from its finish page.
+  if (await handOverMacBundledApp()) {
+    app.quit();
+    return;
+  }
   // Trial / serial gate: a PAID Kit/App that is neither licensed by a serial on
   // this computer nor still in trial does not build or launch. Inert for the
   // free base kit.
@@ -6025,6 +6217,61 @@ function spawnDetachedInstall(file: string): void {
     console.error('[core] open-file: could not start the receiver:', err);
   }
 }
+
+/**
+ * macOS: this launch is the Kit's own (its `.app` opened, no app named) and the
+ * disk image the Kit came from is mounted with an app's file beside it - an
+ * export "with the Kit" (mac-bundled-app.ts). Hand that file to a receiver of
+ * its own (a new process of this Kit, the file as its document: what a
+ * double-click on it does). Reading a file of Downloads brings macOS's own
+ * question first: it is waited for, and the file is handed over only once it
+ * can be read. True = handed over: the caller ends this launch before the
+ * starter is built or opened (the person gets the app they were given, never
+ * two windows at once). Once per file. False = nothing to hand over, not
+ * allowed, or it could not be: the launch goes on as usual.
+ */
+async function handOverMacBundledApp(): Promise<boolean> {
+  const bundle = ownMacAppBundle();
+  if (!bundle || backgroundLaunch || session.appDirIsDevTree) return false;
+  if (session.appId !== BUNDLED_APP_SLUG) return false;
+  if (parseAppArg(process.argv) || parseAppDirArg(process.argv)) return false;
+  if (pendingOpenFiles.length) return false;
+  try {
+    const bundleName = path.basename(bundle);
+    if (!kitVolumeMounted(bundleName)) return false;
+    const storeDir = app.getPath('userData');
+    const found = findMacBundledApp({
+      images: listMountedImages(),
+      bundleName,
+      kitSlug: KIT_SLUG,
+      handed: readHandedBundledApps(storeDir),
+    });
+    if (!found) return false;
+    // Remembered first: whatever comes next, this file is not handed over (nor
+    // macOS's question brought up) at every launch.
+    recordHandedBundledApp(storeDir, found.key);
+    console.log(`[core] launch: this Kit came with an app (${found.file})`);
+    if (!(await fileIsReadable(found.file))) {
+      console.log(
+        '[core] launch: the app that came with this Kit cannot be read (not allowed by macOS?) - launching as usual',
+      );
+      return false;
+    }
+    const failure = await openWithNewKitProcess(bundle, found.file);
+    if (failure) {
+      console.warn(
+        `[core] launch: the app that came with this Kit could not be handed over (open: ${failure}) - launching as usual`,
+      );
+      return false;
+    }
+    console.log('[core] launch: handed to a receiver - the starter is not opened');
+    return true;
+  } catch (err) {
+    console.warn('[core] launch: looking for an app that came with this Kit failed:', err);
+    return false;
+  }
+}
+
 /**
  * Any OTHER file is a document "Open with <app>" handed to this app: the app's
  * `~/Applications` wrapper claims every file, Launch Services starts it (its

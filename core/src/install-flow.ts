@@ -14,7 +14,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { resolveAppReadPath } from './agent-tools';
+import { manifestAppName, singleLineText } from './launcher-sync';
 import { placeAndWireApp } from './app-launchers';
 import {
   isValidCloneSlug,
@@ -51,6 +51,7 @@ import { fatalExit, exitCore, relaunchCore } from './core-exit';
 import { dataFilesIn, clearPendingData, fileDataProblem, stagePendingData } from './data-replace';
 import { initDb } from './db';
 import { errorText } from './error-text';
+import { freeFilePath } from './free-file-path';
 import {
   isOwnAppPayloadFilename,
   type AppSignatureSidecar,
@@ -63,6 +64,7 @@ import {
   type PayloadAppJson,
   readPayloadAppJson,
   isValidPersonalId,
+  canKeepChangesOnUpdate,
   exportDefaultDir,
   exportFileBaseName,
   peekPayload,
@@ -458,7 +460,19 @@ export async function runInstallAppFlow(explicitFile?: string): Promise<void> {
   // Read the file once, then split off any appended signature TRAILER:
   // `payloadBytes` is the PURE gzip'd-tar head we verify + extract (node-tar
   // rejects the trailer's trailing bytes). No trailer -> the whole file.
-  const fileBytes = fs.readFileSync(payloadFile);
+  // A file that is there but cannot be read (macOS: a folder this Kit was not
+  // allowed into) is said, never left to end this receiver without a word.
+  let fileBytes: Buffer;
+  try {
+    fileBytes = fs.readFileSync(payloadFile);
+  } catch (err) {
+    return exitFail(
+      context.t(
+        `the file could not be read: ${payloadFile} (${errorText(err)})`,
+        `le fichier n'a pas pu être lu : ${payloadFile} (${errorText(err)})`,
+      ),
+    );
+  }
   const trailer = splitAppSignatureTrailer(fileBytes);
   const payloadBytes = trailer ? trailer.head : fileBytes;
 
@@ -611,6 +625,9 @@ export async function runInstallAppFlow(explicitFile?: string): Promise<void> {
   // Assigned in the try's final statement; the catch always returns, so it is
   // definitely set if we fall through.
   let launchAppSlug: string | null;
+  // Its name, for the "Launch ... now?" question ('' = none declared); set
+  // with launchAppSlug.
+  let launchAppName: string;
   // The copy's private store dir when the user chose to REPLACE the installed
   // version, else null.
   let replaceStoreDir: string | null = null;
@@ -832,8 +849,9 @@ export async function runInstallAppFlow(explicitFile?: string): Promise<void> {
         launches: !noLaunch,
         headless,
         // Keeping the user's changes merges from the version they came from:
-        // an official file only, never someone's export.
-        canKeepChanges: !isExport,
+        // an official file, or the newer version of an app received from its
+        // maker (an export with a stable id).
+        canKeepChanges: canKeepChangesOnUpdate(isExport, appJson.personalId),
       });
       if (answer === 'cancel') {
         console.log(
@@ -933,6 +951,7 @@ export async function runInstallAppFlow(explicitFile?: string): Promise<void> {
       `[install-app] "${appSlug}" ${verb} (version ${appJson.version}); ${res.cloneCount} copy/copies present.`,
     );
     launchAppSlug = appSlug;
+    launchAppName = manifestAppName(sourceAppDir);
   } catch (err) {
     fs.rmSync(tmp, { recursive: true, force: true });
     // no marker was written for it
@@ -967,7 +986,7 @@ export async function runInstallAppFlow(explicitFile?: string): Promise<void> {
     exitCore(0);
     return;
   }
-  if (process.stdin.isTTY && !askLaunchNowOnTty(launchAppSlug)) {
+  if (process.stdin.isTTY && !askLaunchNowOnTty(launchAppName || launchAppSlug)) {
     console.log(
       context.t(
         '[install-app] not launching now - open it from your app menu any time.',
@@ -1010,10 +1029,7 @@ export function safetyExportPath(context: ContextServer, dir: string, appName: s
   const pad = (n: number): string => String(n).padStart(2, '0');
   const stamp = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}`;
   const base = `${exportFileBaseName(appName)}-${context.t('data-before-restore', 'donnees-avant-restauration')}-${stamp}`;
-  const ext = appPayloadExtension(KIT_SLUG);
-  let candidate = path.join(dir, `${base}${ext}`);
-  for (let i = 2; fs.existsSync(candidate); i++) candidate = path.join(dir, `${base}-${i}${ext}`);
-  return candidate;
+  return freeFilePath(dir, `${base}${appPayloadExtension(KIT_SLUG)}`);
 }
 
 /**
@@ -1329,7 +1345,7 @@ async function runOwnBackupRestore(
     exitCore(0);
     return;
   }
-  if (process.stdin.isTTY && !askLaunchNowOnTty(appSlug)) {
+  if (process.stdin.isTTY && !askLaunchNowOnTty(copyDisplayName(copyDir))) {
     exitCore(0);
     return;
   }
@@ -1337,7 +1353,7 @@ async function runOwnBackupRestore(
 }
 
 /**
- * A blocking "Launch <app> now? [Y/n]" prompt for the interactive-terminal
+ * A blocking "Launch <app name> now? [Y/n]" prompt for the interactive-terminal
  * install path (the caller gates on process.stdin.isTTY, so this never runs on
  * the GUI double-click path). Defaults to YES on Enter or on any read error (so
  * a non-answer still launches). en/fr by the OS locale. Uses a synchronous fd-0
@@ -1345,11 +1361,14 @@ async function runOwnBackupRestore(
  * the main process's process.stdin may never deliver a pipe's events); harmless
  * on other platforms.
  */
-function askLaunchNowOnTty(appSlug: string): boolean {
+function askLaunchNowOnTty(appName: string): boolean {
   const context = ContextServer.createForLocale(app.getLocale());
+  // The app's maker wrote the name: one line, no control character (no
+  // terminal escape sequence reaches the terminal).
+  const name = singleLineText(appName);
   const question = context.t(
-    `\nLaunch "${appSlug}" now? [Y/n] `,
-    `\nLancer "${appSlug}" maintenant ? [O/n] `,
+    `\nLaunch "${name}" now? [Y/n] `,
+    `\nLancer "${name}" maintenant ? [O/n] `,
   );
   try {
     process.stdout.write(question);
@@ -1367,19 +1386,7 @@ function askLaunchNowOnTty(appSlug: string): boolean {
  * folder's name.
  */
 export function copyDisplayName(copyDir: string): string {
-  try {
-    // The copy is agent-writable: never follow a link planted at the manifest's
-    // name.
-    const m = JSON.parse(
-      fs.readFileSync(resolveAppReadPath(copyDir, 'tweakable.json'), 'utf8'),
-    ) as {
-      name?: unknown;
-    };
-    if (typeof m.name === 'string' && m.name.trim()) return m.name.trim();
-  } catch {
-    // the folder name below
-  }
-  return path.basename(path.dirname(path.dirname(copyDir)));
+  return manifestAppName(copyDir) || path.basename(path.dirname(path.dirname(copyDir)));
 }
 
 /**
@@ -1401,8 +1408,9 @@ function formatSavedAt(context: ContextServer, iso: string | null): string | nul
  * replaced too, but stay in the History); Cancel is the default only then.
  * Interactive terminal: a [y/N] prompt. Headless: 'keep' (refresh the template,
  * leave the copy) unless --replace.
- * A NEWER official version (not someone's export) over a copy with changes of
- * its own offers a third answer, the default: 'merge' = update and KEEP those
+ * A NEWER version (an official file, or an export with a stable id: install-
+ * app.ts canKeepChangesOnUpdate) over a copy with changes of its own offers a
+ * third answer, the default: 'merge' = update and KEEP those
  * changes (app-update.ts updateCopyKeepingChanges) - the colored, default
  * button of the core's own dialog (choice-dialog.ts), "Keep your changes?
  * [Y/n]" on a terminal, `--replace --keep-changes`
@@ -1465,7 +1473,7 @@ async function askReplaceInstalled(
     }
   }
   const cmp = installed ? compareVersions(inp.fileVersion, installed) : 1;
-  // Offered for a NEWER official version over a copy with changes of its own.
+  // Offered for a NEWER version over a copy with changes of its own.
   const keepOffered = inp.canKeepChanges && changed === true && cmp > 0;
   const versionLine =
     cmp < 0

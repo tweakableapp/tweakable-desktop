@@ -26,11 +26,20 @@
 //      Update is the colored default; Replace asks again with a warning,
 //      Back returns to the question, and Update records the update that keeps
 //      the changes.
+//   4. An app RECEIVED from its maker (a person's Export, unsigned, with its
+//      stable id): a newer export of it keeps the receiver's change too - the
+//      merge's base is the version first received (no official commit yet).
+//      Each update saves the data first (update-data-save.ts): one Export-
+//      with-data file per app, replaced by the next update's - on the Apply of
+//      a combined update, and on a plain Replace (applied live, then at the
+//      next launch).
 //
 // The payloads are REAL signed app files (build-app.mjs + sign-app.mjs, the
 // dev kit signing key - the specs skip without it), installed through the
 // headless receiver; `--replace --keep-changes` stands for the "Update and
-// keep my changes" button.
+// keep my changes" button. Scenario 4's payloads are real Export files
+// (install-app.ts buildExportedAppPayload), `--personal-confirmed` standing
+// for the OK to the "not reviewed by Tweakable" warning.
 //==============================================================================
 
 import { test, expect, _electron as electron, type ElectronApplication } from '@playwright/test';
@@ -56,10 +65,13 @@ import { tweakableKitUserAppsRoot } from '../../src/app-location';
 import { listHistory, OFFICIAL_COMMIT_TRAILER, snapshotWorkingTree } from '../../src/agent-git';
 import { readOfficialConflicts, readOfficialReview } from '../../src/official-update';
 import { readUpdatePending } from '../../src/app-update';
+import { appPayloadExtension, buildExportedAppPayload, peekPayload } from '../../src/install-app';
+import { readUpdateDataSave } from '../../src/update-data-save';
 import type {
   HistoryVersion,
   OfficialUpdateBrief,
   OfficialUpdateState,
+  ShellBridge,
 } from '../../src/shell-bridge';
 
 const electronBinary = createRequire(__filename)('electron') as string;
@@ -72,6 +84,11 @@ const CORE_MAJOR = Number(
   ).version.split('.')[0],
 );
 const SLUG = 'keep-changes-e2e';
+/**
+ * The stable id of scenario 4's exported app (its maker's copy), hence its
+ * slug on the receiver's machine.
+ */
+const PERSONAL_ID = 'keepchanges4e2e';
 const OS_TOKEN =
   process.platform === 'win32' ? 'win' : process.platform === 'darwin' ? 'mac' : 'linux';
 
@@ -83,6 +100,7 @@ type Shell = {
   discardChanges: () => Promise<{ ok: boolean }>;
   getOfficialUpdate: () => Promise<OfficialUpdateState | null>;
   assistOfficialUpdate: () => Promise<{ ok: boolean; brief?: OfficialUpdateBrief }>;
+  getPendingChanges: ShellBridge['getPendingChanges'];
 };
 
 /**
@@ -100,8 +118,9 @@ function runTool(args: string[]): string {
 /**
  * A throwaway machine for one scenario: building + installing official
  * versions of the test app, launching its copy, applying, reading History.
+ * `slug` = the app as installed (a received Export: `local-<its id>`).
  */
-function scenario(home: string) {
+function scenario(home: string, slug: string = SLUG) {
   const ud = path.join(home, 'ud');
   const staged = stageAppCopy(home, { debug: true });
   const env = coreLaunchEnv(home, staged, { env: { TWEAKABLE_ACCEPT_LICENSE: '1' } });
@@ -109,12 +128,12 @@ function scenario(home: string) {
   env.XDG_DATA_HOME = path.join(home, 'data');
   env.LOCALAPPDATA = path.join(home, 'data');
   const main = path.join(
-    tweakableKitUserAppsRoot(KIT_SLUG, SLUG, CORE_MAJOR, process.platform, env, home),
+    tweakableKitUserAppsRoot(KIT_SLUG, slug, CORE_MAJOR, process.platform, env, home),
     'main',
   );
   const repo = {
     dir: main,
-    gitdir: path.join(ud, 'apps', SLUG, 'user-apps', 'main', 'history.git'),
+    gitdir: path.join(ud, 'apps', slug, 'user-apps', 'main', 'history.git'),
   };
   const store = path.dirname(repo.gitdir);
   const base = (
@@ -135,9 +154,9 @@ function scenario(home: string) {
     core: null as ElectronApplication | null,
     out: null as ReturnType<typeof collectOutput> | null,
 
-    // One official version n: the staged starter under SLUG, its AGENTS.md
+    // The source of version n: the staged starter under SLUG, its AGENTS.md
     // ending with `tail`, and OFFICIAL.txt holding `official`.
-    build(n: number, tail: string, official: string): string {
+    source(n: number, tail: string, official: string): string {
       const src = path.join(home, `src-${n}`);
       fs.cpSync(staged, src, { recursive: true });
       for (const f of ['tweakable.json', 'package.json']) {
@@ -151,12 +170,37 @@ function scenario(home: string) {
       const agents = fs.readFileSync(path.join(staged, 'AGENTS.md'), 'utf8');
       fs.writeFileSync(path.join(src, 'AGENTS.md'), `${agents}${tail}`);
       fs.writeFileSync(path.join(src, 'OFFICIAL.txt'), official);
+      return src;
+    },
+    // One official version n (source()), built + signed.
+    build(n: number, tail: string, official: string): string {
+      const src = s.source(n, tail, official);
       const out = path.join(home, `out-${n}`);
       runTool(['tools/kit-packaging/build-app.mjs', '--os', OS_TOKEN, '--app', src, '--out', out]);
       const file = fs.readdirSync(out).find((x) => /\.tweakable-[^.]+$/.test(x));
       expect(file, fs.readdirSync(out).join(', ')).toBeTruthy();
       runTool(['tools/kit-packaging/sign-app.mjs', '--file', path.join(out, file!)]);
       return path.join(out, file!);
+    },
+    // Version n (source()) as its maker EXPORTS it: unsigned, the stable id.
+    exported(n: number, tail: string, official: string): string {
+      const outPath = path.join(home, `export-${n}${appPayloadExtension(KIT_SLUG)}`);
+      buildExportedAppPayload({
+        sourceAppDir: s.source(n, tail, official),
+        licenseSrcPath: null,
+        includeData: false,
+        descriptor: {
+          slug: SLUG,
+          version: version(n),
+          targetKitSlug: KIT_SLUG,
+          coreMajor: CORE_MAJOR,
+          os: OS_TOKEN,
+          arch: process.arch,
+          personalId: PERSONAL_ID,
+        },
+        outPath,
+      });
+      return outPath;
     },
     install(file: string, extra: string[] = []): void {
       const r = spawnSync(
@@ -550,6 +594,104 @@ test('the update dialog: Replace asks again (warning), Back, then Update and kee
     });
   } finally {
     if (receiver) await receiver.close().catch(() => {});
+    await s.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("an app received from its maker: a newer export keeps the receiver's change", async () => {
+  test.setTimeout(600_000);
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tw-keep-changes-'));
+  const s = scenario(home, `local-${PERSONAL_ID}`);
+  const received = ['--personal-confirmed'];
+  try {
+    // ---- The maker's version 1 received, launched once (its first baseline),
+    //      then the receiver's own change applied.
+    s.install(s.exported(0, 'maker tail 0\n', 'maker 0\n'), received);
+    await s.launch();
+    expect(s.copyVersion(), "a received app keeps its maker's number").toBe(s.version(0));
+    expect(await s.official(), 'not a copy of an official app').toBeNull();
+    await s.change('AGENTS.md', `MY OWN LINE\n${s.read('AGENTS.md')}`);
+    expect(s.copyVersion(), 'the Apply raised it').toBe(s.version(1));
+    await s.close();
+
+    // ---- The maker's next version (its own number, unrelated to the copy's)
+    //      while the app is closed: "Update and keep my changes".
+    s.install(s.exported(3, 'maker tail 1\n', 'maker 1\n'), [
+      ...received,
+      '--replace',
+      '--keep-changes',
+    ]);
+    expect(readUpdatePending(s.store)?.keepChanges, 'the receiver kept the choice').toBe(true);
+    await s.launch();
+    await s.saw(`version ${s.version(3)} combined with this copy's changes`, 60_000);
+    expect(s.read('AGENTS.md').startsWith('MY OWN LINE\n'), 'the change is kept').toBe(true);
+    expect(s.read('AGENTS.md').endsWith('maker tail 1\n'), 'the update is in').toBe(true);
+    expect(s.read('OFFICIAL.txt')).toBe('maker 1\n');
+    expect(readOfficialReview(s.store)?.version).toBe(s.version(3));
+    expect((await s.call('getPendingChanges')).update, 'the review card names it').toEqual({
+      version: s.version(3),
+    });
+    expect(readUpdateDataSave(s.store), 'nothing is saved before the Apply').toBeNull();
+    await s.apply();
+    const top = await s.newestMilestone();
+    expect(top.title).toBe(`Update to version ${s.version(3)} (your changes kept)`);
+    expect(top.message).toContain(`${OFFICIAL_COMMIT_TRAILER}: `);
+    expect(readOfficialReview(s.store), 'the record is used up').toBeNull();
+    expect(s.copyVersion(), "the copy's own number went up").toBe(s.version(2));
+    // The data from before the update: an Export-with-data of the version
+    // that ran until now.
+    const saved = readUpdateDataSave(s.store);
+    expect(saved?.version, s.out!.dump()).toBe(s.version(3));
+    expect(path.basename(saved!.path)).toBe(
+      `keep-changes-test-data-before-update${appPayloadExtension(KIT_SLUG)}`,
+    );
+    let peek = peekPayload(fs.readFileSync(saved!.path));
+    expect(peek?.hasData, 'it holds the data').toBe(true);
+    expect(peek?.appJson.version, 'with the code that ran before the update').toBe(s.version(1));
+    const savedFiles = () =>
+      fs.readdirSync(path.dirname(saved!.path)).filter((n) => n.includes('data-before-update'));
+    expect(savedFiles()).toHaveLength(1);
+
+    // ---- The version after it, while the app RUNS: combined live, from the
+    //      maker's last version as shipped (the receiver's line is not seen
+    //      as a change of the update).
+    s.install(s.exported(4, 'maker tail 1\n', 'maker 2\n'), [
+      ...received,
+      '--replace',
+      '--keep-changes',
+    ]);
+    await s.saw(`version ${s.version(4)} combined with this copy's changes`, 60_000);
+    expect(s.read('AGENTS.md').startsWith('MY OWN LINE\n'), 'the change is still kept').toBe(true);
+    expect(s.read('OFFICIAL.txt')).toBe('maker 2\n');
+    // Its Apply saves the data again: the SAME file, replaced.
+    await s.apply();
+    expect(readUpdateDataSave(s.store)).toMatchObject({ path: saved!.path, version: s.version(4) });
+    peek = peekPayload(fs.readFileSync(saved!.path));
+    expect(peek?.appJson.version, 'the version that ran before THIS update').toBe(s.version(2));
+    expect(savedFiles(), 'one file per app').toHaveLength(1);
+
+    // ---- A plain Replace while the app runs (the receiver drops their
+    //      change): the data is saved first too.
+    s.install(s.exported(5, 'maker tail 2\n', 'maker 3\n'), [...received, '--replace']);
+    await s.saw(`[update] the data from before version ${s.version(5)} is saved in`, 120_000);
+    await s.saw('[app] window shown', 120_000);
+    expect(s.read('AGENTS.md').startsWith('MY OWN LINE\n'), 'replaced').toBe(false);
+    expect(s.read('OFFICIAL.txt')).toBe('maker 3\n');
+    expect(readUpdateDataSave(s.store)).toMatchObject({ path: saved!.path, version: s.version(5) });
+    expect(savedFiles(), 'still one file').toHaveLength(1);
+
+    // ---- And a plain Replace while the app is CLOSED: saved at its next
+    //      launch, before the new version starts.
+    await s.close();
+    s.install(s.exported(6, 'maker tail 2\n', 'maker 4\n'), [...received, '--replace']);
+    expect(readUpdateDataSave(s.store)?.version, 'not before the copy runs').toBe(s.version(5));
+    await s.launch();
+    expect(s.read('OFFICIAL.txt')).toBe('maker 4\n');
+    expect(readUpdateDataSave(s.store)).toMatchObject({ path: saved!.path, version: s.version(6) });
+    expect(peekPayload(fs.readFileSync(saved!.path))?.hasData).toBe(true);
+    expect(savedFiles(), 'one file, after four updates').toHaveLength(1);
+  } finally {
     await s.close();
     fs.rmSync(home, { recursive: true, force: true });
   }

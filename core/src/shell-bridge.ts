@@ -182,7 +182,9 @@ export interface ShellBridge {
      * Start the coding-agent CLI - Claude Code, Codex, Grok Build or
      * Antigravity (error 'not-installed' until installed; Antigravity:
      * 'agent-busy' while another app's core runs it, `heldBy` = that app's
-     * name, '' when unknown). `resume` opens the agent's own picker of its
+     * name, '' when unknown, `canTakeOver` = a start with `takeOver` can move
+     * it here: that core then stops its session; `takeOverFailed` = it did
+     * not). `resume` opens the agent's own picker of its
      * past sessions in this app. `id` tags this session's data / exit events
      * (a replaced session's late events are ignored); `caged` = the agent runs
      * inside the sandbox (false = Unconfined level, or no cage on this
@@ -192,8 +194,16 @@ export interface ShellBridge {
       cols: number,
       rows: number,
       agent: TerminalAgent,
-      opts?: { resume?: boolean },
-    ): Promise<{ ok: boolean; id?: number; caged?: boolean; error?: string; heldBy?: string }>;
+      opts?: { resume?: boolean; takeOver?: boolean },
+    ): Promise<{
+      ok: boolean;
+      id?: number;
+      caged?: boolean;
+      error?: string;
+      heldBy?: string;
+      canTakeOver?: boolean;
+      takeOverFailed?: boolean;
+    }>;
     input(data: string): void;
     /**
      * About to paste a hand-off (fix the build...) into the agent's prompt: if
@@ -222,9 +232,11 @@ export interface ShellBridge {
     onData(cb: (id: number, data: string) => void): () => void;
     /**
      * `error` is set when the terminal itself stopped (its pty host died), not
-     * the program.
+     * the program; `movedTo` when the core stopped the agent because another
+     * app's user took its one session on the machine (that app's name, '' when
+     * unknown).
      */
-    onExit(cb: (id: number, code: number, error?: string) => void): () => void;
+    onExit(cb: (id: number, code: number, error?: string, movedTo?: string) => void): () => void;
     /**
      * Whether the session's agent can take a pasted request (past its first-run
      * screens) - pushed by main.ts.
@@ -662,18 +674,45 @@ export interface ShellBridge {
    * The running app cannot be opened again or removed. `keptCopies` reports how
    * many copies were preserved.
    */
-  listApps(): Promise<{ supported: boolean; apps: InstalledAppInfo[]; kitSlug: string }>;
+  listApps(): Promise<{
+    supported: boolean;
+    apps: InstalledAppInfo[];
+    kitSlug: string;
+    /**
+     * The Kit's display name, and the systems an export "with the Kit" can be
+     * made for (the Export form's choices).
+     */
+    kitName: string;
+    withKitTargets: WithKitChoice[];
+  }>;
   openApp(slug: string): Promise<{ ok: boolean }>;
   uninstallApp(slug: string): Promise<{ ok: boolean; keptCopies: number }>;
   /**
    * Export an installed app to a shareable `.tweakable-<kitSlug>` file.
    * `includeData` carries its data.db. Opens a native save dialog; `cancelled`
    * = the user dismissed it, `path` = where the file was written on success.
+   * With `withKit` (systems from listApps' `withKitTargets`): one file per
+   * system that also holds the Kit's installer, for a person who does not have
+   * the Kit; a native dialog picks the FOLDER, and `paths` = the files written
+   * (`error` = why the Kit's installer could not be had, ready to show).
    */
   exportApp(
     slug: string,
     includeData: boolean,
-  ): Promise<{ ok: boolean; cancelled?: boolean; path?: string; bytes?: number }>;
+    withKit?: WithKitTarget[],
+  ): Promise<{
+    ok: boolean;
+    cancelled?: boolean;
+    path?: string;
+    bytes?: number;
+    paths?: string[];
+    error?: string;
+  }>;
+  /**
+   * Where a running export "with the Kit" is, as a line to show ("Downloading
+   * ... 40%"); an empty line when it ended.
+   */
+  onExportProgress(cb: (text: string) => void): () => void;
   /**
    * "New app": a new app of its own (`local-<id>`, its own menu + "Open with"
    * entries) started from the installed app `sourceSlug` as installed (its
@@ -699,6 +738,23 @@ export type ImportAppResult =
       kitSlug?: string;
       file: string;
     };
+
+/**
+ * A system an export "with the Kit" is made for, in the website's names: `os` =
+ * linux / win / macos, `arch` = x64 / arm64 / universal.
+ */
+export interface WithKitTarget {
+  os: string;
+  arch: string;
+}
+
+/**
+ * A system the Export form offers, with its name in the user's language
+ * ("Linux", "Windows", "Windows on ARM", "macOS").
+ */
+export interface WithKitChoice extends WithKitTarget {
+  label: string;
+}
 
 /**
  * One installed app in the Kit-wide Apps list (Settings > Global > Apps).

@@ -63,14 +63,30 @@ export function runningMessageLangStrings({ messages, langs, lcid, toLangWithReg
 }
 
 /**
- * The NSIS block for the installer's customHeader macro: the LangStrings from
- * the installed electron-builder's own messages.yml and language list (all its
- * bundled languages: the Kit's win config sets no installerLanguages).
+ * The installed electron-builder's folder, and a require from it.
  */
-export function runningMessagesNsh(name) {
+function electronBuilderLib() {
   const require = createRequire(import.meta.url);
   const libRoot = path.dirname(require.resolve('app-builder-lib/package.json'));
-  const libRequire = createRequire(path.join(libRoot, 'package.json'));
+  return { libRoot, libRequire: createRequire(path.join(libRoot, 'package.json')) };
+}
+
+/**
+ * The languages the installer has (all of electron-builder's bundled ones:
+ * the Kit's win config sets no installerLanguages), as `xx_YY`, with their
+ * Windows LANGIDs.
+ */
+export function electronBuilderLanguages() {
+  const { bundledLanguages, lcid } = electronBuilderLib().libRequire('./out/util/langs.js');
+  return { langs: bundledLanguages, lcid };
+}
+
+/**
+ * The NSIS block for the installer's customHeader macro: the LangStrings from
+ * the installed electron-builder's own messages.yml and language list.
+ */
+export function runningMessagesNsh(name) {
+  const { libRoot, libRequire } = electronBuilderLib();
   const yaml = libRequire('js-yaml');
   const { bundledLanguages, lcid, toLangWithRegion } = libRequire('./out/util/langs.js');
   const messages = yaml.load(

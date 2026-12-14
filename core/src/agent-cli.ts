@@ -180,19 +180,30 @@ export function stringEnv(env: NodeJS.ProcessEnv): Record<string, string> {
  * (Antigravity: antigravity.ts acquireAntigravitySessionLock): `refresh` it
  * every `refreshEveryMs` while the session runs, `release` it at its end. Both
  * touch the lock only while it is still this hold's: a lock taken over
- * meanwhile is left alone.
+ * meanwhile is left alone. Another app's user may ask for the session
+ * (takeOverAntigravitySession): the holder reads `requestedBy` every
+ * `requestCheckEveryMs` and, on an answer, stops its session - which releases
+ * the lock.
  */
 export interface AgentSessionLock {
   refreshEveryMs: number;
   refresh: (now?: number) => void;
   release: () => void;
+  requestCheckEveryMs: number;
+  /**
+   * The app whose user asked for this session ('' = its name is unknown), or
+   * null while nobody did.
+   */
+  requestedBy: (now?: number) => string | null;
 }
 
 /**
  * Taking an agent's session lock: the lock, or the app whose core holds it
- * ('' when that is unknown).
+ * ('' when that is unknown) and whether that core gives the session up on a
+ * request (a core older than the request does not).
  */
-export type AgentSessionLockResult = { lock: AgentSessionLock } | { heldBy: string };
+export type AgentSessionLockResult =
+  { lock: AgentSessionLock } | { heldBy: string; yields: boolean };
 
 // ---- The Linux cage ---------------------------------------------------------
 /**

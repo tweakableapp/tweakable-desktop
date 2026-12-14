@@ -76,6 +76,7 @@ import {
   coreDataRoot,
   openAssistant,
   showAiSettings,
+  expectAgentNetns,
 } from './core-harness';
 import { GEMINI_DEFAULT_MODEL } from '../../src/model-factory';
 import {
@@ -91,6 +92,7 @@ import {
   ANTIGRAVITY_OFF_ENV,
   ANTIGRAVITY_READY_POLL_MS,
   ANTIGRAVITY_SESSION_LOCK_FILE,
+  ANTIGRAVITY_SESSION_REQUEST_FILE,
   ANTIGRAVITY_VERSION,
   ANTIGRAVITY_WIN_NO_BROWSER_ENV,
   antigravityHookFilePath,
@@ -338,9 +340,7 @@ test('Antigravity terminal: Settings > AI > Google runs Antigravity caged in the
           .toLowerCase(),
       );
     } else {
-      const netns = fs.readFileSync(rec('netns.txt'), 'utf8').trim();
-      expect(netns).toMatch(/^net:\[\d+\]$/);
-      expect(netns).not.toBe(fs.readlinkSync('/proc/self/ns/net'));
+      expectAgentNetns(fs.readFileSync(rec('netns.txt'), 'utf8').trim());
     }
 
     // Its argv: accept-edits, the app folder trusted for this launch with its
@@ -723,9 +723,7 @@ test('Antigravity terminal: the Google account card, then the account’s models
     expect(modelsEnv).toMatch(/^HTTPS_PROXY=http:\/\/proxy:[0-9a-f]+@127\.0\.0\.1:\d+$/m);
     if (win) expect(modelsEnv).toContain(`\nUSERPROFILE=${ax.homeDir}\n`);
     if (linux) {
-      const netns = fs.readFileSync(rec('models-netns.txt'), 'utf8').trim();
-      expect(netns).toMatch(/^net:\[\d+\]$/);
-      expect(netns).not.toBe(fs.readlinkSync('/proc/self/ns/net'));
+      expectAgentNetns(fs.readFileSync(rec('models-netns.txt'), 'utf8').trim());
     }
 
     // Its default model: Effort offers every level one of the account's
@@ -771,27 +769,102 @@ test('Antigravity terminal: the Google account card, then the account’s models
     // refuses the next start - its end leaves that lock alone - and the panel
     // offers Start again; once that session is gone, Start runs it.
     const lockFile = path.join(ax.toolsDir, ANTIGRAVITY_SESSION_LOCK_FILE);
-    const ours = JSON.parse(fs.readFileSync(lockFile, 'utf8')) as { pid: number; app: string };
+    const requestFile = path.join(ax.toolsDir, ANTIGRAVITY_SESSION_REQUEST_FILE);
+    type Lock = { pid: number; token: string; app: string; at: number; yields?: boolean };
+    const readLock = () => JSON.parse(fs.readFileSync(lockFile, 'utf8')) as Lock;
+    const ours = readLock();
     expect(ours.pid).not.toBe(process.pid);
-    const other = { pid: process.pid, token: 'other', app: 'Other App', at: Date.now() };
-    fs.writeFileSync(lockFile, JSON.stringify(other));
-    fs.rmSync(rec('args.json'), { force: true });
-    await assistant.getByRole('button', { name: 'New conversation' }).click();
-    expect(
-      await sawMarker('Antigravity is already running in another app (Other App)', 15_000),
-      dump(),
-    ).toBe(true);
+    expect(ours.yields).toBe(true);
     const startButton = assistant.getByRole('button', { name: 'Start Antigravity' });
-    await expect(startButton).toBeVisible({ timeout: 15_000 });
-    expect(fs.existsSync(rec('args.json'))).toBe(false);
-    expect(JSON.parse(fs.readFileSync(lockFile, 'utf8'))).toEqual(other);
+    const takeOverButton = (from: string) =>
+      assistant.getByRole('button', { name: `Stop it in ${from} and start it here` });
+    // The other app's session, then a start here: refused.
+    const heldBy = async (lock: Lock, start: () => Promise<void>) => {
+      fs.writeFileSync(lockFile, JSON.stringify(lock));
+      fs.rmSync(rec('args.json'), { force: true });
+      await start();
+      expect(
+        await sawMarker(
+          `Antigravity is already running in another app (${lock.app}): not started`,
+          15_000,
+        ),
+        dump(),
+      ).toBe(true);
+      await expect(startButton).toBeVisible({ timeout: 15_000 });
+      expect(fs.existsSync(rec('args.json'))).toBe(false);
+      expect(readLock()).toEqual(lock);
+    };
+    const started = async () => {
+      expect(await poll(async () => fs.existsSync(rec('args.json')), 15_000), dump()).toBe(true);
+      expect(readLock()).toMatchObject({ pid: ours.pid, app: ours.app });
+    };
+    // A core from before the requests (its lock does not say it yields): only
+    // Start is offered.
+    const other: Lock = { pid: process.pid, token: 'other', app: 'Other App', at: Date.now() };
+    await heldBy(other, () => assistant.getByRole('button', { name: 'New conversation' }).click());
+    await expect(assistant.locator('.a-term-takeover')).toHaveCount(0);
     fs.rmSync(lockFile);
     await startButton.click();
-    expect(await poll(async () => fs.existsSync(rec('args.json')), 15_000), dump()).toBe(true);
-    expect(JSON.parse(fs.readFileSync(lockFile, 'utf8'))).toMatchObject({
-      pid: ours.pid,
+    await started();
+
+    // "Stop it in <app> and start it here": this core asks that app's core
+    // for the session, in a request beside the lock that names the lock and
+    // this app. A core that does not answer keeps its session: the wait ends,
+    // the request is withdrawn, and only Start is offered again.
+    const slow: Lock = { ...other, token: 'slow', app: 'Slow App', at: Date.now(), yields: true };
+    await heldBy(slow, () => assistant.getByRole('button', { name: 'New conversation' }).click());
+    await takeOverButton('Slow App').click();
+    expect(await poll(async () => fs.existsSync(requestFile), 10_000), dump()).toBe(true);
+    expect(JSON.parse(fs.readFileSync(requestFile, 'utf8'))).toMatchObject({
+      token: 'slow',
       app: ours.app,
     });
+    await expect(startButton).toHaveCount(0);
+    expect(
+      await sawMarker(
+        'Antigravity is already running in another app (Slow App): it did not stop when asked',
+        40_000,
+      ),
+      dump(),
+    ).toBe(true);
+    await expect(startButton).toBeVisible({ timeout: 15_000 });
+    await expect(assistant.locator('.a-term-takeover')).toHaveCount(0);
+    expect(fs.existsSync(requestFile)).toBe(false);
+    expect(fs.existsSync(rec('args.json'))).toBe(false);
+    expect(readLock()).toEqual(slow);
+
+    // A core that answers: its session ends, its lock goes, and Antigravity
+    // starts here.
+    const kind: Lock = { ...slow, token: 'kind', app: 'Kind App', at: Date.now() };
+    await heldBy(kind, () => startButton.click());
+    await takeOverButton('Kind App').click();
+    expect(await poll(async () => fs.existsSync(requestFile), 10_000), dump()).toBe(true);
+    expect(JSON.parse(fs.readFileSync(requestFile, 'utf8'))).toMatchObject({ token: 'kind' });
+    fs.rmSync(lockFile);
+    await started();
+    expect(await poll(async () => !fs.existsSync(requestFile), 10_000)).toBe(true);
+
+    // The other way: another app's user asks for the session this core runs.
+    // It stops here - the panel offers Start, and to take it back - and its
+    // lock and the request go.
+    fs.writeFileSync(
+      requestFile,
+      JSON.stringify({ token: readLock().token, id: 'test', app: 'Kind App', at: Date.now() }),
+    );
+    expect(
+      await sawMarker(
+        'Antigravity was asked for by another app (Kind App): stopping it here',
+        15_000,
+      ),
+      dump(),
+    ).toBe(true);
+    await expect(startButton).toBeVisible({ timeout: 15_000 });
+    await expect(takeOverButton('Kind App')).toBeVisible();
+    expect(await poll(async () => !fs.existsSync(lockFile), 10_000), dump()).toBe(true);
+    expect(fs.existsSync(requestFile)).toBe(false);
+    fs.rmSync(rec('args.json'), { force: true });
+    await startButton.click();
+    await started();
 
     // "Other model name": a row typed whole names its own level - no effort
     // goes beside it.
@@ -825,6 +898,104 @@ test('Antigravity terminal: the Google account card, then the account’s models
   } finally {
     await appBrowser?.close().catch(() => {});
     await closeCore(app);
+    await removeHome(home);
+  }
+});
+
+test('Antigravity terminal: two apps on the machine - one takes the session from the other', async () => {
+  test.skip(!currentAntigravityPlatform(), 'Antigravity is not offered on this system');
+  test.setTimeout(240_000);
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tw-agy-two-e2e-'));
+  // Both cores (the same HOME) share Antigravity's install, home and lock.
+  const ax = antigravityPaths(coreDataRoot(home));
+  const lockFile = path.join(ax.toolsDir, ANTIGRAVITY_SESSION_LOCK_FILE);
+  const requestFile = path.join(ax.toolsDir, ANTIGRAVITY_SESSION_REQUEST_FILE);
+  const lock = () => JSON.parse(fs.readFileSync(lockFile, 'utf8')) as { pid: number; app: string };
+  installFakeAntigravity(ax.installDir);
+  signInFakeHome(ax.homeDir);
+  const SECOND = 'Second App';
+  const browsers: Browser[] = [];
+  const cores: ElectronApplication[] = [];
+  let dumps = () => '';
+
+  try {
+    // An app with Antigravity chosen and its panel open.
+    const open = async (second?: string) => {
+      const debugPort = await freePort();
+      const app = await launchCore(home, { debugPort, second });
+      cores.push(app);
+      const { sawMarker, dump } = collectOutput(app);
+      const earlier = dumps;
+      dumps = () => earlier() + dump();
+      expect(await sawMarker('[app] window shown', 90_000), dump()).toBe(true);
+      const ui = await openAssistant(app, debugPort);
+      browsers.push(ui.browser);
+      const screen = ui.assistant.locator('section.cx');
+      await screen.getByRole('button', { name: /A Google account/ }).click({ timeout: 15_000 });
+      await screen.getByRole('button', { name: 'Use my Google account' }).click();
+      await expect(screen).toBeHidden();
+      return {
+        sawMarker,
+        // The core's own pid (what its lock records): on Windows, Playwright
+        // starts Electron through cmd.exe, whose pid app.process() gives.
+        pid: await app.evaluate(() => process.pid),
+        start: ui.assistant.getByRole('button', { name: 'Start Antigravity' }),
+        takeOver: (from: string) =>
+          ui.assistant.getByRole('button', { name: `Stop it in ${from} and start it here` }),
+      };
+    };
+    const runsIn = async (pid: number | undefined, app: string) => {
+      expect(
+        await poll(async () => fs.existsSync(lockFile) && lock().pid === pid, 20_000),
+        dumps(),
+      ).toBe(true);
+      expect(lock().app).toBe(app);
+      expect(fs.existsSync(requestFile)).toBe(false);
+    };
+
+    // The first app runs it.
+    const first = await open();
+    const firstName = (
+      JSON.parse(fs.readFileSync(path.join(home, 'app', 'tweakable.json'), 'utf8')) as {
+        name: string;
+      }
+    ).name;
+    await runsIn(first.pid, firstName);
+
+    // The second app: refused, the first one's session untouched; its user
+    // takes it - the first app's core stops its session and says where it
+    // went, and it runs in the second.
+    const second = await open(SECOND);
+    expect(
+      await second.sawMarker(
+        `Antigravity is already running in another app (${firstName}): not started`,
+        20_000,
+      ),
+      dumps(),
+    ).toBe(true);
+    await expect(second.start).toBeVisible({ timeout: 15_000 });
+    expect(lock().pid).toBe(first.pid);
+    await second.takeOver(firstName).click();
+    expect(
+      await first.sawMarker(
+        `Antigravity was asked for by another app (${SECOND}): stopping it here`,
+        15_000,
+      ),
+      dumps(),
+    ).toBe(true);
+    await runsIn(second.pid, SECOND);
+    await expect(second.start).toHaveCount(0);
+    await expect(first.start).toBeVisible({ timeout: 15_000 });
+
+    // And back: the first app's panel, which knows where its session went,
+    // offers to take it again without a refused Start first.
+    await first.takeOver(SECOND).click();
+    await runsIn(first.pid, firstName);
+    await expect(first.start).toHaveCount(0);
+    await expect(second.start).toBeVisible({ timeout: 15_000 });
+  } finally {
+    for (const browser of browsers) await browser.close().catch(() => {});
+    for (const app of cores) await closeCore(app);
     await removeHome(home);
   }
 });

@@ -12,6 +12,7 @@
   import { getAssistantContext } from './context.svelte';
   import { closeToast, panel, showToast, toastError, toastOk } from './panel.svelte';
   import { apps, appsSignature, exportApp, importRun, loadApps } from './apps.svelte';
+  import type { WithKitTarget } from '../../src/shell-bridge';
 
   const context = getAssistantContext();
 
@@ -92,6 +93,20 @@
    */
   let exportAppSlug = $state<string | null>(null);
   let exportAppIncludeData = $state(false);
+  /**
+   * Whether the export also carries the Kit's installer, and for which of
+   * apps.withKitTargets (as "os-arch").
+   */
+  let exportAppWithKit = $state(false);
+  let exportAppSystems = $state<string[]>([]);
+  const systemKey = (t: WithKitTarget): string => `${t.os}-${t.arch}`;
+  const exportTargets = $derived(
+    exportAppWithKit
+      ? apps.withKitTargets
+          .filter((t) => exportAppSystems.includes(systemKey(t)))
+          .map(({ os, arch }) => ({ os, arch }))
+      : undefined,
+  );
 
 
   async function openAppUi(slug: string) {
@@ -230,6 +245,8 @@
       onclick={() => {
         exportAppSlug = slug;
         exportAppIncludeData = false;
+        exportAppWithKit = false;
+        exportAppSystems = apps.withKitTargets.map(systemKey);
         confirmRemoveAppSlug = null;
       }}>{context.t('Export...', 'Exporter...')}</button>
   {/snippet}
@@ -244,24 +261,66 @@
           </span>
           {#if a.version}<span class="a-app-meta"><span>v{a.version}</span></span>{/if}
         </div>
-        <div class="a-app-acts">
+        <div class="a-app-acts" class:is-exporting={exportAppSlug === a.slug}>
           {#if exportAppSlug === a.slug}
-            <label class="a-export-opt">
-              <input
-                type="checkbox"
-                bind:checked={exportAppIncludeData}
-                disabled={apps.busy} />
-              {context.t(
-                'Include my data (for my own other computer)',
-                'Inclure mes données (pour mon autre ordinateur)',
-              )}
-            </label>
+            <div class="a-export-opts">
+              <label class="a-export-opt">
+                <input
+                  type="checkbox"
+                  bind:checked={exportAppIncludeData}
+                  disabled={apps.busy} />
+                {context.t(
+                  'Include my data (for my own other computer)',
+                  'Inclure mes données (pour mon autre ordinateur)',
+                )}
+              </label>
+              {#if apps.withKitTargets.length > 0}
+                <label
+                  class="a-export-opt"
+                  title={context.t(
+                    `One file that also holds ${apps.kitName}'s installer: whoever receives it needs nothing else`,
+                    `Un seul fichier qui contient aussi l'installateur de ${apps.kitName} : la personne qui le reçoit n'a besoin de rien d'autre`,
+                  )}>
+                  <input
+                    type="checkbox"
+                    bind:checked={exportAppWithKit}
+                    disabled={apps.busy} />
+                  {context.t(
+                    `Include ${apps.kitName} (for someone who does not have it)`,
+                    `Inclure ${apps.kitName} (pour quelqu'un qui ne l'a pas)`,
+                  )}
+                </label>
+                {#if exportAppWithKit}
+                  <div class="a-export-systems">
+                    {#each apps.withKitTargets as target (systemKey(target))}
+                      <label class="a-export-opt">
+                        <input
+                          type="checkbox"
+                          bind:group={exportAppSystems}
+                          value={systemKey(target)}
+                          disabled={apps.busy} />
+                        {target.label}
+                      </label>
+                    {/each}
+                  </div>
+                {/if}
+              {/if}
+              {#if apps.exportProgress}
+                <span class="a-app-meta">{apps.exportProgress}</span>
+              {/if}
+            </div>
             <button
               class="a-btn"
               type="button"
-              disabled={apps.busy}
-              onclick={() => exportApp(context, a.slug, exportAppIncludeData, () => (exportAppSlug = null))}
-              >{context.t('Export', 'Exporter')}</button>
+              disabled={apps.busy || exportTargets?.length === 0}
+              onclick={() =>
+                exportApp(
+                  context,
+                  a.slug,
+                  exportAppIncludeData,
+                  () => (exportAppSlug = null),
+                  exportTargets,
+                )}>{context.t('Export', 'Exporter')}</button>
             <button
               class="a-btn a-btn-ghost"
               type="button"
@@ -419,6 +478,28 @@
     gap: 6px;
     align-items: center;
     font-size: 0.85em;
+  }
+  /*
+   * The Export form's choices, one under the other on a line of their own
+   * (the Export / Cancel buttons follow, at the right), then where a running
+   * export "with the Kit" is ("Downloading ... 40%").
+   */
+  .a-app-acts.is-exporting {
+    flex-basis: 100%;
+  }
+  .a-export-opts {
+    flex-basis: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+  }
+  /* The systems of an export "with the Kit", under its checkbox. */
+  .a-export-systems {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 14px;
+    padding-left: 22px;
   }
   /* Global > Apps: the import button row. */
   .a-import-app {

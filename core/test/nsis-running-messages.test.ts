@@ -72,7 +72,10 @@ test('the installer redefines them in customHeader, which electron-builder inser
     path.join(CORE, 'tools', 'kit-packaging', 'templates', 'win-installer.nsh'),
     'utf8',
   );
-  assert.match(tmpl, /\n!macro customHeader\n@@RUNNING_APP_MESSAGES@@\n!macroend\n/);
+  assert.match(
+    tmpl,
+    /\n!macro customHeader\n@@RUNNING_APP_MESSAGES@@\n(@@[A-Z_]+@@\n)*!macroend\n/,
+  );
   const build = fs.readFileSync(
     path.join(CORE, 'tools', 'kit-packaging', 'build-windows-kit.mjs'),
     'utf8',

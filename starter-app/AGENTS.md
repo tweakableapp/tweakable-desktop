@@ -92,6 +92,8 @@ The app has a real SQLite database at data.db (so the whole app - code + data - 
 
 - src/lib/server/db.ts - opens data.db + runs migrations; getDbClient(context) is the single choke point every query goes through.
 
+- src/lib/server/migrations/ - the database's shape: one .sql file per migration (see CHANGING THE DATABASE'S SHAPE below); src/lib/server/db.ts reads them and src/lib/server/migrate.ts runs them.
+
 - src/lib/server/dbUtils.ts - runInTransaction(context, codeToRun) + the getRow / getRows / execute query helpers (context first, always).
 
 - src/lib/server/notes/ - the repository (SQL only, incl. a GROUP BY aggregate for the overview) + service (validation, transactions).
@@ -113,6 +115,19 @@ Keep this shape when you add data operations:
 - Do slow work (a network call, a big file read) BEFORE the transaction, not inside it: the app's single database connection is reserved while a transaction runs, so every other request waits.
 
 - Insert-then-read-back is one statement (INSERT ... RETURNING), never last_insert_rowid() in a second query.
+
+
+CHANGING THE DATABASE'S SHAPE (MIGRATIONS)
+
+- A new table, a new column, any change to the database's shape = ONE NEW FILE in src/lib/server/migrations/, named <id>_<short_name>.sql (example: 20261211153045_add_tags.sql), holding the SQL. Nothing else to register: the app picks the folder's files up when it is built.
+
+- The id of a new migration is the UTC date and time you write it at, as 14 digits (YYYYMMDDHHMMSS). READ IT FROM THE CLOCK, never invent or round it: run  date -u +%Y%m%d%H%M%S
+
+- Why a file and a clock id: this app may later be updated by a newer version from its maker, merged with the changes made here. A migration in its own file, under an id nobody else can pick, merges without a conflict and never hides the maker's migrations (nor they it).
+
+- NEVER edit, rename or delete a migration file that exists (the first one, 3_initial_schema.sql, included): it has already run on the user's database and runs only once. To change what it did, write a new migration.
+
+- At startup the app runs, in ascending id order, every migration not yet recorded in the _migrations table, each in its own transaction. Write a migration so it works on a database that already holds the user's data (a new NOT NULL column needs a DEFAULT).
 
 
 THE TITLEBAR (YOURS TO THEME)

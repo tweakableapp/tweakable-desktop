@@ -14,6 +14,9 @@
 //==============================================================================
 
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
 import {
   assistantAppIdentity,
@@ -28,6 +31,7 @@ import {
   desktopEntryKey,
   desktopEntryProgram,
   desktopEntryValue,
+  manifestAppName,
   isCustomLauncherIconFile,
   isIdentityLauncherFor,
   isIdentityShortcutFor,
@@ -65,6 +69,7 @@ import {
   windowsShortcutNameWithSuffix,
 } from '../src/launcher-sync.ts';
 import { macLauncherAppName } from '../src/install-app.ts';
+import { SYMLINK_TEST } from './helpers.ts';
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
 const PNG_B = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 9, 9, 9]);
@@ -94,6 +99,29 @@ const lineCount = (text: string, key: string) =>
 test('singleLineText: one clean line, no escaping (the Windows shortcut description)', () => {
   assert.equal(singleLineText('Line one\r\nline\ttwo'), 'Line one line two');
   assert.equal(singleLineText('C:\\path'), 'C:\\path');
+});
+
+test('manifestAppName: the name the manifest declares, trimmed; else nothing', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tw-manifest-name-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const manifest = path.join(dir, 'tweakable.json');
+  assert.equal(manifestAppName(dir), '');
+  fs.writeFileSync(manifest, JSON.stringify({ name: '  Élevage de vers ' }));
+  assert.equal(manifestAppName(dir), 'Élevage de vers');
+  for (const text of [JSON.stringify({ name: '   ' }), JSON.stringify({ name: 7 }), '{', '[]']) {
+    fs.writeFileSync(manifest, text);
+    assert.equal(manifestAppName(dir), '', text);
+  }
+});
+
+test('manifestAppName: a manifest planted as a link is not followed', SYMLINK_TEST, (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tw-manifest-name-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const app = path.join(dir, 'app');
+  fs.mkdirSync(app);
+  fs.writeFileSync(path.join(dir, 'outside.json'), JSON.stringify({ name: 'Outside' }));
+  fs.symlinkSync(path.join(dir, 'outside.json'), path.join(app, 'tweakable.json'));
+  assert.equal(manifestAppName(app), '');
 });
 
 test('desktopEntryValue: control characters can never start a new line (no key injection)', () => {

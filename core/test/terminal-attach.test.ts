@@ -24,8 +24,8 @@ import {
   safeUploadName,
   stageFiles,
   stageImage,
-  uniqueUploadPath,
 } from '../src/terminal-attach.ts';
+import { freeFilePath } from '../src/free-file-path.ts';
 
 function tmpDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'tw-attach-'));
@@ -99,17 +99,17 @@ test('safeUploadName: a bare word, extension kept, never hidden or option-like',
   assert.ok(long.endsWith('.pdf'));
 });
 
-test('uniqueUploadPath: never reuses a name', () => {
+test('freeFilePath: never reuses a name', () => {
   // Built with path.join like the function, so the separators match on Windows
   // too.
   const d = path.join(path.sep, 'd');
   const taken = new Set([path.join(d, 'x.pdf'), path.join(d, 'x-2.pdf')]);
   assert.equal(
-    uniqueUploadPath(d, 'x.pdf', (p) => taken.has(p)),
+    freeFilePath(d, 'x.pdf', (p) => taken.has(p)),
     path.join(d, 'x-3.pdf'),
   );
   assert.equal(
-    uniqueUploadPath(d, 'y', (p) => taken.has(p)),
+    freeFilePath(d, 'y', (p) => taken.has(p)),
     path.join(d, 'y'),
   );
 });

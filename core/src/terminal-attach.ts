@@ -23,6 +23,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { freeFilePath } from './free-file-path';
 
 /**
  * Under the app's private store (next to the Assistant's uploads/, whose launch
@@ -147,18 +148,6 @@ export function safeUploadName(name: string): string {
 }
 
 /**
- * `name` in `dir`, or name-2.ext, name-3.ext... when taken.
- */
-export function uniqueUploadPath(dir: string, name: string, exists = fs.existsSync): string {
-  const ext = path.extname(name);
-  const stem = name.slice(0, name.length - ext.length);
-  for (let i = 1; ; i++) {
-    const candidate = path.join(dir, i === 1 ? name : `${stem}-${i}${ext}`);
-    if (!exists(candidate)) return candidate;
-  }
-}
-
-/**
  * Copy `sources` (paths the user pasted or dropped) into `dir`. Folders,
  * unreadable files and files over `maxBytes` are skipped (reported), so is
  * anything past MAX_ATTACH_FILES.
@@ -187,7 +176,7 @@ export function stageFiles(sources: string[], dir: string, maxBytes: number): St
       result.skipped.push({ name, reason: 'too-large' });
       return;
     }
-    const dest = uniqueUploadPath(dir, safeUploadName(name));
+    const dest = freeFilePath(dir, safeUploadName(name));
     try {
       fs.copyFileSync(src, dest, fs.constants.COPYFILE_EXCL);
       result.paths.push(dest);
@@ -217,7 +206,7 @@ export function stageImage(
   const name = fileName ? safeUploadName(fileName) : `pasted-image-${stamp}.png`;
   if (png.length > maxBytes) return { paths: [], skipped: [{ name, reason: 'too-large' }] };
   fs.mkdirSync(dir, { recursive: true });
-  const dest = uniqueUploadPath(dir, name);
+  const dest = freeFilePath(dir, name);
   fs.writeFileSync(dest, png, { flag: 'wx' });
   return { paths: [dest], skipped: [] };
 }

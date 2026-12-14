@@ -35,6 +35,8 @@
 //==============================================================================
 
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import { resolveAppReadPath } from './agent-tools';
 import { desktopEntryTargetsAppSlug, isValidCloneSlug } from './app-location';
 import type { AssistantAppIdentity } from './shell-bridge';
 
@@ -59,18 +61,37 @@ export const MAX_LAUNCHER_ICON_BYTES = 8 * 1024 * 1024;
 /**
  * Untrusted text as ONE clean line: every control character - CR / LF / TAB,
  * the C1 range, U+2028 / U+2029 - becomes a space, whitespace collapses, the
- * result is trimmed and capped. '' when nothing usable is left. (The Windows
+ * result is trimmed and capped (at `max` characters, never inside one). ''
+ * when nothing usable is left. (The Windows
  * shortcut description uses it as-is; a `.desktop` value adds the escaping
  * below.)
  */
-export function singleLineText(text: string): string {
+export function singleLineText(text: string, max = MAX_LAUNCHER_NAME_CHARS): string {
   const isControl = (cp: number): boolean =>
     cp <= 0x1f || (cp >= 0x7f && cp <= 0x9f) || cp === 0x2028 || cp === 0x2029;
   const flat = Array.from(String(text ?? ''), (ch) => (isControl(ch.codePointAt(0)!) ? ' ' : ch))
     .join('')
     .replace(/\s+/g, ' ')
     .trim();
-  return Array.from(flat).slice(0, MAX_LAUNCHER_NAME_CHARS).join('').trim();
+  return Array.from(flat).slice(0, max).join('').trim();
+}
+
+/**
+ * The `name` an app folder's manifest declares, trimmed; '' when it declares
+ * none or cannot be read.
+ */
+export function manifestAppName(appDir: string): string {
+  try {
+    // The folder is agent-writable (or a received file's): never follow a link
+    // planted at the manifest's name.
+    const m = JSON.parse(fs.readFileSync(resolveAppReadPath(appDir, 'tweakable.json'), 'utf8')) as {
+      name?: unknown;
+    };
+    if (typeof m.name === 'string' && m.name.trim()) return m.name.trim();
+  } catch {
+    // none
+  }
+  return '';
 }
 
 /**

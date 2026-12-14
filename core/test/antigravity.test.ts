@@ -104,8 +104,12 @@ import {
   ANTIGRAVITY_RULES_FILE_MAX_BYTES,
   ANTIGRAVITY_SESSION_LOCK_FILE,
   ANTIGRAVITY_SESSION_LOCK_STALE_MS,
+  ANTIGRAVITY_SESSION_REQUEST_FILE,
+  ANTIGRAVITY_SESSION_REQUEST_VALID_MS,
   acquireAntigravitySessionLock,
   antigravitySessionLockLive,
+  antigravitySessionRequestedBy,
+  takeOverAntigravitySession,
 } from '../src/antigravity.ts';
 import { claudeWinCageEnv } from '../src/claude-code.ts';
 import { agentCliInstructions } from '../src/agent-cli.ts';
@@ -1303,7 +1307,7 @@ test('the Antigravity session lock: one app at a time on the machine, named to t
     // Refreshed well within the stale time.
     assert.ok(first.lock.refreshEveryMs * 2 <= ANTIGRAVITY_SESSION_LOCK_STALE_MS);
     // Another app's core: refused, told who holds it.
-    assert.deepEqual(take(2), { heldBy: 'App 1' });
+    assert.deepEqual(take(2), { heldBy: 'App 1', yields: true });
     // The file appears whole; no temporary file stays beside it.
     assert.deepEqual(fs.readdirSync(dir), [ANTIGRAVITY_SESSION_LOCK_FILE]);
     const held = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -1314,7 +1318,7 @@ test('the Antigravity session lock: one app at a time on the machine, named to t
     const later = now + ANTIGRAVITY_SESSION_LOCK_STALE_MS + 1000;
     first.lock.refresh(later);
     assert.deepEqual(fs.readdirSync(dir), [ANTIGRAVITY_SESSION_LOCK_FILE]);
-    assert.deepEqual(take(2, later), { heldBy: 'App 1' });
+    assert.deepEqual(take(2, later), { heldBy: 'App 1', yields: true });
     const second = take(2, later + ANTIGRAVITY_SESSION_LOCK_STALE_MS);
     assert.ok('lock' in second);
     // The first holder, late: its refresh and release leave the new lock be.
@@ -1342,11 +1346,131 @@ test('the Antigravity session lock: one app at a time on the machine, named to t
     assert.ok('lock' in real);
     assert.deepEqual(acquireAntigravitySessionLock(dir, 'Other', { pid: process.pid + 1 }), {
       heldBy: 'Real',
+      yields: true,
     });
     real.lock.release();
+    // A lock written by a core from before the requests: it does not yield.
+    fs.writeFileSync(file, JSON.stringify({ pid: 1, token: 'old', app: 'Old', at: now }));
+    assert.deepEqual(take(2), { heldBy: 'Old', yields: false });
   } finally {
     fs.rmSync(path.dirname(dir), { recursive: true, force: true });
   }
+});
+
+test('the Antigravity session request: the holder is asked, stops, and the lock goes', async () => {
+  const dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tweakable-agy-request-')), 'tools');
+  const file = path.join(dir, ANTIGRAVITY_SESSION_LOCK_FILE);
+  const requestFile = path.join(dir, ANTIGRAVITY_SESSION_REQUEST_FILE);
+  const alive = (pid: number) => pid === 1 || pid === 2;
+  const take = (pid: number) =>
+    acquireAntigravitySessionLock(dir, `App ${pid}`, { pid, isAlive: alive });
+  const ask = (opts: { cancelled?: () => boolean; waitMs?: number } = {}) =>
+    takeOverAntigravitySession(dir, 'App 2', { pid: 2, isAlive: alive, pollMs: 10, ...opts });
+  try {
+    // Nothing held: nothing asked.
+    await ask();
+    assert.equal(fs.existsSync(requestFile), false);
+
+    const first = take(1);
+    assert.ok('lock' in first);
+    assert.equal(first.lock.requestedBy(), null);
+    // Checked often enough for the asking app's wait.
+    assert.ok(first.lock.requestCheckEveryMs * 5 <= ANTIGRAVITY_SESSION_REQUEST_VALID_MS);
+
+    // Asked: the holder sees who asks, stops (its release) - the asking app's
+    // wait ends, both files are gone, and the lock is free to take.
+    let seen: string | null = null;
+    const holder = setInterval(() => {
+      seen = first.lock.requestedBy();
+      if (seen === null) return;
+      clearInterval(holder);
+      first.lock.release();
+    }, 10);
+    try {
+      await ask({ waitMs: 5000 });
+    } finally {
+      clearInterval(holder);
+    }
+    assert.equal(seen, 'App 2');
+    assert.deepEqual(fs.readdirSync(dir), []);
+    const second = take(2);
+    assert.ok('lock' in second);
+
+    // A holder that does not answer: the wait ends, the request is withdrawn
+    // and the lock is still its holder's.
+    const before = fs.readFileSync(file, 'utf8');
+    const asking = takeOverAntigravitySession(dir, 'App 1', {
+      pid: 1,
+      isAlive: alive,
+      pollMs: 10,
+      waitMs: 150,
+    });
+    assert.equal(second.lock.requestedBy(), 'App 1');
+    await asking;
+    assert.equal(second.lock.requestedBy(), null);
+    assert.deepEqual(fs.readdirSync(dir), [ANTIGRAVITY_SESSION_LOCK_FILE]);
+    assert.equal(fs.readFileSync(file, 'utf8'), before);
+
+    // A start dropped while it waits: the same.
+    let dropped = false;
+    const waiting = takeOverAntigravitySession(dir, 'App 1', {
+      pid: 1,
+      isAlive: alive,
+      pollMs: 10,
+      waitMs: 5000,
+      cancelled: () => dropped,
+    });
+    dropped = true;
+    await waiting;
+    assert.deepEqual(fs.readdirSync(dir), [ANTIGRAVITY_SESSION_LOCK_FILE]);
+
+    // A request for another lock (an earlier holder's), or an old one, is not
+    // this holder's; its release leaves another lock's request in place.
+    const token = (JSON.parse(before) as { token: string }).token;
+    const request = (over: object) =>
+      fs.writeFileSync(
+        requestFile,
+        JSON.stringify({ token, id: 'r', app: 'App 1', at: Date.now(), ...over }),
+      );
+    request({});
+    assert.equal(second.lock.requestedBy(), 'App 1');
+    request({ at: Date.now() - ANTIGRAVITY_SESSION_REQUEST_VALID_MS });
+    assert.equal(second.lock.requestedBy(), null);
+    request({ app: 7 });
+    assert.equal(second.lock.requestedBy(), '');
+    request({ token: 'another' });
+    assert.equal(second.lock.requestedBy(), null);
+    fs.writeFileSync(requestFile, '{"token":');
+    assert.equal(second.lock.requestedBy(), null);
+    request({ token: 'another' });
+    second.lock.release();
+    assert.deepEqual(fs.readdirSync(dir), [ANTIGRAVITY_SESSION_REQUEST_FILE]);
+    fs.rmSync(requestFile);
+
+    // A core from before the requests is not asked: it would not answer.
+    fs.writeFileSync(file, JSON.stringify({ pid: 1, token: 'old', app: 'Old', at: Date.now() }));
+    await ask({ waitMs: 5000 });
+    assert.deepEqual(fs.readdirSync(dir), [ANTIGRAVITY_SESSION_LOCK_FILE]);
+  } finally {
+    fs.rmSync(path.dirname(dir), { recursive: true, force: true });
+  }
+});
+
+test('antigravitySessionRequestedBy: this lock, asked recently', () => {
+  const now = 1_000_000_000;
+  const by = (request: object | null) => antigravitySessionRequestedBy(request, 't', now);
+  assert.equal(by({ token: 't', app: 'A', at: now }), 'A');
+  assert.equal(
+    by({ token: 't', app: 'A', at: now - ANTIGRAVITY_SESSION_REQUEST_VALID_MS + 1 }),
+    'A',
+  );
+  assert.equal(by({ token: 't', app: 'A', at: now - ANTIGRAVITY_SESSION_REQUEST_VALID_MS }), null);
+  // (A clock set back since.)
+  assert.equal(by({ token: 't', app: 'A', at: now + ANTIGRAVITY_SESSION_REQUEST_VALID_MS }), null);
+  assert.equal(by({ token: 'u', app: 'A', at: now }), null);
+  assert.equal(by({ token: 't', app: 'A', at: String(now) }), null);
+  assert.equal(by({ token: 't', at: now }), '');
+  assert.equal(by(null), null);
 });
 
 test('antigravitySessionLockLive: another live pid, refreshed recently', () => {

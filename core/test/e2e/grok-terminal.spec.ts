@@ -64,6 +64,7 @@ import {
   coreDataRoot,
   openAssistant,
   showAiSettings,
+  expectAgentNetns,
 } from './core-harness';
 import {
   GROK_DISALLOWED_TOOLS,
@@ -323,9 +324,7 @@ test('Grok Build terminal: Settings > AI > xAI runs Grok caged in the app folder
       expect(path.basename(path.dirname(local))).toMatch(/^tweakable\.cage\.[0-9a-f]{16}$/i);
       expect(fs.statSync(path.join(local, 'Temp')).isDirectory()).toBe(true);
     } else {
-      const netns = fs.readFileSync(rec('netns.txt'), 'utf8').trim();
-      expect(netns).toMatch(/^net:\[\d+\]$/);
-      expect(netns).not.toBe(fs.readlinkSync('/proc/self/ns/net'));
+      expectAgentNetns(fs.readFileSync(rec('netns.txt'), 'utf8').trim());
     }
 
     // Its argv: the measured flags, the removed tools, our rules ADDED
@@ -671,9 +670,7 @@ test('Grok Build terminal: the model dropdown lists the account’s models (cage
     expect(modelsEnv).toContain(`GROK_HOME=${gx.configDir}\n`);
     expect(modelsEnv).toMatch(/^HOME=.*run-scratch$/m);
     if (!mac && !win) {
-      const netns = fs.readFileSync(rec('models-netns.txt'), 'utf8').trim();
-      expect(netns).toMatch(/^net:\[\d+\]$/);
-      expect(netns).not.toBe(fs.readlinkSync('/proc/self/ns/net'));
+      expectAgentNetns(fs.readFileSync(rec('models-netns.txt'), 'utf8').trim());
     }
     // "Grok default" = no model saved.
     await expect(modelSelect).toHaveValue('');

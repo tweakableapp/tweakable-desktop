@@ -36,7 +36,7 @@ test('screenshotFileName: app-screenshot-<date>-<time>.png, which isScreenshotNa
   const name = screenshotFileName(new Date(2026, 10, 8, 9, 5, 7));
   assert.equal(name, 'app-screenshot-20261108-090507.png');
   assert.equal(isScreenshotName(name), true);
-  // A second one the same second (uniqueUploadPath's suffix).
+  // A second one the same second (freeFilePath's suffix).
   assert.equal(isScreenshotName('app-screenshot-20261108-090507-2.png'), true);
   for (const other of [
     'screenshot.png',

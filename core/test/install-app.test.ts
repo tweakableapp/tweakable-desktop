@@ -39,6 +39,7 @@ import {
   isOwnAppPayloadFilename,
   linuxAppLauncherName,
   isValidPersonalId,
+  canKeepChangesOnUpdate,
   KIT_ENVELOPE_MAGIC,
   kitSlugOfAppPayloadFilename,
   listInstalledAppRows,
@@ -959,6 +960,12 @@ test('listInstalledAppRows: one row per installed original, name/version/copies,
     rows.map((r) => r.slug),
     ['reactize', 'starter-app'],
   );
+  // The running app always comes first, the others still by name.
+  writeInstalledApp(appsRoot, 'alarms', 1, { name: 'Alarms', version: '1.0.0', copies: ['main'] });
+  assert.deepEqual(
+    listInstalledAppRows(appsRoot, 1, undefined, 'starter-app').map((r) => r.slug),
+    ['starter-app', 'alarms', 'reactize'],
+  );
   // An unreadable / absent appsRoot is fail-soft.
   assert.deepEqual(listInstalledAppRows(path.join(appsRoot, 'does-not-exist'), 1), []);
 });
@@ -1437,6 +1444,18 @@ test('isValidPersonalId: accepts path-safe lowercase ids, rejects unsafe / empty
   assert.ok(!isValidPersonalId('../escape'));
   assert.ok(!isValidPersonalId('x'.repeat(60))); // over the cap
   assert.ok(!isValidPersonalId(123 as unknown));
+});
+
+test('canKeepChangesOnUpdate: an official file, and an export with a stable id; never one without', () => {
+  // An official (signed) file: whatever id it carries.
+  assert.ok(canKeepChangesOnUpdate(false, undefined));
+  // The newer version of an app received from its maker: the same stable id,
+  // so it lands on the installed app, whose first version is the merge's base.
+  assert.ok(canKeepChangesOnUpdate(true, 'k3n8x2p9qwer'));
+  // No id (an old export) or a tampered one: its slug is made unique, so it is
+  // never an update of an installed app.
+  assert.ok(!canKeepChangesOnUpdate(true, undefined));
+  assert.ok(!canKeepChangesOnUpdate(true, '../escape'));
 });
 
 test('personalAppSlugFromId: deterministic local-<id> (same id -> same slug, so a re-import updates in place)', () => {

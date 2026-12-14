@@ -412,6 +412,30 @@ test('planOfficialMerge: who changed what decides; one-side changes need no merg
   assert.deepEqual(plan.combined, []);
 });
 
+test("planOfficialMerge: the update's migration and mine, one file each = no conflict", async (t) => {
+  // What the starters' migrations/ folder relies on (their migrate.ts): a
+  // migration is a file of its own, so the two sides never write the same one.
+  const repo = makeRepo(t);
+  const dir = 'src/lib/server/migrations';
+  const first = { [`${dir}/3_initial_schema.sql`]: 'CREATE TABLE notes (id INTEGER);\n' };
+  const baseOid = await treeCommit(repo, 'base', first);
+  const mineOid = await treeCommit(repo, 'mine', {
+    ...first,
+    [`${dir}/20261211153045_add_tags.sql`]: 'CREATE TABLE tags (id INTEGER);\n',
+  });
+  const incomingOid = await treeCommit(repo, 'incoming', {
+    ...first,
+    [`${dir}/20261101090000_add_due_date.sql`]: 'ALTER TABLE notes ADD COLUMN due INTEGER;\n',
+  });
+  const plan = await planOfficialMerge(repo, { baseOid, mineOid, incomingOid });
+  assert.deepEqual(plan.conflicts, []);
+  assert.deepEqual(plan.combined, []);
+  assert.deepEqual(
+    plan.changes.map((c) => c.path),
+    [`${dir}/20261101090000_add_due_date.sql`],
+  );
+});
+
 test('planOfficialMerge: both changed one file in different places = combined', async (t) => {
   const repo = makeRepo(t);
   const baseOid = await treeCommit(repo, 'base', { 'a.ts': '1\n2\n3\n4\n5\n' });

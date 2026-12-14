@@ -36,6 +36,7 @@ import {
   tweakableKitUserAppsRoot,
 } from '../../src/app-location';
 import { appPayloadExtension } from '../../src/install-app';
+import { helperNetnsUsable } from '../../src/sandbox';
 import { writeAppMarker } from '../../src/installed-licensing';
 import { licenseAcceptedStorePath, writeLicenseAccepted } from '../../src/license-acceptance';
 import {
@@ -104,8 +105,11 @@ export const APP_ID = (() => {
  * its own in the dist anyway (the app folder's node_modules is never used at
  * runtime - the app runs from dist).
  */
-export function stageAppCopy(home: string, opts: { debug?: boolean } = {}): string {
-  const dest = path.join(home, 'app');
+export function stageAppCopy(
+  home: string,
+  opts: { debug?: boolean; folder?: string; name?: string } = {},
+): string {
+  const dest = path.join(home, opts.folder ?? 'app');
   // data.db* too: the checkout's dev database (gitignored, never shipped) would
   // carry the dev's own notes + one-time settings (welcome seen, ideas used) -
   // each run starts like a fresh install.
@@ -124,6 +128,13 @@ export function stageAppCopy(home: string, opts: { debug?: boolean } = {}): stri
     filter: (src) => !skip.has(path.basename(src)),
   });
   if (opts.debug) enableAppDebugEntry(dest);
+  // A second app beside the first (launchCore `second`): told apart by name.
+  if (opts.name) {
+    const manifestPath = path.join(dest, 'tweakable.json');
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as { name?: string };
+    manifest.name = opts.name;
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
+  }
   return dest;
 }
 
@@ -232,15 +243,20 @@ export function coreLaunchEnv(
  * pointed at a throwaway copy of the app payload (so the real app/ source tree
  * is never written to). Pass `debugPort` to have the spawned app expose a CDP
  * endpoint on that port (DOM-driven specs) - see enableAppDebugEntry; omit it
- * for the pure boot/observe specs.
+ * for the pure boot/observe specs. `second` = another app of the same machine,
+ * under that name: its own core, app copy and userData in the same `home`, so
+ * the two cores share what a machine's cores share (the agents' data root).
  */
 export async function launchCore(
   home: string,
-  opts: { debugPort?: number; env?: Record<string, string> } = {},
+  opts: { debugPort?: number; env?: Record<string, string>; second?: string } = {},
 ): Promise<ElectronApplication> {
-  const appDir = stageAppCopy(home, { debug: !!opts.debugPort });
+  const appDir = stageAppCopy(home, {
+    debug: !!opts.debugPort,
+    ...(opts.second ? { folder: 'app2', name: opts.second } : {}),
+  });
   const app = await electron.launch({
-    args: [CORE_DIR, ...FLAGS, `--user-data-dir=${path.join(home, 'ud')}`],
+    args: [CORE_DIR, ...FLAGS, `--user-data-dir=${path.join(home, opts.second ? 'ud2' : 'ud')}`],
     env: coreLaunchEnv(home, appDir, opts),
     timeout: 60_000,
   });
@@ -955,4 +971,35 @@ export async function showAiSettings(assistant: Page) {
   const settings = assistant.locator('.a-settings').first();
   await expect(settings).toBeVisible();
   return settings;
+}
+
+/**
+ * Linux: true on Ubuntu 23.10+ (user namespaces gated by AppArmor) when this
+ * dev launch's sandbox helper has no AppArmor profile (the installed Kit's
+ * has one): the core then has no empty network namespace for a caged agent
+ * (the TCP-only cage, terminal-agents.ts) and offers no app copy (app-repro.ts
+ * cageUsable). False on any other machine, where a missing one still fails.
+ */
+export function devNetnsGatedByAppArmor(): boolean {
+  let gated: boolean;
+  try {
+    gated =
+      fs.readFileSync('/proc/sys/kernel/apparmor_restrict_unprivileged_userns', 'utf8').trim() ===
+      '1';
+  } catch {
+    gated = false;
+  }
+  return gated && !helperNetnsUsable(CORE_DIR);
+}
+
+/**
+ * Linux: checks the network namespace a caged agent ran in (`netns` = what the
+ * agent read from its own /proc/self/ns/net): its own empty one, or this
+ * machine's where devNetnsGatedByAppArmor.
+ */
+export function expectAgentNetns(netns: string): void {
+  expect(netns).toMatch(/^net:\[\d+\]$/);
+  const host = fs.readlinkSync('/proc/self/ns/net');
+  if (devNetnsGatedByAppArmor()) expect(netns).toBe(host);
+  else expect(netns).not.toBe(host);
 }

@@ -170,6 +170,7 @@ import {
   type AntigravityModel,
   ANTIGRAVITY_RULES_FILE_MAX_BYTES,
   acquireAntigravitySessionLock,
+  takeOverAntigravitySession,
   antigravityLaunchArgs,
   writeAntigravityHookFile,
   writeAntigravityMcpFile,
@@ -2925,6 +2926,13 @@ export interface TerminalAgent {
    */
   sessionLock?: (app: string) => AgentSessionLockResult;
   /**
+   * The user asked to stop it in the app that runs it and start it here: ask
+   * that app's core for the session and wait for its lock to go (`cancelled`
+   * = this start was dropped meanwhile); `sessionLock` then tells whether it
+   * did (Antigravity: antigravity.ts takeOverAntigravitySession).
+   */
+  sessionTakeover?: (app: string, cancelled: () => boolean) => Promise<void>;
+  /**
    * Its start waits (a few seconds at most) for the previous session's
    * process to be gone.
    */
@@ -3014,6 +3022,8 @@ export const TERMINAL_AGENTS: Readonly<Record<TerminalAgentId, TerminalAgent>> =
      * session.
      */
     sessionLock: (app) => acquireAntigravitySessionLock(antigravityVersions.dirs().toolsDir, app),
+    sessionTakeover: (app, cancelled) =>
+      takeOverAntigravitySession(antigravityVersions.dirs().toolsDir, app, { cancelled }),
     /**
      * It keeps a lock on a conversation while its process lives, and warns
      * ("Conversation already open in another CLI instance") when a new one

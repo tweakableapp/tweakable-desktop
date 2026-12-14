@@ -82,6 +82,14 @@
    */
   let stopped = $state(false);
   /**
+   * The start was refused because another app on this computer runs the agent
+   * (Antigravity: one session at a time) and that app's core gives it up when
+   * asked: the app's name ('' = unknown), for the "Stop it there and start it
+   * here" button beside Start. Also set when that app took the session from
+   * this one. null = no such offer.
+   */
+  let takeOverFrom = $state<string | null>(null);
+  /**
    * Whether the running agent is inside the sandbox (the core says so at
    * start); null = not started.
    */
@@ -175,10 +183,12 @@
    * Start the agent. Check the private install first: if it is missing, show
    * the consent card instead (nothing is downloaded without the user's click).
    */
-  async function start(resume = false): Promise<void> {
+  async function start(resume = false, takeOver = false): Promise<void> {
     if (!term) return;
     term.reset();
     stopped = false;
+    const takenFrom = takeOver ? takeOverFrom : null;
+    takeOverFrom = null;
     installPhase = 'checking';
     const st = await agentStatus();
     // The panel may have closed meanwhile (the choice left, or the Claude Code
@@ -194,7 +204,20 @@
       return;
     }
     installPhase = 'none';
-    const res = await window.shell.terminal.start(term.cols, term.rows, agent, { resume });
+    // Taking the agent from the app that runs it: its core stops it there
+    // first, which takes a moment.
+    if (takenFrom !== null) {
+      term.writeln(
+        `\x1b[2m${context.t(
+          `Stopping ${agentName} ${whereText(takenFrom)}...`,
+          `Arrêt de ${agentName} ${whereText(takenFrom)}...`,
+        )}\x1b[0m`,
+      );
+    }
+    const res = await window.shell.terminal.start(term.cols, term.rows, agent, {
+      resume,
+      takeOver: takenFrom !== null,
+    });
     if (!res.ok && res.error === 'not-installed') {
       installPhase = 'needed';
       return;
@@ -211,11 +234,20 @@
     }
     if (!res.ok && res.error === 'agent-busy') {
       // Antigravity runs in another app on this computer: one session at a
-      // time (main.ts startTerminal). Its Start button tries again.
+      // time (main.ts startTerminal). Its Start button tries again; the button
+      // beside it asks that app's core to stop it (when it can).
       stopped = true;
-      const where = res.heldBy
-        ? context.t(`in ${res.heldBy}`, `dans ${res.heldBy}`)
-        : context.t('in another app', 'dans une autre application');
+      const where = whereText(res.heldBy ?? '');
+      if (res.takeOverFailed) {
+        term.writeln(
+          `\x1b[33m${context.t(
+            `${agentName} could not be stopped ${where} from here. Stop it there, then start it here.`,
+            `Impossible d'arrêter ${agentName} ${where} à partir d'ici. Arrêtez-le là-bas, puis démarrez-le ici.`,
+          )}\x1b[0m`,
+        );
+        return;
+      }
+      if (res.canTakeOver) takeOverFrom = res.heldBy ?? '';
       term.writeln(
         `\x1b[33m${context.t(
           `${agentName} is already open ${where} on this computer, and only one app at a time can use it. Stop it there, then start it here.`,
@@ -247,6 +279,16 @@
   }
 
   /**
+   * "in <app>" for the app on this computer that runs the agent (its name, ''
+   * = unknown).
+   */
+  function whereText(app: string): string {
+    return app
+      ? context.t(`in ${app}`, `dans ${app}`)
+      : context.t('in another app', 'dans une autre application');
+  }
+
+  /**
    * Re-read where the Claude Code trial stands after a start (the first one
    * starts it; a refused one means it is over), without reloading the whole
    * config under Settings' drafts.
@@ -262,13 +304,13 @@
     ai.terminalSessionLive = agent === 'claude-code' && running;
   });
 
-  function restart(resume = false): void {
+  function restart(resume = false, takeOver = false): void {
     // Our own stop, not a picker closed by the user.
     inResumePicker = false;
     void window.shell.terminal.stop().then(() => {
       running = false;
       sessionId = 0;
-      void start(resume).then(() => term?.focus());
+      void start(resume, takeOver).then(() => term?.focus());
     });
   }
 
@@ -492,9 +534,9 @@
         if (r) inResumePicker = false;
       } else if (id > sessionId) earlyReady = r ? id : 0;
     });
-    const offExit = window.shell.terminal.onExit((id, code, error) => {
+    const offExit = window.shell.terminal.onExit((id, code, error, movedTo) => {
       if (id !== sessionId) return;
-      const closedPicker = inResumePicker && !error;
+      const closedPicker = inResumePicker && !error && movedTo === undefined;
       inResumePicker = false;
       running = false;
       ready = false;
@@ -508,6 +550,19 @@
         return;
       }
       t.writeln('');
+      // Another app's user took the agent's one session on this computer
+      // (main.ts startTerminal): the core stopped it here. That app's core
+      // answers requests (it made one), so taking it back is offered at once.
+      if (movedTo !== undefined) {
+        takeOverFrom = movedTo;
+        t.writeln(
+          `\x1b[33m${context.t(
+            `${agentName} was stopped here: it was started ${whereText(movedTo)}, and only one app at a time can use it on this computer.`,
+            `${agentName} a été arrêté ici : il a été démarré ${whereText(movedTo)}, et une seule application à la fois peut l'utiliser sur cet ordinateur.`,
+          )}\x1b[0m`,
+        );
+        return;
+      }
       if (code === 0 && !error) {
         t.writeln(
           `\x1b[2m[${context.t(`${agentName} exited - Start to run it again`, `${agentName} s'est arrêté - Démarrer pour le relancer`)}]\x1b[0m`,
@@ -662,9 +717,21 @@
     ondrop={(e) => void onDrop(e)}>
     <div class="a-term-host" bind:this={hostEl}></div>
     {#if stopped && installPhase === 'none'}
-      <button class="a-term-start" type="button" onclick={() => restart()}>
-        {context.t(`Start ${agentName}`, `Démarrer ${agentName}`)}
-      </button>
+      <div class="a-term-actions">
+        {#if takeOverFrom !== null}
+          <button class="a-term-takeover" type="button" onclick={() => restart(false, true)}>
+            {takeOverFrom
+              ? context.t(
+                  `Stop it in ${takeOverFrom} and start it here`,
+                  `L'arrêter dans ${takeOverFrom} et le démarrer ici`,
+                )
+              : context.t('Stop it there and start it here', "L'arrêter là-bas et le démarrer ici")}
+          </button>
+        {/if}
+        <button class="a-term-start" type="button" onclick={() => restart()}>
+          {context.t(`Start ${agentName}`, `Démarrer ${agentName}`)}
+        </button>
+      </div>
     {/if}
     {#if installPhase !== 'none' && installPhase !== 'checking'}
       <!-- The agent is not installed yet (or cannot run here, or needs the
@@ -918,11 +985,20 @@
    * Over the stopped agent's last output, bottom-right; above xterm's stacked
    * layers (see the card).
    */
-  .a-term-start {
+  .a-term-actions {
     position: absolute;
     right: 16px;
     bottom: 14px;
+    left: 16px;
     z-index: 10;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    justify-content: flex-end;
+    pointer-events: none;
+  }
+  .a-term-start,
+  .a-term-takeover {
     padding: 6px 14px;
     font: inherit;
     font-size: 12.5px;
@@ -932,9 +1008,22 @@
     border: 1px solid var(--accent);
     border-radius: 6px;
     cursor: pointer;
+    pointer-events: auto;
   }
   .a-term-start:hover {
     background: #a8461f;
+  }
+  /*
+   * The second choice beside Start (take the agent from the app that runs it):
+   * outlined, on the terminal's background.
+   */
+  .a-term-takeover {
+    color: #e6eded;
+    background: #1b2121;
+    border-color: #5a6b6b;
+  }
+  .a-term-takeover:hover {
+    background: #2a3333;
   }
   .a-term-error {
     margin: 0;

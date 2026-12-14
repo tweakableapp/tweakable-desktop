@@ -44,6 +44,8 @@ import {
   applyState,
   typeInTerminal,
   stubOpenExternal,
+  expectAgentNetns,
+  devNetnsGatedByAppArmor,
 } from './core-harness';
 import { tweakableDataRoot } from '../../src/app-location';
 import {
@@ -274,8 +276,7 @@ test('terminal preview: Settings > AI "Claude Code terminal" runs Claude Code in
       const agentNetns = fs
         .readFileSync(path.join(stagedAppDir(home), 'fake-agent-netns.txt'), 'utf8')
         .trim();
-      expect(agentNetns).toMatch(/^net:\[\d+\]$/);
-      expect(agentNetns).not.toBe(fs.readlinkSync('/proc/self/ns/net'));
+      expectAgentNetns(agentNetns);
     }
     // Launched with our hook settings + the Model / Effort from Settings > AI.
     const argv = fs
@@ -452,8 +453,10 @@ test('terminal preview: Settings > AI "Claude Code terminal" runs Claude Code in
     expect(fs.readFileSync(npmFile, 'utf8').trim()).toBe(bundledNpm.version);
     // The throwaway app copy (Linux): its `tweakable-repro` command is on the
     // agent's PATH and reaches the core over the hook channel from inside the
-    // cage; the prompt names it.
-    if (process.platform === 'linux') {
+    // cage; the prompt names it. Not offered where its cage cannot be built.
+    if (process.platform === 'linux' && devNetnsGatedByAppArmor()) {
+      expect(appended).not.toContain('# Reproducing a bug yourself');
+    } else if (process.platform === 'linux') {
       expect(appended).toContain('# Reproducing a bug yourself');
       const reproFile = path.join(stagedAppDir(home), 'fake-agent-repro.txt');
       await typeLine('repro');
