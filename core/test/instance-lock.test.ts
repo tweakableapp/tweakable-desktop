@@ -69,6 +69,28 @@ test('first launch acquires the lock and writes a live record', async (t) => {
   assert.equal(fs.existsSync(file), false, 'release removes our record');
 });
 
+test('the record names the app folder the holder runs, when it was given one', async (t) => {
+  const store = tmpStore(t);
+  const file = instanceLockPath(store);
+  const held = await acquireInstanceLock(file, () => {}, { appDir: '/apps/mine/user-apps/main' });
+  assert.equal(held.kind, 'acquired');
+  if (held.kind !== 'acquired') return;
+  assert.equal(held.record.appDir, '/apps/mine/user-apps/main');
+  assert.equal(readInstanceLock(file)?.appDir, '/apps/mine/user-apps/main');
+  held.release();
+
+  // Without one (a core older than the fast hand-over): no such field, and a
+  // junk value in the file is not read as one.
+  const plain = await acquireInstanceLock(file, () => {});
+  assert.equal(plain.kind, 'acquired');
+  if (plain.kind !== 'acquired') return;
+  t.after(() => plain.release());
+  assert.equal('appDir' in plain.record, false);
+  fs.writeFileSync(file, JSON.stringify({ ...plain.record, appDir: 42 }));
+  assert.equal(readInstanceLock(file)?.appDir, undefined);
+  fs.writeFileSync(file, JSON.stringify(plain.record));
+});
+
 test('a second launch of the same copy is told "running" and the holder receives the focus command', async (t) => {
   const store = tmpStore(t);
   const file = instanceLockPath(store);

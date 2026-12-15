@@ -164,6 +164,25 @@ dev launch (no launcher the OS knows); `'not-declared'` = the scheme is not in `
 `onOpenUrls` / `defaultHandler` are missing (the app predates them), add the plumbing the same way as for
 opened files, then note them in the app's AGENTS.md.
 
+### Starting the app at login (`startAtLogin`)
+
+An app that should be ready at once - one the user opens
+files with all day (an image viewer), or one that must run in the background (a sync client) - can start
+at login, hidden, with `"startAtLogin": true` in `tweakable.json`. The core then owns the login entry on
+every OS: once the change is applied, the installed app starts at the next login with no window (the core
+gives its first process `TWEAKABLE_START_HIDDEN=1`: the app must then create its window hidden and show it
+on `tweakable:focus` or an opened file), on by default, then the user's choice. Each app kept running costs
+memory (its own processes, roughly 150-250 MB): SUGGEST it only when the app centers on opening files or
+background work and the user wants it faster - ask first. The app's Settings offers the switch through
+`window.tweakable.startAtLogin(action)` (`action` "status", "on" or "off"), which resolves to
+`{ state: 'on' | 'off' | 'unavailable', blocked?, reason? }`: it prints the stdout line
+`[app] start at login {"id":"<id>","action":"on"}` and waits for the core's stdin reply
+`tweakable:start-at-login {"id":"<id>",...}` (no reply within 20 s = `unavailable`). `blocked` = on, but
+switched off in Windows Task Manager > Startup apps ("on" lifts it). `unavailable` with `reason:
+'not-installed'` = a dev launch; `'not-declared'` = the flag is not in `tweakable.json`. Removing the flag
+removes the login entry. If `startAtLogin` is missing from the app's preload (the app predates it), add it
+the same way as `defaultHandler`, then note it in the app's AGENTS.md.
+
 ## When something does not work
 
 When the user reports a bug, take the report as true: they saw it happen in the running app, and

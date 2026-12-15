@@ -43,7 +43,12 @@ import {
 import { fitBoundsToWorkArea } from './window-fit';
 import { layOutOnMacIconGrid } from './mac-icon-grid';
 import { assistantWindowTitle } from './launcher-sync';
-import { initialGeometry, trackWindowPlacement, showWithSavedPlacement } from './window-placement';
+import {
+  activeDisplay,
+  initialGeometry,
+  trackWindowPlacement,
+  showWithSavedPlacement,
+} from './window-placement';
 
 /**
  * The Dock icon: ASSISTANT_ICON laid out on Apple's icon grid
@@ -337,8 +342,8 @@ let lastSummonAppBounds: AppWindowBounds | undefined;
 
 /**
  * Center the assistant over the app window so it visibly hovers over the app
- * when shown. Uses the app's bounds when known, else the display under the
- * cursor (the user just acted there).
+ * when shown. Uses the app's bounds when known, else the display the user
+ * works on (window-placement.ts activeDisplay).
  * Keeps the window's current size - shrunk to at most 98% of the target
  * display's work area (window-fit.ts) - and clamps it inside that work area, so
  * it can never land off-screen and every edge stays grabbable for a resize.
@@ -348,9 +353,7 @@ function positionOverApp(win: BrowserWindow | null, appBounds?: AppWindowBounds)
   if (!win || win.isDestroyed() || win.isMaximized() || win.isFullScreen()) return;
   const size = win.getBounds();
   const app = appBounds ?? null;
-  const area = app
-    ? screen.getDisplayMatching(app).workArea
-    : screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
+  const area = app ? screen.getDisplayMatching(app).workArea : activeDisplay().workArea;
   const cx = app ? app.x + app.width / 2 : area.x + area.width / 2;
   const cy = app ? app.y + app.height / 2 : area.y + area.height / 2;
   const fit = fitBoundsToWorkArea(
@@ -366,7 +369,7 @@ function positionOverApp(win: BrowserWindow | null, appBounds?: AppWindowBounds)
  * of the display they land on (window-fit.ts), so neither the reopen nor the
  * KDE monitor correction (which re-applies the saved bounds) can restore a
  * window whose bottom edge sits off-screen. Bounds without a position are
- * capped to the display under the cursor, where the window will open.
+ * capped to the display the user works on, where the window will open.
  */
 function fitSavedBounds(saved: WinBounds | undefined): WinBounds | undefined {
   if (!saved || !saved.width || !saved.height) return saved;
@@ -374,7 +377,7 @@ function fitSavedBounds(saved: WinBounds | undefined): WinBounds | undefined {
   const pos = { x: saved.x ?? 0, y: saved.y ?? 0 };
   const area = hasPos
     ? screen.getDisplayMatching({ ...pos, width: saved.width, height: saved.height }).workArea
-    : screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
+    : activeDisplay().workArea;
   const fit = fitBoundsToWorkArea({ ...pos, width: saved.width, height: saved.height }, area);
   return hasPos ? { ...saved, ...fit } : { ...saved, width: fit.width, height: fit.height };
 }
@@ -397,7 +400,7 @@ function createFloatHost(): void {
   // display's work area (minus a margin) so it can never overflow a small
   // screen; the user can still resize, and their size is remembered thereafter
   // (assistantWinBounds).
-  const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
+  const area = activeDisplay().workArea;
   // (fitBoundsToWorkArea caps the 560px height floor on a very short screen;
   // only its size is used.)
   const { width: defWidth, height: defHeight } = fitBoundsToWorkArea(

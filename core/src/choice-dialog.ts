@@ -136,7 +136,7 @@ export function showChoiceDialog(
     const win = new BrowserWindow({
       width: WIDTH,
       height: 240,
-      // On the display under the cursor (where the user is), not the primary
+      // On the display the user works on (activeDisplay), not the primary
       // one; moved again once its height is known.
       ...centerOnActiveDisplay(WIDTH, 240),
       useContentSize: true,

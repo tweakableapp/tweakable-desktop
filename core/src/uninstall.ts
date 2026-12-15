@@ -17,6 +17,7 @@ import {
   removeMacLaunchersForAppSlug,
 } from './app-launchers';
 import {
+  appStoreDirOf,
   tweakableKitAppDir,
   tweakableKitAppTemplateDir,
   tweakableKitUserAppsRoot,
@@ -32,38 +33,7 @@ import { KIT_SLUG, CORE_MAJOR } from './kit-identity';
 import { removeAppLoginItem } from './login-items';
 import { licenseStoreDir } from './license-actions';
 import { unregisterWindowsOpenWith } from './open-with-register';
-import { forgetAppState } from './shell-config';
-
-/**
- * The installed app SOURCE dirs for THIS core's major, under the apps root
- * (`<kitSlug>/apps`). The layout is app-identity-first then major
- * (`<appSlug>/<major>`), which under the template + clone model holds a
- * `template/` seed + a `user-apps/` tree of clones.
- * We discover LAUNCHABLE CLONES: for each `<appSlug>/<major>/user-apps/<slug>/`
- * work tree that has a `tweakable.json`, return its path. The immutable
- * `template/` seed is never a `user-apps/` entry, so it is excluded for free.
- * Used by install-flow.ts resolveAppDir's packaged-mode discovery. A
- * missing/unreadable dir at any level yields [] for that level (fail-closed to
- * "no installed app"), never a throw.
- */
-export function listInstalledAppDirs(appsRoot: string, major: number): string[] {
-  const readDirs = (dir: string): fs.Dirent[] => {
-    try {
-      return fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory());
-    } catch {
-      return [];
-    }
-  };
-  const clones: string[] = [];
-  for (const appEntry of readDirs(appsRoot)) {
-    const userAppsRoot = path.join(appsRoot, appEntry.name, String(major), 'user-apps');
-    for (const cloneEntry of readDirs(userAppsRoot)) {
-      const cloneDir = path.join(userAppsRoot, cloneEntry.name);
-      if (fs.existsSync(path.join(cloneDir, 'tweakable.json'))) clones.push(cloneDir);
-    }
-  }
-  return clones;
-}
+import { forgetAppState, writeStartAtLoginRecord } from './shell-config';
 
 export function logUninstallRevoke(
   prefix: string,
@@ -139,6 +109,14 @@ export function uninstallAppBySlug(appSlug: string): {
   // Its own "start at login" entry: an uninstalled app must not start at the
   // next login (login-items.ts).
   removeAppLoginItem(appSlug, isThisCoreExe, 'uninstall-app');
+  // And what the Core remembers of it (start-at-login.ts), so a reinstalled app
+  // starts at login by default again. Best-effort: the app is removed all the
+  // same.
+  try {
+    writeStartAtLoginRecord(ContextServer.createBasic(), appSlug, {});
+  } catch (err) {
+    console.warn(`[uninstall-app] could not reset "${appSlug}"'s start at login (non-fatal):`, err);
+  }
   // Deliberately do NOT prune appMajorDir / the appSlug dir: the kept copies
   // live under user-apps/ there.
   return { userAppsRoot, keptCopies };
@@ -176,9 +154,9 @@ export async function removeAppBySlug(
     home,
   );
   const copies = listCloneSlugs(userAppsRoot);
-  const storeRoot = path.join(userData, 'apps', appSlug);
+  const storeRoot = appStoreDirOf(userData, appSlug, null);
   for (const copy of copies) {
-    if (await isInstanceRunning(instanceLockPath(path.join(storeRoot, 'user-apps', copy)))) {
+    if (await isInstanceRunning(instanceLockPath(appStoreDirOf(userData, appSlug, copy)))) {
       throw new Error(
         `"${appSlug}" is running (copy "${copy}") - close it first, then remove it again.`,
       );

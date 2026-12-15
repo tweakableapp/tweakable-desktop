@@ -41,6 +41,13 @@ import {
   defaultHandlerReplyLine,
   parseDefaultHandlerRequest,
 } from './default-handler';
+import {
+  START_AT_LOGIN_MARKER,
+  type StartAtLoginReply,
+  type StartAtLoginRequest,
+  parseStartAtLoginRequest,
+  startAtLoginReplyLine,
+} from './start-at-login';
 import { encodeOpenFiles, splitOpenItems } from './open-files';
 
 export type AppProcessLogLevel = 'info' | 'warn' | 'error';
@@ -202,6 +209,12 @@ export interface AppProcessDeps {
     reply: (r: DefaultHandlerReply) => void,
     appOpensPage: boolean,
   ) => void;
+  /**
+   * The app asked whether it starts at login, or switched it (`[app] start at
+   * login {...}` - start-at-login.ts); `reply` sends the answer back to it.
+   * Absent = the app is told `unavailable`.
+   */
+  onStartAtLogin?: (req: StartAtLoginRequest, reply: (r: StartAtLoginReply) => void) => void;
   /**
    * The app printed its quit marker: a DELIBERATE quit just STARTED (user
    * closed the window / tray Quit). Fired immediately, BEFORE the process
@@ -1309,6 +1322,17 @@ export function startAppProcess(deps: AppProcessDeps): AppProcess {
             deps.onDefaultHandler(req, reply, supported.has(OPEN_SYSTEM_PAGE_SUPPORT));
           } else
             reply({ id: req.id, scheme: req.scheme, state: 'unavailable', reason: 'unsupported' });
+        }
+        return; // a request, not a log line
+      }
+      if (text.trim().startsWith(START_AT_LOGIN_MARKER)) {
+        const req = parseStartAtLoginRequest(text);
+        if (req) {
+          const reply = (r: StartAtLoginReply): void => {
+            writeLine(startAtLoginReplyLine(r));
+          };
+          if (deps.onStartAtLogin) deps.onStartAtLogin(req, reply);
+          else reply({ id: req.id, state: 'unavailable', reason: 'unsupported' });
         }
         return; // a request, not a log line
       }

@@ -27,6 +27,7 @@ import {
 import { normalizeApplyMode, type ApplyMode } from './apply-mode';
 import { normalizeRuntimeMode, type RuntimeMode } from './runtime-mode';
 import { normalizeTypeCheckMode, type TypeCheckMode } from './typecheck-mode';
+import type { StartAtLoginRecord } from './start-at-login';
 import type { TechLevel } from './tech-level';
 import type { ClaudePermissionMode } from './claude-code';
 import type { AiBilling } from './model-factory';
@@ -383,6 +384,12 @@ export interface ShellConfig {
    */
   netUnconfinedApproved?: Record<string, boolean>;
   /**
+   * Per-app "start at login" bookkeeping for an app that declares it
+   * (start-at-login.ts StartAtLoginRecord: the default applied once, the
+   * entry written by the Core). KEYED BY THE APP'S SLUG, like its login entry.
+   */
+  startAtLogin?: Record<string, StartAtLoginRecord>;
+  /**
    * Per-CLONE metadata, KEYED BY THE STORE KEY (`<appId>/<slug>`) like the
    * per-clone security state above. Holds the editable display name (the
    * on-disk slug stays fixed), created-at, and the source template version.
@@ -699,6 +706,35 @@ export function forgetAppState(context: ContextServer, appId: string, locationRo
       linkedFolder: without(cfg.linkedFolder),
       appIdByLocation: bindings,
     };
+  });
+}
+
+/**
+ * What the Core remembers of `appSlug`'s start at login (an empty record when
+ * nothing yet).
+ */
+export function readStartAtLoginRecord(appSlug: string): StartAtLoginRecord {
+  const r = readConfig().startAtLogin?.[appSlug];
+  return r && typeof r === 'object'
+    ? { defaulted: r.defaulted === true, owned: r.owned === true }
+    : {};
+}
+
+/**
+ * Persist `appSlug`'s start at login record (an empty one drops the key),
+ * merging into the full map so other apps' records stay.
+ */
+export function writeStartAtLoginRecord(
+  context: ContextServer,
+  appSlug: string,
+  record: StartAtLoginRecord,
+): void {
+  updateConfig(context, (cfg) => {
+    const map: Record<string, StartAtLoginRecord> = { ...(cfg.startAtLogin ?? {}) };
+    if (record.defaulted || record.owned) {
+      map[appSlug] = { defaulted: record.defaulted === true, owned: record.owned === true };
+    } else delete map[appSlug];
+    return { startAtLogin: map };
   });
 }
 

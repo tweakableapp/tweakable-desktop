@@ -80,6 +80,13 @@ export interface Manifest {
    */
   urlSchemes?: string[];
   /**
+   * OPTIONAL: `true` = the installed app starts at login, in the background
+   * (no window), so it is ready at once (an image viewer, a sync client). The
+   * Core owns the login entry: on by default, the user's choice in the app's
+   * Settings after that (start-at-login.ts).
+   */
+  startAtLogin?: boolean;
+  /**
    * OPTIONAL: what "Commit the data too" leaves out of the data dump
    * (tweakable-data/, data-dump.ts). `skipTables` = tables the app gets back by
    * itself (a mail client's messages, downloaded again from the server): their

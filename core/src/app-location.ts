@@ -431,6 +431,23 @@ export function deriveCloneSlug(appDir: string): string | null {
 }
 
 /**
+ * A copy's PRIVATE store dir under the core's userData - the per-copy state
+ * the core owns (history, dist, scratch, the instance lock): `apps/<appId>` for
+ * a dev work tree, `apps/<appId>/user-apps/<cloneSlug>` for an installed copy.
+ * One definition, so the launch and the fast hand-over (launch-forward.ts)
+ * always name the same folder.
+ */
+export function appStoreDirOf(
+  userDataDir: string,
+  appId: string,
+  cloneSlug: string | null,
+): string {
+  return cloneSlug
+    ? path.join(userDataDir, 'apps', appId, 'user-apps', cloneSlug)
+    : path.join(userDataDir, 'apps', appId);
+}
+
+/**
  * The on-disk apps folder name (the appSlug) for a resolved app-source dir, or
  * `null` when the dir is not an installed clone. An installed clone sits at
  * `<dataRoot>/<kitSlug>/apps/<appSlug>/<major>/user-apps/<slug>`; the appSlug

@@ -110,6 +110,12 @@ contextBridge.exposeInMainWorld('tweakable', {
   // 'not-default' | 'unavailable', reason?, opened? } - `opened` = Windows'
   // own Default apps page was opened for the user to pick the app there.
   defaultHandler: (scheme, action) => ipcRenderer.invoke('app:default-handler', scheme, action),
+  // Whether this app starts at login, in the background (action 'status'),
+  // or switch it ('on' / 'off'): resolves to { state: 'on' | 'off' |
+  // 'unavailable', blocked?, reason? } - the core owns the login entry once
+  // tweakable.json declares "startAtLogin": true. `blocked` = switched off in
+  // Windows Task Manager.
+  startAtLogin: (action) => ipcRenderer.invoke('app:start-at-login', action),
   // About: what the app can say about itself (manifest + its own runtime
   // versions).
   info: () => ipcRenderer.invoke('app:info'),

@@ -8,6 +8,7 @@
 
 import { screen, BrowserWindow, WebContentsView } from 'electron';
 import { ContextServer } from './context-server';
+import { forgetKwinOutputs, kdeActiveDisplay } from './kde-active-display';
 import { type WinBounds, writeConfig, type ShellConfig } from './shell-config';
 import { fillsWorkArea } from './window-fit';
 
@@ -199,13 +200,36 @@ export function trackWindowPlacement(
 }
 
 /**
- * Center a to-be-shown window on the display under the cursor (where the user
- * is looking / acting), NOT the primary display. Electron's `center: true` uses
+ * Whether KWin's outputs are read again on a display change (once).
+ */
+let followingDisplays = false;
+
+/**
+ * The display the user works on: on KDE the one KWin calls active
+ * (kde-active-display.ts: under XWayland the pointer may be stale), else the
+ * one under the pointer.
+ */
+export function activeDisplay(): Electron.Display {
+  if (!followingDisplays) {
+    followingDisplays = true;
+    screen.on('display-added', forgetKwinOutputs);
+    screen.on('display-removed', forgetKwinOutputs);
+    screen.on('display-metrics-changed', forgetKwinOutputs);
+  }
+  return (
+    kdeActiveDisplay(screen.getAllDisplays()) ??
+    screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
+  );
+}
+
+/**
+ * Center a to-be-shown window on the display the user works on
+ * (activeDisplay), NOT the primary display. Electron's `center: true` uses
  * the PRIMARY display on Linux, so a window opens on whatever monitor happens
  * to be primary even when focus + cursor are on another monitor.
  */
 export function centerOnActiveDisplay(width: number, height: number): { x: number; y: number } {
-  const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
+  const area = activeDisplay().workArea;
   return {
     x: Math.round(area.x + (area.width - width) / 2),
     y: Math.round(area.y + (area.height - height) / 2),

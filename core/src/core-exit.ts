@@ -13,18 +13,9 @@ import { errorText } from './error-text';
 import { takeExitCodeFile, writeExitCode } from './exit-code-file';
 import { armHardExitWatchdogOnline, armExternalExitWatchdog } from './exit-watchdog';
 import { ASSISTANT_ICON } from './kit-identity';
+import { BACKGROUND_LAUNCH_FLAG } from './launch-mode';
 import { withoutDocumentArgs } from './open-files';
 import { session } from './session-state';
-
-/**
- * A BACKGROUND launch: `--background`, which an app's own "start at login"
- * entry adds to its `--app=<appSlug>` launcher command. No launch splash; the
- * app's FIRST process is asked to start with no window
- * (TWEAKABLE_START_HIDDEN=1, set by app-process.ts when its startHidden dep
- * says so); and when the copy already runs, the launch quits WITHOUT bringing
- * it to the front. Never replayed by a core relaunch.
- */
-export const BACKGROUND_LAUNCH_FLAG = '--background';
 
 /**
  * What an exit needs from the launch, set once at startup (configureCoreExit):

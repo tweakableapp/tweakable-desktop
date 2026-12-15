@@ -46,6 +46,7 @@ import {
   MAX_MAC_LAUNCHER_NAME_BYTES,
   singleLineText,
   type MacLauncherBranding,
+  xmlEscape,
 } from './launcher-sync';
 import { declaredFileExtensions, declaredUrlSchemes } from './file-associations';
 import { MAC_LAUNCH_ARCH_PRIORITY } from './mac-app-bundle';
@@ -266,19 +267,6 @@ export function buildLinuxDesktopEntry(inp: {
       `StartupWMClass=${desktopEntryValue(inp.displayName) || inp.appSlug}`,
     ].join('\n') + '\n'
   );
-}
-
-/**
- * Escape a string for inclusion as XML text/CDATA in an Info.plist `<string>`
- * (a display name may carry `&`, `<`, `>`; a stray one corrupts the plist and
- * macOS then ignores the whole file).
- */
-function xmlEscape(s: string): string {
-  return s
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
 }
 
 /**

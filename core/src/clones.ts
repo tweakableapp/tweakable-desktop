@@ -215,3 +215,34 @@ export function createCloneFromTemplate(opts: CreateCloneOptions): CloneCreation
   fs.cpSync(templateDir, cloneDir, { recursive: true });
   return { slug, cloneDir, templateVersion: readTemplateVersion(templateDir) };
 }
+
+/**
+ * The installed app SOURCE dirs for THIS core's major, under the apps root
+ * (`<kitSlug>/apps`). The layout is app-identity-first then major
+ * (`<appSlug>/<major>`), which under the template + clone model holds a
+ * `template/` seed + a `user-apps/` tree of clones.
+ * We discover LAUNCHABLE CLONES: for each `<appSlug>/<major>/user-apps/<slug>/`
+ * work tree that has a `tweakable.json`, return its path. The immutable
+ * `template/` seed is never a `user-apps/` entry, so it is excluded for free.
+ * Used by the launch's packaged-mode discovery (install-flow.ts resolveAppDir,
+ * launch-forward.ts). A missing/unreadable dir at any level yields [] for that
+ * level (fail-closed to "no installed app"), never a throw.
+ */
+export function listInstalledAppDirs(appsRoot: string, major: number): string[] {
+  const readDirs = (dir: string): fs.Dirent[] => {
+    try {
+      return fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory());
+    } catch {
+      return [];
+    }
+  };
+  const clones: string[] = [];
+  for (const appEntry of readDirs(appsRoot)) {
+    const userAppsRoot = path.join(appsRoot, appEntry.name, String(major), 'user-apps');
+    for (const cloneEntry of readDirs(userAppsRoot)) {
+      const cloneDir = path.join(userAppsRoot, cloneEntry.name);
+      if (fs.existsSync(path.join(cloneDir, 'tweakable.json'))) clones.push(cloneDir);
+    }
+  }
+  return clones;
+}

@@ -18,6 +18,10 @@
 // exit at once). The proof: the second core exits 0 with the "already running"
 // line and WITHOUT any recovery, and the FIRST core's relayed app stdout shows
 // the app's focus marker (the running app received `tweakable:focus`).
+//
+// The second core answers from its first tick, before the core is loaded (the
+// fast hand-over, src/launch-forward.ts): checked here too, with a file to
+// open, and with it turned off (the whole startup then answers, as before).
 //==============================================================================
 
 import { test, expect, type ElectronApplication } from '@playwright/test';
@@ -42,6 +46,40 @@ import {
  */
 const electronBinary = createRequire(__filename)('electron') as string;
 
+/**
+ * Launch the SAME copy a second time, as a launcher would (a raw spawn: this
+ * core is supposed to exit at once), with extra arguments (files to open) and
+ * environment. Resolves with its exit and everything it printed.
+ */
+async function secondLaunch(
+  home: string,
+  extraArgs: string[] = [],
+  extraEnv: Record<string, string> = {},
+): Promise<{ exit: { code: number | null; timedOut: boolean }; out: string }> {
+  const chunks: string[] = [];
+  const second = spawn(
+    electronBinary,
+    [CORE_DIR, ...FLAGS, `--user-data-dir=${path.join(home, 'ud')}`, ...extraArgs],
+    {
+      env: { ...coreLaunchEnv(home, stagedAppDir(home)), ...extraEnv },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    },
+  );
+  second.stdout.on('data', (b: Buffer) => chunks.push(b.toString('utf8')));
+  second.stderr.on('data', (b: Buffer) => chunks.push(b.toString('utf8')));
+  const exit = await new Promise<{ code: number | null; timedOut: boolean }>((resolve) => {
+    const timer = setTimeout(() => {
+      second.kill('SIGKILL');
+      resolve({ code: null, timedOut: true });
+    }, 30_000);
+    second.on('exit', (code) => {
+      clearTimeout(timer);
+      resolve({ code, timedOut: false });
+    });
+  });
+  return { exit, out: chunks.join('') };
+}
+
 test('a second launch of a running copy focuses it and quits - no second app, no recovery dialog', async () => {
   test.setTimeout(180_000);
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tw-second-launch-'));
@@ -60,34 +98,20 @@ test('a second launch of a running copy focuses it and quits - no second app, no
 
     // The second core: the SAME copy (same KIT_APP_DIR, same userData root),
     // launched like the launcher would.
-    const secondOut: string[] = [];
-    const second = spawn(
-      electronBinary,
-      [CORE_DIR, ...FLAGS, `--user-data-dir=${path.join(home, 'ud')}`],
-      { env: coreLaunchEnv(home, stagedAppDir(home)), stdio: ['ignore', 'pipe', 'pipe'] },
-    );
-    second.stdout.on('data', (b: Buffer) => secondOut.push(b.toString('utf8')));
-    second.stderr.on('data', (b: Buffer) => secondOut.push(b.toString('utf8')));
-    const exit = await new Promise<{ code: number | null; timedOut: boolean }>((resolve) => {
-      const timer = setTimeout(() => {
-        second.kill('SIGKILL');
-        resolve({ code: null, timedOut: true });
-      }, 30_000);
-      second.on('exit', (code) => {
-        clearTimeout(timer);
-        resolve({ code, timedOut: false });
-      });
-    });
-    const secondDump = '\n--- second core output ---\n' + secondOut.join('');
+    const { exit, out: secondText } = await secondLaunch(home);
+    const secondDump = '\n--- second core output ---\n' + secondText;
 
     // 1. The second core recognized the running copy, handed off, and exited
     //    cleanly - fast.
     expect(exit.timedOut, 'the second core must exit on its own' + secondDump).toBe(false);
     expect(exit.code, 'the second core must exit 0' + secondDump).toBe(0);
-    expect(secondOut.join('')).toContain('is already running');
+    expect(secondText).toContain('is already running');
     // 2. It never got as far as an app of its own or a recovery dialog.
-    expect(secondOut.join('')).not.toContain('Opening recovery');
-    expect(secondOut.join('')).not.toContain('[app] window shown');
+    expect(secondText).not.toContain('Opening recovery');
+    expect(secondText).not.toContain('[app] window shown');
+    // It handed over before loading the core (launch-forward.ts) - everywhere
+    // but macOS, where a second launch is not how a running app is reached.
+    if (process.platform !== 'darwin') expect(secondText).toContain('(fast hand-over)');
     // 3. The FIRST core received the focus request and forwarded it to its
     //    running app, which acted on it (the app's own log line, relayed
     //    through the first core's stdout).
@@ -104,6 +128,41 @@ test('a second launch of a running copy focuses it and quits - no second app, no
     expect(firstOut.out.join('')).not.toContain('Opening recovery');
     const alive = await first.evaluate(() => process.pid);
     expect(alive).toBeGreaterThan(0);
+
+    // 5. "Open with" on the running copy: the second launch carries a file,
+    //    which reaches the running app (its own log line, a count only).
+    firstOut.clear();
+    const picture = path.join(home, 'a picture.png');
+    fs.writeFileSync(picture, 'not really a picture');
+    const withFile = await secondLaunch(home, [picture]);
+    const withFileDump = '\n--- second core output (a file) ---\n' + withFile.out;
+    expect(withFile.exit.code, 'the second core must exit 0' + withFileDump).toBe(0);
+    expect(withFile.out).toContain('and open 1 file(s)');
+    expect(
+      await firstOut.sawMarker(
+        '[core] a second launch of this copy asked to open 1 file(s)',
+        10_000,
+      ),
+      firstOut.dump(),
+    ).toBe(true);
+    expect(
+      await firstOut.sawMarker('[app] opened with this app: 1 file(s)', 10_000),
+      'the running app must receive the file' + firstOut.dump(),
+    ).toBe(true);
+
+    // 6. With the fast hand-over turned off, the whole startup still answers a
+    //    second launch (the full startup, which every launch takes when the
+    //    fast one declines).
+    firstOut.clear();
+    const slow = await secondLaunch(home, [], { TWEAKABLE_NO_FAST_HANDOVER: '1' });
+    const slowDump = '\n--- second core output (no fast hand-over) ---\n' + slow.out;
+    expect(slow.exit.code, 'the second core must exit 0' + slowDump).toBe(0);
+    expect(slow.out).toContain('is already running');
+    expect(slow.out).not.toContain('(fast hand-over)');
+    expect(
+      await firstOut.sawMarker('[app] focus requested (second launch of this app)', 10_000),
+      firstOut.dump(),
+    ).toBe(true);
   } finally {
     await closeCore(first);
     fs.rmSync(home, { recursive: true, force: true });

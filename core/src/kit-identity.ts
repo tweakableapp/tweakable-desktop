@@ -8,7 +8,10 @@
 
 import { app } from 'electron';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { type AppLocationInputs, packagedUserDataDirName } from './app-location';
+import { listInstalledAppDirs } from './clones';
 import { dirIdentity } from './install-swap';
 
 /**
@@ -88,6 +91,50 @@ export const BUNDLED_APP_SLUG = 'starter-app';
  * Read from OUR package.json (fail-soft to 0).
  */
 export const CORE_MAJOR = Number(readCoreVersion().split('.')[0]) || 0;
+
+/**
+ * PACKAGED vs DEV private store. userData holds core.db (the per-app
+ * applied-baseline oid, containment, auth, conversations) + each app's
+ * core-owned dist/history/scratch. Electron derives it from the package `name`,
+ * so a DEV (unpackaged) core and an INSTALLED (packaged) core would share ONE
+ * core.db - letting stale dev state (an applied oid whose history a fresh
+ * install lacks) poison the install and fail it closed at launch. Give the
+ * packaged install its OWN namespace so the two never collide; DEV keeps
+ * Electron's default, preserving an existing dev profile. Must run BEFORE
+ * whenReady / any getPath('userData'). appData is the per-OS config base
+ * (~/.config, Application Support, %APPDATA%), available before ready. Safe to
+ * call twice (the fast hand-over - boot.ts - then main.ts).
+ */
+export function useCoreUserDataNamespace(): void {
+  const packagedStoreName = packagedUserDataDirName(KIT_SLUG, CORE_MAJOR, app.isPackaged);
+  if (packagedStoreName) {
+    app.setPath('userData', path.join(app.getPath('appData'), packagedStoreName));
+  }
+}
+
+/**
+ * The launch classification's inputs from this process (app-location.ts
+ * classifyAppLaunch), one set for the launch (install-flow.ts resolveAppDir)
+ * and the fast hand-over (boot.ts). `defaultAppSlug` = the app a bare launch
+ * means (only the macOS Kit bundle embeds one); a bare launch that finds
+ * several apps opens the starter (no picker).
+ */
+export function processLaunchInputs(defaultAppSlug: string | null): AppLocationInputs {
+  return {
+    env: process.env,
+    argv: process.argv,
+    isPackaged: app.isPackaged,
+    platform: process.platform,
+    homedir: os.homedir(),
+    kitSlug: KIT_SLUG,
+    major: CORE_MAJOR,
+    listInstalledApps: listInstalledAppDirs,
+    devFallback: () => path.resolve(__dirname, '..', '..', 'starter-app'),
+    defaultAppSlug,
+    starterAppSlug: BUNDLED_APP_SLUG,
+    realpath: (p: string) => fs.realpathSync(p),
+  };
+}
 
 /**
  * The core's own version (core/package.json), passed to the app so its titlebar

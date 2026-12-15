@@ -3,11 +3,12 @@
 //==============================================================================
 // login-items.ts - an app's own "start at login" entry, as the Core sees it.
 //
-// An app may register a login entry that starts it through the Core in the
-// background (`<core> --app=<appSlug> --background`, core-exit.ts
-// BACKGROUND_LAUNCH_FLAG). The APP writes it (the Alarms app does), so the Core
-// never adds one; but only the Core knows when the app is removed, so the
-// entry's NAME is part of the app contract and the Core removes it:
+// An app's login entry starts it through the Core in the background (`<core>
+// --app=<appSlug> --background`, launch-mode.ts BACKGROUND_LAUNCH_FLAG). The
+// Core writes it for an app that declares `startAtLogin`
+// (start-at-login-os.ts); an app may also write its own (the Alarms app does).
+// Only the Core knows when the app is removed, so the entry's NAME is part of
+// the app contract and the Core removes it:
 //   - Windows: the value `tweakable-app-<appSlug>` under
 //     HKCU\Software\Microsoft\Windows\CurrentVersion\Run (+ its Task Manager
 //     "disabled" flag, the same name under Explorer\StartupApproved\Run);
@@ -15,7 +16,7 @@
 //   - Linux: tweakable-app-<appSlug>-autostart.desktop in
 //     $XDG_CONFIG_HOME/autostart (~/.config by default).
 // Without that, a removed app's entry starts the Core at every login, which
-// then has no app to run (an error box at every login, 2026-11-28).
+// then has no app to run (an error box at every login).
 //
 // Removed when the app is removed (uninstall.ts uninstallAppBySlug: the in-app
 // "Remove", --uninstall-app, --remove-app) and when a launch finds the app no
@@ -33,6 +34,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { isValidCloneSlug } from './app-location';
+import { BACKGROUND_LAUNCH_FLAG } from './launch-mode';
 import { desktopEntryKey, desktopEntryProgram, macLauncherExec } from './launcher-sync';
 
 /**
@@ -46,12 +48,6 @@ export const WIN_RUN_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\
  */
 export const WIN_STARTUP_APPROVED_KEY =
   'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run';
-
-/**
- * The flag every app login entry passes to the Core (core-exit.ts
- * BACKGROUND_LAUNCH_FLAG; repeated here so this module stays Electron-free).
- */
-const BACKGROUND_FLAG = '--background';
 
 /**
  * The Windows Run value name of an app's login entry.
@@ -184,7 +180,7 @@ export function isRemovableLoginItem(
   }
   if (platform === 'darwin') {
     const args = plistProgramArguments(text);
-    if (!args || args.length === 0 || !args.includes(BACKGROUND_FLAG)) return false;
+    if (!args || args.length === 0 || !args.includes(BACKGROUND_LAUNCH_FLAG)) return false;
     const program = args[0];
     // The Core itself: `<core> --app=<appSlug> --background`.
     if (args.includes(`--app=${appSlug}`)) return programRemovable(program, probe);
@@ -234,10 +230,113 @@ function readSmallFile(file: string): string | null {
 }
 
 /**
+ * Windows: whether Task Manager > Startup apps switched the entry off. It
+ * writes a 12-byte REG_BINARY flag under StartupApproved\Run (the hex text
+ * `reg query` prints): an odd first byte (03, 07) = disabled; absent =
+ * enabled.
+ */
+export function winStartupApprovedBlocked(data: string | null): boolean {
+  if (!data) return false;
+  const first = parseInt(data.trim().slice(0, 2), 16);
+  return Number.isFinite(first) && (first & 1) === 1;
+}
+
+/**
+ * One OS's login entry of the app: read it, write it, remove it.
+ */
+export interface LoginEntry {
+  /**
+   * Where it lives, for the log.
+   */
+  where: string;
+  /**
+   * Its text (null when there is none), and whether the OS's own list
+   * switched it off.
+   */
+  read: () => { current: string | null; blocked: boolean };
+  /**
+   * Write it; `unblock` = the user turned it on: lift the OS's "disabled" too.
+   */
+  write: (text: string, unblock: boolean) => void;
+  /**
+   * Remove it (throws when the OS refused).
+   */
+  remove: () => void;
+}
+
+/**
+ * A login entry that is a plain file (macOS, Linux).
+ */
+function fileEntry(file: string): LoginEntry {
+  return {
+    where: file,
+    read: () => ({ current: readSmallFile(file), blocked: false }),
+    write: (text) => {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, text);
+    },
+    remove: () => fs.rmSync(file, { force: true }),
+  };
+}
+
+/**
+ * The Windows Run value of the app.
+ */
+function windowsEntry(appSlug: string): LoginEntry {
+  const name = winLoginItemName(appSlug);
+  const query = (key: string): string | null => {
+    const out = reg(['query', key, '/v', name]);
+    return out === null ? null : regQueryValue(out, name);
+  };
+  return {
+    where: `${WIN_RUN_KEY}\\${name}`,
+    read: () => {
+      const current = query(WIN_RUN_KEY);
+      return {
+        current,
+        blocked: current !== null && winStartupApprovedBlocked(query(WIN_STARTUP_APPROVED_KEY)),
+      };
+    },
+    write: (text, unblock) => {
+      if (reg(['add', WIN_RUN_KEY, '/v', name, '/t', 'REG_SZ', '/d', text, '/f']) === null) {
+        throw new Error('reg add failed');
+      }
+      if (unblock) reg(['delete', WIN_STARTUP_APPROVED_KEY, '/v', name, '/f']);
+    },
+    remove: () => {
+      if (reg(['delete', WIN_RUN_KEY, '/v', name, '/f']) === null) {
+        throw new Error('reg delete failed');
+      }
+      // Its Task Manager flag, when there is one (absent is fine).
+      reg(['delete', WIN_STARTUP_APPROVED_KEY, '/v', name, '/f']);
+    },
+  };
+}
+
+/**
+ * This OS's login entry of `appSlug`, or null on an OS without one.
+ */
+export function loginEntry(appSlug: string): LoginEntry | null {
+  if (process.platform === 'win32') return windowsEntry(appSlug);
+  if (process.platform === 'darwin') return fileEntry(macLoginItemPath(appSlug, os.homedir()));
+  if (process.platform === 'linux') {
+    return fileEntry(linuxLoginItemPath(appSlug, process.env, os.homedir()));
+  }
+  return null;
+}
+
+/**
+ * The machine as isRemovableLoginItem needs it. `isThisCore` =
+ * app-launchers.ts isThisCoreExe (injected: that module needs Electron).
+ */
+export function loginItemProbe(isThisCore: (program: string) => boolean): LoginItemProbe {
+  return { isThisCore, exists: (p) => fs.existsSync(p), readScript: readSmallFile };
+}
+
+/**
  * Remove `appSlug`'s login entry when the Core owns it (isRemovableLoginItem).
  * Best-effort: never throws; returns where it removed one, else null.
- * `isThisCore` = app-launchers.ts isThisCoreExe (injected: that module needs
- * Electron).
+ * `isThisCore` = app-launchers.ts isThisCoreExe.
  */
 export function removeAppLoginItem(
   appSlug: string,
@@ -246,38 +345,17 @@ export function removeAppLoginItem(
 ): string | null {
   try {
     if (!isValidCloneSlug(appSlug)) return null;
-    const probe: LoginItemProbe = {
-      isThisCore,
-      exists: (p) => fs.existsSync(p),
-      readScript: readSmallFile,
-    };
-    if (process.platform === 'win32') {
-      const name = winLoginItemName(appSlug);
-      const out = reg(['query', WIN_RUN_KEY, '/v', name]);
-      const data = out === null ? null : regQueryValue(out, name);
-      if (data === null || !isRemovableLoginItem('win32', data, appSlug, probe)) return null;
-      if (reg(['delete', WIN_RUN_KEY, '/v', name, '/f']) === null) {
-        console.warn(`[${logTag}] could not remove the login entry ${WIN_RUN_KEY}\\${name}`);
-        return null;
-      }
-      // Its Task Manager flag, when there is one (absent is fine).
-      reg(['delete', WIN_STARTUP_APPROVED_KEY, '/v', name, '/f']);
-      console.log(`[${logTag}] removed the login entry ${WIN_RUN_KEY}\\${name}`);
-      return `${WIN_RUN_KEY}\\${name}`;
-    }
-    const file =
-      process.platform === 'darwin'
-        ? macLoginItemPath(appSlug, os.homedir())
-        : linuxLoginItemPath(appSlug, process.env, os.homedir());
-    const text = readSmallFile(file);
-    if (text === null || !isRemovableLoginItem(process.platform, text, appSlug, probe)) {
+    const entry = loginEntry(appSlug);
+    const current = entry?.read().current ?? null;
+    if (!entry || current === null) return null;
+    if (!isRemovableLoginItem(process.platform, current, appSlug, loginItemProbe(isThisCore))) {
       return null;
     }
-    fs.rmSync(file, { force: true });
-    console.log(`[${logTag}] removed the login entry ${file}`);
-    return file;
+    entry.remove();
+    console.log(`[${logTag}] removed the login entry ${entry.where}`);
+    return entry.where;
   } catch (err) {
-    console.warn(`[${logTag}] could not check the login entry of "${appSlug}" (non-fatal):`, err);
+    console.warn(`[${logTag}] could not remove the login entry of "${appSlug}" (non-fatal):`, err);
     return null;
   }
 }

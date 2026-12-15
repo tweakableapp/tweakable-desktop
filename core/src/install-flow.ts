@@ -17,6 +17,7 @@ import path from 'node:path';
 import { manifestAppName, singleLineText } from './launcher-sync';
 import { placeAndWireApp } from './app-launchers';
 import {
+  appStoreDirOf,
   isValidCloneSlug,
   tweakableKitAppTemplateDir,
   tweakableKitAppsRoot,
@@ -85,13 +86,13 @@ import {
   BUNDLED_APP_SLUG,
   ASSISTANT_ICON,
   INSTALL_DIR,
+  processLaunchInputs,
 } from './kit-identity';
 import { licenseStoreDir, rememberLineage } from './license-actions';
 import { localDataInfo } from './linked-data';
 import { session } from './session-state';
 import { writeCloneMeta, readConfig, readAppliedOid } from './shell-config';
 import type { SignedManifest, KitSignature } from './signing-manifest';
-import { listInstalledAppDirs } from './uninstall';
 import { compareVersions } from './version-compare';
 
 /**
@@ -1144,7 +1145,7 @@ export function findOwnBackup(payloadBytes: Buffer): OwnBackup | null {
     return {
       ...hit,
       copyDir: path.join(rootOf(hit.appSlug), hit.copy),
-      copyStoreDir: path.join(app.getPath('userData'), 'apps', hit.appSlug, 'user-apps', hit.copy),
+      copyStoreDir: appStoreDirOf(app.getPath('userData'), hit.appSlug, hit.copy),
       appJson: j,
     };
   } catch (err) {
@@ -1802,23 +1803,11 @@ export class AppNotInstalledError extends Error {
  */
 export async function resolveAppDir(): Promise<{ dir: string; source: AppDirSource }> {
   const classifyInputs = {
-    env: process.env,
-    argv: process.argv,
-    isPackaged: app.isPackaged,
-    platform: process.platform,
-    homedir: os.homedir(),
-    kitSlug: KIT_SLUG,
-    major: CORE_MAJOR,
-    listInstalledApps: listInstalledAppDirs,
-    devFallback: () => path.resolve(__dirname, '..', '..', 'starter-app'),
     // The macOS Kit `.app` IS the starter's launcher (it embeds the starter; a
     // Finder / Dock double-click passes no --app), so a bare launch means the
     // starter. Linux / Windows embed nothing: their starter launchers pass
     // --app themselves.
-    defaultAppSlug: hasEmbeddedStarter() ? BUNDLED_APP_SLUG : null,
-    // A bare launch that finds several apps opens the starter (no picker).
-    starterAppSlug: BUNDLED_APP_SLUG,
-    realpath: (p: string) => fs.realpathSync(p),
+    ...processLaunchInputs(hasEmbeddedStarter() ? BUNDLED_APP_SLUG : null),
     onIgnored: (reason: string) => console.warn(`[core] launch: ${reason}`),
   };
   // macOS Core-driven: EVERY launch of a Kit `.app` that embeds the starter

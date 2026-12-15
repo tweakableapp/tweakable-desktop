@@ -1065,6 +1065,17 @@ export interface MacLauncherBranding {
   iconFile: string;
 }
 
+/**
+ * Text escaped for an XML string (a plist value).
+ */
+export function xmlEscape(s: string): string {
+  return s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
 const XML_ENTITIES: Record<string, string> = {
   '&amp;': '&',
   '&lt;': '<',

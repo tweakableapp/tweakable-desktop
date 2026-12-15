@@ -472,7 +472,14 @@
    * shape looks (the assistant's titlebar draws it the same way).
    */
   .tb-app-glyph {
-    align-self: center;
+    /*
+     * On the name's letters, not on the bar: its bottom on the text's baseline,
+     * then lowered so its middle meets the capitals' middle (centered on the
+     * bar, an 18px box would sit ~3px below the letters).
+     */
+    align-self: baseline;
+    position: relative;
+    top: 4px;
     flex: 0 0 auto;
     width: 18px;
     height: 18px;

@@ -133,6 +133,12 @@ if (MODE === 'draft') {
   console.log('[app] default handler ' + JSON.stringify({ id: '2', scheme: 'mailto', action: 'set' }));
   process.stdin.on('data', (d) => process.stdout.write('STDIN:' + d));
   setInterval(() => {}, 1000);
+} else if (MODE === 'start-at-login') {
+  console.log('[app] start at login ' + JSON.stringify({ id: '1', action: 'status' }));
+  console.log('[app] start at login ' + JSON.stringify({ id: '2', action: 'sideways' }));
+  console.log('[app] start at login ' + JSON.stringify({ id: '3', action: 'off' }));
+  process.stdin.on('data', (d) => process.stdout.write('STDIN:' + d));
+  setInterval(() => {}, 1000);
 } else if (MODE === 'context') {
   console.log('[app] context ' + JSON.stringify({ text: '  The player is in room 3,\\n\\tThe high ledge ' }));
   console.log('[app] context ' + JSON.stringify({ text: 'y'.repeat(3000) }));
@@ -424,6 +430,31 @@ test('a default-handler request says whether the app opens the system page itsel
   await c.waitFor(() =>
     c.logs.some((m) => m.includes('STDIN:tweakable:default-handler {"id":"2"')),
   );
+  await app.stop();
+});
+
+test('a start-at-login request reaches the core, its reply the app; a bad one is dropped', async (t) => {
+  const c = collector();
+  const calls: { id: string; action: string }[] = [];
+  const app = supervise(
+    t,
+    c.deps(makeStub(t, 'start-at-login'), {
+      onStartAtLogin: (req, reply) => {
+        calls.push({ id: req.id, action: req.action });
+        reply({ id: req.id, state: req.action === 'off' ? 'off' : 'on' });
+      },
+    }),
+  );
+  await c.waitFor(() => calls.length >= 2);
+  assert.deepEqual(calls, [
+    { id: '1', action: 'status' },
+    { id: '3', action: 'off' },
+  ]);
+  await c.waitFor(() =>
+    c.logs.some((m) => m.includes('STDIN:tweakable:start-at-login {"id":"3","state":"off"}')),
+  );
+  // A request is not a log line.
+  assert.ok(!c.logs.some((m) => m.startsWith('[app] start at login')));
   await app.stop();
 });
 

@@ -85,7 +85,7 @@ Kit; `app:*` builds an app on its own. See [`tools/kit-packaging/README.md`](too
 
 | Folder            | What                                                                      |
 | ----------------- | ------------------------------------------------------------------------- |
-| `src/`            | The main process (TypeScript, one module per concern; `main.ts` wires it) |
+| `src/`            | The main process (TypeScript, one module per concern; `main.ts` wires it). `boot.ts` is the entry point: a launch of an app that already runs hands over to it there, before the rest is loaded (`launch-forward.ts`) |
 | `shell/`          | The assistant window, the splash and the license windows                  |
 | `assets/`         | Icons and the instructions given to the AI agents                         |
 | `native/`         | Bundled binaries: Node, build toolchain, sandbox helpers, toolbox         |

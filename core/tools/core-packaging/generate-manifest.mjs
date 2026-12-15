@@ -30,8 +30,8 @@
 //==============================================================================
 
 import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 
 function parseArgs(argv) {
   const out = {
@@ -102,6 +102,8 @@ function main() {
     };
   });
 
+  // The output folder may not exist yet (release/app on a fresh clone).
+  mkdirSync(dirname(resolve(outPath)), { recursive: true });
   writeFileSync(resolve(outPath), JSON.stringify(entries, null, 2) + '\n');
   for (const e of entries) {
     console.log(`  ${e.os}/${e.arch}  ${e.sha256}  ${e.size}B  ${e.file}`);

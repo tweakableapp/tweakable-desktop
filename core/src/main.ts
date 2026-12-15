@@ -96,13 +96,13 @@ import {
 import { placeUpdateDataSave, readUpdateDataSave, updateDataSavePath } from './update-data-save';
 import {
   decodeOpenFiles,
-  encodeOpenFiles,
   launchDocuments,
   splitOpenItems,
   withOpenedDocuments,
   withOpenedUrls,
 } from './open-files';
 import { answerDefaultHandler } from './default-handler-os';
+import { handleStartAtLoginRequest, syncStartAtLogin } from './start-at-login-os';
 import { clearShortcutRecording, releaseShortcutHolder } from './shortcut-holder';
 import { armExternalExitWatchdog } from './exit-watchdog';
 import { appRepo, session } from './session-state';
@@ -188,7 +188,6 @@ import {
   safetyExportPath,
 } from './install-flow';
 import {
-  BACKGROUND_LAUNCH_FLAG,
   configureCoreExit,
   exitCore,
   fatalExit,
@@ -245,6 +244,7 @@ import {
   KIT_SLUG,
   ownMacAppBundle,
   readCoreVersion,
+  useCoreUserDataNamespace,
 } from './kit-identity';
 import { resolveNodeRuntime, nodeInvocation, execPathEnv, writeNodeShim } from './node-runtime';
 import {
@@ -272,6 +272,8 @@ import { normalizeApplyMode, type ApplyMode } from './apply-mode';
 import { devApplyNeedsPageReload, normalizeRuntimeMode, type RuntimeMode } from './runtime-mode';
 import { normalizeTypeCheckMode } from './typecheck-mode';
 import { resolveLaunchBaseline } from './launch-baseline';
+import { alreadyRunningLine, launchLockCommand } from './launch-forward';
+import { BACKGROUND_LAUNCH_FLAG } from './launch-mode';
 import {
   canSkipLaunchBuild,
   clearBuildStamp,
@@ -292,10 +294,10 @@ import {
   recordHandedBundledApp,
 } from './mac-bundled-app';
 import {
+  appStoreDirOf,
   checkInstalledCoreLocation,
   deriveAppSlug,
   deriveCloneSlug,
-  packagedUserDataDirName,
   parseAppArg,
   parseAppDirArg,
 } from './app-location';
@@ -537,22 +539,10 @@ if (process.platform === 'linux' && !runAppDistDir) {
   };
   if (corePkg.name) app.setDesktopName(corePkg.name);
 }
-/**
- * PACKAGED vs DEV private store. userData holds core.db (the per-app
- * applied-baseline oid, containment, auth, conversations) + each app's
- * core-owned dist/history/scratch. Electron derives it from the package `name`,
- * so a DEV (unpackaged) core and an INSTALLED (packaged) core would share ONE
- * core.db - letting stale dev state (an applied oid whose history a fresh
- * install lacks) poison the install and fail it closed at launch. Give the
- * packaged install its OWN namespace so the two never collide; DEV keeps
- * Electron's default (null here), preserving an existing dev profile. Must run
- * BEFORE whenReady / any getPath('userData'). appData is the per-OS config base
- * (~/.config, Application Support, %APPDATA%), available before ready.
- */
-const packagedStoreName = packagedUserDataDirName(KIT_SLUG, CORE_MAJOR, app.isPackaged);
-if (packagedStoreName && !runAppDistDir) {
-  app.setPath('userData', path.join(app.getPath('appData'), packagedStoreName));
-}
+// A packaged core keeps its private store (userData) in its own namespace
+// (kit-identity.ts useCoreUserDataNamespace). Before whenReady / any
+// getPath('userData').
+if (!runAppDistDir) useCoreUserDataNamespace();
 // DEV-ONLY local crash capture: on an unpackaged launch, Electron's crash
 // reporter writes a minidump (every thread's stack + the loaded-module list)
 // for a crash of the core or any of its child processes (renderers, GPU, the
@@ -1047,6 +1037,10 @@ async function launchAppProcess(): Promise<void> {
       // version proved healthy, so record it as this app's last-known-good for
       // one-click recovery. Best-effort proxy.
       recordAppHealthy(ContextServer.createBasic());
+      // An app that declares "startAtLogin": its login entry, on by default
+      // the first time, kept current (start-at-login-os.ts). Off the window's
+      // path: the OS reads run on the next turn.
+      setImmediate(() => syncStartAtLogin(ContextServer.createBasic()));
       // A window is up, so any crash banner from a prior failed launch is
       // stale - clear it.
       notifyAppCrashed(null);
@@ -1125,6 +1119,9 @@ async function launchAppProcess(): Promise<void> {
         reply(r);
       });
     },
+    // "Start this app at login" (start-at-login.ts): the app's Settings asks
+    // or switches it. Answered on the next turn, like the default handler.
+    onStartAtLogin: handleStartAtLoginRequest,
     onContext: (text) => {
       session.appContext = text;
     },
@@ -3289,6 +3286,9 @@ async function markApplied(context: ContextServer, oid: string): Promise<void> {
   // title.
   syncAppLauncher();
   notifyAssistantAppIdentity();
+  // An applied "startAtLogin" turns the login entry on; a dropped one removes
+  // the entry the Core wrote.
+  syncStartAtLogin(context);
   // An update waiting on its conflicts was computed against the previous
   // version: the panel drops it.
   notifyOfficialUpdate();
@@ -5465,9 +5465,7 @@ async function launch(): Promise<void> {
   // appId stays the identity.
   session.cloneSlug = deriveCloneSlug(session.appDir);
   session.storeKey = session.cloneSlug ? `${session.appId}/${session.cloneSlug}` : session.appId;
-  session.appStoreDir = session.cloneSlug
-    ? path.join(app.getPath('userData'), 'apps', session.appId, 'user-apps', session.cloneSlug)
-    : path.join(app.getPath('userData'), 'apps', session.appId);
+  session.appStoreDir = appStoreDirOf(app.getPath('userData'), session.appId, session.cloneSlug);
   console.log(
     `[core] launch: cloneSlug=${session.cloneSlug ?? '(none)'} storeKey=${session.storeKey}`,
   );
@@ -5508,27 +5506,15 @@ async function launch(): Promise<void> {
         }
         console.warn(`[core] instance lock: ignoring unknown command "${command.slice(0, 80)}"`);
       },
-      pendingOpenFiles.length
-        ? { command: `${INSTANCE_OPEN_FILES_COMMAND} ${encodeOpenFiles(pendingOpenFiles)}` }
-        : // A background launch of a copy that already runs: leave it where it
-          // is (just check it is alive).
-          backgroundLaunch
-          ? { command: INSTANCE_PING_COMMAND }
-          : {},
+      {
+        // The folder this core runs: what lets a later launch of the same
+        // folder hand over at once (launch-forward.ts).
+        appDir: session.appDir,
+        command: launchLockCommand(pendingOpenFiles, backgroundLaunch),
+      },
     );
-    if (lock.kind === 'running' && backgroundLaunch && !sentOpenFiles) {
-      console.log(
-        `[core] launch: "${session.storeKey}" is already running (core pid ${lock.pid}) - background launch, ` +
-          `left as is; this launch quits.`,
-      );
-      app.quit();
-      return;
-    }
     if (lock.kind === 'running') {
-      console.log(
-        `[core] launch: "${session.storeKey}" is already running (core pid ${lock.pid}) - asked it to come to ` +
-          `the front${sentOpenFiles ? ` and open ${sentOpenFiles} file(s)` : ''}; this launch quits.`,
-      );
+      console.log(alreadyRunningLine(session.storeKey, lock.pid, sentOpenFiles, backgroundLaunch));
       app.quit();
       return;
     }

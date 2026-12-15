@@ -373,6 +373,13 @@ export async function runUninstallAppCli(): Promise<number> {
     console.error(`[uninstall-app] invalid app appSlug "${appSlug}"`);
     return 2;
   }
+  // core.db first: the uninstall also forgets the app's start at login there
+  // (uninstall.ts). Not fatal: the app is removed all the same.
+  try {
+    initDb(app.getPath('userData'));
+  } catch (err) {
+    console.warn('[uninstall-app] could not open core.db (non-fatal):', err);
+  }
   try {
     const { userAppsRoot, keptCopies } = uninstallAppBySlug(appSlug);
     console.log(
@@ -386,7 +393,6 @@ export async function runUninstallAppCli(): Promise<number> {
   }
   if (process.platform === 'win32') {
     try {
-      initDb(app.getPath('userData'));
       logUninstallRevoke(
         '[uninstall-app]',
         await revokeUninstalledWinCageGrants(ContextServer.createBasic(), appSlug),

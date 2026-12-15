@@ -1071,6 +1071,52 @@ function receiveDefaultHandler(json) {
 }
 
 /**
+ * "Start at login, in the background", for an app whose tweakable.json
+ * declares `"startAtLogin": true`: the core owns the login entry - it turns it
+ * on at the installed app's first launch, keeps it current, and removes it with
+ * the app. The app asks it (window.tweakable.startAtLogin, e.g. a Settings
+ * switch) - the stdout line `[app] start at login
+ * {"id":..,"action":"status"|"on"|"off"}` - and the core answers on stdin
+ * (`tweakable:start-at-login {...}`, receiveStartAtLogin). An answer that never
+ * comes (an older core) resolves as `unavailable`.
+ */
+const startAtLoginWaiters = new Map();
+let startAtLoginNextId = 1;
+const START_AT_LOGIN_TIMEOUT_MS = 20_000;
+
+function askStartAtLogin(action) {
+  const id = String(startAtLoginNextId++);
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      startAtLoginWaiters.delete(id);
+      resolve({ state: 'unavailable', reason: 'unsupported' });
+    }, START_AT_LOGIN_TIMEOUT_MS);
+    startAtLoginWaiters.set(id, (reply) => {
+      clearTimeout(timer);
+      resolve(reply);
+    });
+    console.log(`[app] start at login ${JSON.stringify({ id, action })}`);
+  });
+}
+
+function receiveStartAtLogin(json) {
+  let reply;
+  try {
+    reply = JSON.parse(json);
+  } catch {
+    return;
+  }
+  const done = reply && startAtLoginWaiters.get(String(reply.id));
+  if (!done) return;
+  startAtLoginWaiters.delete(String(reply.id));
+  done({
+    state: ['on', 'off'].includes(reply.state) ? reply.state : 'unavailable',
+    reason: typeof reply.reason === 'string' ? reply.reason : undefined,
+    blocked: reply.blocked === true,
+  });
+}
+
+/**
  * `tweakable:refresh-identity`: the core sends it after applying a change in
  * place via HMR (dev runtime). The page is NOT reloaded, so the titlebar's
  * version - read synchronously via app:get-versions when the page first
@@ -1297,6 +1343,8 @@ function listenForCoreCommands() {
       receiveOpenUrls(cmd.slice('tweakable:open-urls '.length));
     } else if (cmd.startsWith('tweakable:default-handler ')) {
       receiveDefaultHandler(cmd.slice('tweakable:default-handler '.length));
+    } else if (cmd.startsWith('tweakable:start-at-login ')) {
+      receiveStartAtLogin(cmd.slice('tweakable:start-at-login '.length));
     } else if (cmd.startsWith('tweakable:set-runtime')) {
       setRuntime(cmd.slice('tweakable:set-runtime'.length).trim());
     } else if (cmd.startsWith('tweakable:pending')) {
@@ -2615,6 +2663,13 @@ function registerIpc() {
       return { state: 'unavailable', reason: 'not-declared' };
     }
     return askDefaultHandler(scheme, action === 'set' ? 'set' : 'status');
+  });
+  // Does this app start at login / switch it (window.tweakable.startAtLogin).
+  ipcMain.handle('app:start-at-login', (e, action) => {
+    if (!mainWindow || mainWindow.isDestroyed() || e.sender !== mainWindow.webContents) {
+      return { state: 'unavailable', reason: 'unsupported' };
+    }
+    return askStartAtLogin(action === 'on' || action === 'off' ? action : 'status');
   });
   // About: everything the app can honestly say about itself (manifest + its own
   // runtime).

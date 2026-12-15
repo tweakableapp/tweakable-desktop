@@ -11,7 +11,7 @@ import { ipcMain, app, dialog } from 'electron';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { tweakableKitAppsRoot } from './app-location';
+import { appStoreDirOf, tweakableKitAppsRoot } from './app-location';
 import { isShellSender, assistantAlive, sendToAssistant } from './assistant-channel';
 import {
   type ContainmentLevel,
@@ -107,10 +107,7 @@ export async function revokeUninstalledWinCageGrants(
   const userData = app.getPath('userData');
   const keys = Object.keys(readConfig().winCageGrants ?? {});
   for (const k of winCageGrantKeysToRevoke(keys, appSlug)) {
-    const storeDir = k.clone
-      ? path.join(userData, 'apps', k.appId, 'user-apps', k.clone)
-      : path.join(userData, 'apps', k.appId);
-    if (await isInstanceRunning(instanceLockPath(storeDir))) {
+    if (await isInstanceRunning(instanceLockPath(appStoreDirOf(userData, k.appId, k.clone)))) {
       out.running.push(k.key);
       console.log(`[containment] win cage: "${k.key}" is running - its grants are left to it.`);
       continue;

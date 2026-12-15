@@ -50,7 +50,8 @@ import crypto from 'node:crypto';
 
 /**
  * The lock file's name inside a copy's private store dir
- * (`<userData>/apps/<appId>[/user-apps/<slug>]`).
+ * (`<userData>/apps/<appId>[/user-apps/<slug>]`, app-location.ts
+ * appStoreDirOf).
  */
 export const INSTANCE_LOCK_FILE = 'instance.json';
 /**
@@ -86,6 +87,12 @@ export interface InstanceLockRecord {
   port: number;
   token: string;
   startedAt: number;
+  /**
+   * The app folder the holder runs (its resolved work tree), when it said so.
+   * The fast hand-over (launch-forward.ts) only talks to a holder that runs
+   * the very folder its own launch resolves to.
+   */
+  appDir?: string;
 }
 
 export interface InstanceLockHeld {
@@ -164,6 +171,7 @@ export function readInstanceLock(lockFile: string): InstanceLockRecord | null {
       port: rec.port,
       token: rec.token,
       startedAt: typeof rec.startedAt === 'number' ? rec.startedAt : 0,
+      ...(typeof rec.appDir === 'string' && rec.appDir ? { appDir: rec.appDir } : {}),
     };
   } catch {
     return null; // corrupt / half-written = stale
@@ -175,7 +183,7 @@ export function readInstanceLock(lockFile: string): InstanceLockRecord | null {
  * means it exists but belongs to another user - still "exists". Any other error
  * (ESRCH) = gone.
  */
-function pidAlive(pid: number): boolean {
+export function pidAlive(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
@@ -321,7 +329,16 @@ function startControlServer(
 export async function acquireInstanceLock(
   lockFile: string,
   onCommand: (command: string) => InstanceReply | void,
-  opts: { probeTimeoutMs?: number; command?: string; closingWaitMs?: number } = {},
+  opts: {
+    probeTimeoutMs?: number;
+    command?: string;
+    closingWaitMs?: number;
+    /**
+     * The app folder this core runs, written into the record (see
+     * InstanceLockRecord.appDir).
+     */
+    appDir?: string;
+  } = {},
 ): Promise<InstanceLockResult> {
   const command = opts.command ?? INSTANCE_FOCUS_COMMAND;
   let waitedForClosing: InstanceLockHeld['waitedForClosing'];
@@ -352,7 +369,13 @@ export async function acquireInstanceLock(
     }
     const token = crypto.randomBytes(16).toString('hex');
     const { server, port } = await startControlServer(token, onCommand);
-    const record: InstanceLockRecord = { pid: process.pid, port, token, startedAt: Date.now() };
+    const record: InstanceLockRecord = {
+      pid: process.pid,
+      port,
+      token,
+      startedAt: Date.now(),
+      ...(opts.appDir ? { appDir: opts.appDir } : {}),
+    };
     const last = attempt === ACQUIRE_ATTEMPTS;
     try {
       // Exclusive create: a racing launch that wrote between our read and this
