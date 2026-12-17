@@ -5,7 +5,7 @@
     "majorVersion": "1"
   },
   "name": "Tweakable starter app",
-  "version": "1.26.2",
+  "version": "1.26.3",
   "icon": "assets/taskbar-icon.png",
   "build": {
     "command": "npm run build"

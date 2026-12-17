@@ -9,7 +9,7 @@
 //==============================================================================
 
 import { app, utilityProcess, clipboard, nativeImage, shell } from 'electron';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -47,6 +47,7 @@ import {
   recordUpdateResult,
   pruneInstalls,
   shownLastTest,
+  type AgentUpdateState,
 } from './agent-updates';
 import { tweakableDataRoot } from './app-location';
 import { REPRO_CLI_NAME, reproPrompt } from './app-repro';
@@ -78,7 +79,6 @@ import {
   claudeConfigWithTrust,
   claudeTrustKey,
   claudeHookSettings,
-  bunPreloadOption,
   isClaudeSignInUrl,
   claudeCallbackPort,
   claudeEgressHosts,
@@ -91,7 +91,7 @@ import {
   claudeSessionFolders,
 } from './claude-code';
 import { checkClaudeCode } from './claude-code-check';
-import { fetchStableVersion } from './claude-code-updates';
+import { fetchStableVersion, forgetRetiredPreloadSkips } from './claude-code-updates';
 import {
   codexPaths,
   findCodexBinary,
@@ -357,6 +357,13 @@ interface AgentUpdater {
    * else null.
    */
   notReady?: () => Promise<string | null>;
+  /**
+   * Repairs the state an older core left (Claude Code:
+   * claude-code-updates.ts forgetRetiredPreloadSkips); the same object when
+   * there is nothing to repair. A repaired state is checked at once, not at
+   * the next daily check.
+   */
+  repairState?: (state: AgentUpdateState) => AgentUpdateState;
 }
 const agentUpdateRuns = new Map<string, Promise<void>>();
 
@@ -411,8 +418,13 @@ async function runAgentUpdateLocked(
   toolsDir: string,
   force: boolean,
 ): Promise<void> {
-  const state = readUpdateState(toolsDir);
-  if (!force && !dueForCheck(state, Date.now())) return;
+  let state = readUpdateState(toolsDir);
+  const repaired = u.repairState?.(state) ?? state;
+  if (repaired !== state) {
+    state = repaired;
+    writeUpdateState(toolsDir, state);
+    logShell('info', 'terminal', `${u.name}: the versions an older core skipped are tested again`);
+  } else if (!force && !dueForCheck(state, Date.now())) return;
   let channel: string | null = null;
   try {
     channel = await u.fetchChannel();
@@ -522,6 +534,7 @@ const claudeUpdater: AgentUpdater = {
   autoUpdatesEnv: 'TWEAKABLE_CLAUDE_CODE_UPDATES',
   changedEvent: 'shell:claude-code-changed',
   fetchChannel: () => fetchStableVersion(),
+  repairState: forgetRetiredPreloadSkips,
   install: (version, onOutput = () => {}) =>
     installClaudeCode({
       paths: claudeVersions.dirs(version),
@@ -577,19 +590,10 @@ async function testClaudeVersion(installDir: string, binary: string): Promise<Ch
     if (prompt !== undefined) prompts.push(prompt);
     return event === 'UserPromptSubmit' ? contextMarker : undefined;
   });
-  // Windows: the realpath fallback must still load in this version (else a
-  // caged session spins).
-  const preloadMark = hooks.bunPreload ? path.join(checkDir, 'preload-mark') : null;
   try {
     const env = withPathFirst(
       {
-        ...claudeCodeEnv(
-          terminalEnv(process.env),
-          path.join(checkDir, 'config'),
-          process.platform,
-          hooks.bunPreload,
-        ),
-        ...(preloadMark ? { TWEAKABLE_PRELOAD_MARK: preloadMark } : {}),
+        ...claudeCodeEnv(terminalEnv(process.env), path.join(checkDir, 'config'), process.platform),
         ...reg.env,
         HOME: checkDir,
         TMPDIR: checkDir,
@@ -679,11 +683,6 @@ async function testClaudeVersion(installDir: string, binary: string): Promise<Ch
         return { ...confined, env: e };
       },
     });
-    if (result.ok && preloadMark && !fs.existsSync(preloadMark))
-      return {
-        ok: false,
-        detail: "the Windows realpath fallback did not load (Bun's BUN_OPTIONS)",
-      };
     return result;
   } finally {
     reg.unregister();
@@ -1519,11 +1518,6 @@ interface AgentHookSetup {
    */
   browserLauncher: string;
   /**
-   * Windows: BUN_OPTIONS for the realpath fallback preload (claude-code.ts
-   * bunPreloadOption), null elsewhere or when its path cannot be given to Bun.
-   */
-  bunPreload: string | null;
-  /**
    * Grok Build's hook (grok.ts grokHookHandler: exec form, `--grok`), written
    * into its hook file at each start.
    */
@@ -1545,19 +1539,6 @@ interface AgentHookSetup {
   }) => Record<string, unknown>;
 }
 
-/**
- * The 8.3 short form of a Windows path (no spaces), or null when the volume has
- * no 8.3 names.
- */
-function winShortPath(p: string): string | null {
-  const r = spawnSync('cmd.exe', ['/d', '/s', '/c', `"for %I in ("${p}") do @echo %~sI"`], {
-    encoding: 'utf8',
-    windowsVerbatimArguments: true,
-    windowsHide: true,
-  });
-  const out = r.status === 0 ? r.stdout.trim() : '';
-  return out && !/\s/.test(out) && fs.existsSync(out) ? out : null;
-}
 let agentHookSetup: Promise<AgentHookSetup | null> | null = null;
 
 export function getAgentHooks(): Promise<AgentHookSetup | null> {
@@ -1625,24 +1606,6 @@ export function getAgentHooks(): Promise<AgentHookSetup | null> {
         browserLauncher = path.join(dir, 'open-url');
         fs.writeFileSync(browserLauncher, openUrlLauncherScript(node, hookScript), { mode: 0o755 });
       }
-      // Windows: the realpath fallback Claude Code preloads
-      // (assets/claude-code-win-realpath.js - a stop-gap, claude-code.ts
-      // claudeCodeEnv). The hook folder is readable in the cage.
-      let bunPreload: string | null = null;
-      if (win) {
-        const preload = path.join(dir, 'realpath-fallback.js');
-        fs.writeFileSync(
-          preload,
-          fs.readFileSync(path.join(__dirname, '..', 'assets', 'claude-code-win-realpath.js')),
-        );
-        bunPreload = bunPreloadOption(preload) ?? bunPreloadOption(winShortPath(preload) ?? '');
-        if (!bunPreload)
-          logShell(
-            'warn',
-            'terminal',
-            `no space-free path for Claude Code's realpath fallback (${preload}): it may use a lot of CPU`,
-          );
-      }
       const pathDirs = win ? [binDir, rt.binDir] : [binDir];
       return {
         server,
@@ -1650,7 +1613,6 @@ export function getAgentHooks(): Promise<AgentHookSetup | null> {
         posixHookCommand,
         pathDirs,
         browserLauncher,
-        bunPreload,
         grokHookHandler: grokHookHandler(node, hookScript),
         antigravityHookCommand: antigravityHookCommand(node, hookScript),
         // Like the hook program: run by the plain bundled node, never from
@@ -2902,13 +2864,9 @@ export interface TerminalAgent {
   findBinary: (installDir: string) => string | null;
   /**
    * The env it runs with: the terminal's base env minus its overrides, plus its
-   * own settings (`winPreload`: Claude Code on Windows, claudeCodeEnv).
+   * own settings.
    */
-  env: (
-    base: Record<string, string>,
-    configDir: string,
-    winPreload: string | null,
-  ) => Record<string, string>;
+  env: (base: Record<string, string>, configDir: string) => Record<string, string>;
   /**
    * Its caged launch (only Claude Code has a sign-in cage, on macOS: the
    * others ignore the last argument).
@@ -2951,8 +2909,7 @@ export const TERMINAL_AGENTS: Readonly<Record<TerminalAgentId, TerminalAgent>> =
     notYet: false,
     dirs: () => claudeVersions.dirs(),
     findBinary: claudeVersions.findBinary,
-    env: (base, configDir, winPreload) =>
-      claudeCodeEnv(base, configDir, process.platform, winPreload),
+    env: (base, configDir) => claudeCodeEnv(base, configDir, process.platform),
     launchCommand: claudeLaunchCommand,
     prepare: prepareClaudeStart,
   },

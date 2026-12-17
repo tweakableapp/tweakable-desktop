@@ -4553,7 +4553,7 @@ async function startTerminal(
         args,
         withPathFirst(
           {
-            ...a.env(terminalEnv(process.env), dirs.configDir, hooks?.bunPreload ?? null),
+            ...a.env(terminalEnv(process.env), dirs.configDir),
             ...hookReg?.env,
             ...(hooks ? { BROWSER: hooks.browserLauncher } : {}),
           },

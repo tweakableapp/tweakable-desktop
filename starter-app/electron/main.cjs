@@ -692,6 +692,11 @@ function spawnBackend() {
     // at load - if we die while the backend's node is still booting, that ppid
     // is already init's and the backend would leak forever.
     TWEAKABLE_BACKEND_PARENT_PID: String(process.pid),
+    // The largest request the backend reads. SvelteKit's built server
+    // (adapter-node) stops at 512 KB by default and silently drops a bigger
+    // body (a big image or file sent from the page); `vite dev` and React
+    // Router's server have no limit and ignore it.
+    BODY_SIZE_LIMIT: '128M',
     // The built server runs in production; `vite dev` must run in development
     // (HMR + on-demand transforms). node:sqlite works under both (bundled node
     // 22).

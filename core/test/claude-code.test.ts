@@ -14,12 +14,10 @@ import { test } from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
 import {
   CLAUDE_CODE_VERSION,
   claudeBinaryPath,
   claudeCodeEnv,
-  bunPreloadOption,
   claudeCodePaths,
   claudeLaunchArgs,
   claudeCodeSystemPrompt,
@@ -335,12 +333,6 @@ test('Windows: PowerShell instead of Bash (env + flag), never elsewhere', () => 
     claudeCodeEnv({}, '/cfg', 'linux').CLAUDE_CODE_DISABLE_WINDOWS_SHELL_LAUNCHER,
     undefined,
   );
-  // The realpath fallback preload: Windows only, and only when the core gives
-  // one.
-  const opt = '--preload C:/T/realpath-fallback.js';
-  assert.equal(claudeCodeEnv({}, 'C:\\cfg', 'win32', opt).BUN_OPTIONS, opt);
-  assert.equal(claudeCodeEnv({}, 'C:\\cfg', 'win32').BUN_OPTIONS, undefined);
-  assert.equal(claudeCodeEnv({}, '/cfg', 'linux', opt).BUN_OPTIONS, undefined);
   // No IDE process probe (it hangs in the cage), and no IDE auto-connect.
   const win = claudeCodeEnv({}, 'C:\\cfg', 'win32');
   assert.equal(win.FORCE_CODE_TERMINAL, '1');
@@ -682,76 +674,6 @@ test('claudeCallbackPort: the loopback port a sign-in URL redirects to, else nul
     ),
     null,
   );
-});
-
-test('bunPreloadOption: forward slashes, never a path Bun would split or drop', () => {
-  assert.equal(
-    bunPreloadOption('C:\\Users\\me\\AppData\\Local\\Temp\\h\\realpath-fallback.js'),
-    '--preload C:/Users/me/AppData/Local/Temp/h/realpath-fallback.js',
-  );
-  assert.equal(bunPreloadOption('C:\\Users\\Jean Dupont\\h\\r.js'), null);
-  assert.equal(bunPreloadOption("C:\\it's\\r.js"), null);
-  assert.equal(bunPreloadOption('relative\\r.js'), null);
-  assert.equal(bunPreloadOption(''), null);
-});
-
-// The preload itself (assets/claude-code-win-realpath.js), in a child node
-// posing as win32 whose native realpath is refused like Bun's in the
-// AppContainer: every form falls back to the JS walk, other errors pass
-// through, and it marks itself + cleans its variables.
-test('the Windows realpath fallback preload resolves refused paths and nothing else', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tw-rpf-'));
-  try {
-    const real = fs.realpathSync(dir);
-    fs.mkdirSync(path.join(real, 'sub'));
-    fs.symlinkSync(path.join(real, 'sub'), path.join(real, 'link'), 'junction');
-    const mark = path.join(real, 'mark');
-    const asset = path.join(import.meta.dirname, '..', 'assets', 'claude-code-win-realpath.js');
-    const script = `
-      Object.defineProperty(process, 'platform', { value: 'win32' });
-      const fs = require('node:fs');
-      const src = fs.readFileSync(${JSON.stringify(asset)}, 'utf8');
-      const eperm = () => Object.assign(new Error('refused'), { code: 'EPERM' });
-      const no = () => { throw eperm(); };
-      fs.realpathSync = Object.assign(no, { native: no });
-      const cbNo = (p, o, cb) => (cb || o)(eperm());
-      fs.realpath = Object.assign(cbNo, { native: cbNo });
-      fs.promises.realpath = async () => { throw eperm(); };
-      (0, eval)(src); // not require(): module loading itself goes through realpath
-      const out = {};
-      const want = ${JSON.stringify(path.join(real, 'sub'))};
-      out.sync = fs.realpathSync(${JSON.stringify(path.join(real, 'link'))}) === want;
-      out.native = fs.realpathSync.native(${JSON.stringify(path.join(real, 'sub'))}) === want;
-      out.buffer = Buffer.isBuffer(fs.realpathSync(want, 'buffer'));
-      out.root = fs.realpathSync(require('node:path').parse(want).root).length > 0;
-      try { fs.realpathSync(want + '-missing'); } catch (e) { out.missing = e.code; }
-      out.env = [process.env.BUN_OPTIONS, process.env.TWEAKABLE_PRELOAD_MARK];
-      fs.realpath(want, (e, r) => {
-        out.cb = !e && r === want;
-        fs.promises.realpath(${JSON.stringify(path.join(real, 'link'))}).then((r) => {
-          out.promise = r === want;
-          console.log(JSON.stringify(out));
-        });
-      });`;
-    const r = spawnSync(process.execPath, ['-e', script], {
-      encoding: 'utf8',
-      env: { ...process.env, BUN_OPTIONS: '--preload x', TWEAKABLE_PRELOAD_MARK: mark },
-    });
-    assert.equal(r.status, 0, r.stderr);
-    assert.deepEqual(JSON.parse(r.stdout), {
-      sync: true,
-      native: true,
-      buffer: true,
-      root: true,
-      missing: 'ENOENT',
-      env: [null, null],
-      cb: true,
-      promise: true,
-    });
-    assert.equal(fs.readFileSync(mark, 'utf8'), 'realpath-fallback\n');
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
 });
 
 test('claudeMacCageScope: the active scope + system folders + developer folder + install + config', () => {

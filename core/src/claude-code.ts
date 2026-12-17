@@ -268,9 +268,6 @@ export function claudeCodeEnv(
   base: Record<string, string>,
   configDir: string,
   platform: NodeJS.Platform = process.platform,
-  // Windows: Bun's --preload option for the realpath fallback
-  // (bunPreloadOption), null = none.
-  winPreload: string | null = null,
 ): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(base)) if (!isClaudeOverrideEnv(k)) out[k] = v;
@@ -334,25 +331,8 @@ export function claudeCodeEnv(
     // tip prewarm).
     out.FORCE_CODE_TERMINAL = '1';
     out.CLAUDE_CODE_AUTO_CONNECT_IDE = 'false';
-    // STOP-GAP until upstream fixes it: Bun's native realpath always fails in
-    // the AppContainer (it needs the volume mount manager), and Claude Code's
-    // bundled chokidar then re-adds the drive root forever (100% CPU) -
-    // assets/claude-code-win-realpath.js falls back to a JS realpath.
-    if (winPreload) out.BUN_OPTIONS = winPreload;
   }
   return out;
-}
-
-/**
- * Bun's `--preload <file>` for BUN_OPTIONS, or null when Bun cannot take that
- * path: it splits BUN_OPTIONS on spaces with no quoting (a quoted path is
- * silently ignored) and drops backslashes, so the path must be space-free and
- * use forward slashes (the caller passes the 8.3 short path of a folder with
- * spaces).
- */
-export function bunPreloadOption(file: string): string | null {
-  if (!path.win32.isAbsolute(file) || /[\s"']/.test(file)) return null;
-  return `--preload ${file.replace(/\\/g, '/')}`;
 }
 
 /**

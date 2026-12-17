@@ -34,7 +34,12 @@ import {
   writeUpdateState,
 } from '../src/agent-updates.ts';
 import { npmErrorSummary } from '../src/agent-cli.ts';
-import { DIST_TAGS_URL, fetchStableVersion } from '../src/claude-code-updates.ts';
+import {
+  DIST_TAGS_URL,
+  fetchStableVersion,
+  forgetRetiredPreloadSkips,
+  RETIRED_PRELOAD_FAILURE,
+} from '../src/claude-code-updates.ts';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'tw-ccu-'));
 
@@ -286,4 +291,32 @@ test("fetchStableVersion reads npm's stable dist-tag and refuses anything odd", 
     /no valid "stable"/,
   );
   await assert.rejects(fetchStableVersion(reply(503, {})), /503/);
+});
+
+// Core 1.6.1 and older refused every Claude Code version from 2.1.339 on
+// Windows (their realpath preload check, BUN_OPTIONS ignored since 2.1.339):
+// those skips are forgotten once, the older ones kept.
+test('forgetRetiredPreloadSkips: the retired check skips go once, older skips stay', () => {
+  const at = '2026-12-17T00:00:00.000Z';
+  const st = {
+    ...emptyUpdateState(),
+    current: '2.1.337',
+    skipped: ['2.1.330', '2.1.339', '2.1.341', '2.1.345'],
+    lastTest: { version: '2.1.345', ok: false, at, detail: RETIRED_PRELOAD_FAILURE },
+  };
+  const fixed = forgetRetiredPreloadSkips(st);
+  assert.deepEqual(fixed.skipped, ['2.1.330']);
+  assert.equal(fixed.lastTest, null);
+  assert.equal(fixed.current, '2.1.337');
+  // Once: nothing left to forget, the same object back.
+  assert.equal(forgetRetiredPreloadSkips(fixed), fixed);
+  // Any other last test leaves the state alone.
+  for (const lastTest of [
+    null,
+    { version: '2.1.345', ok: false, at, detail: 'the hooks did not fire' },
+    { version: '2.1.345', ok: true, at, detail: RETIRED_PRELOAD_FAILURE },
+  ]) {
+    const other = { ...st, lastTest };
+    assert.equal(forgetRetiredPreloadSkips(other), other);
+  }
 });

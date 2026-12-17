@@ -9,7 +9,8 @@
 //==============================================================================
 
 import { CLAUDE_CODE_PACKAGE } from './claude-code';
-import { isVersion } from './agent-updates';
+import { isVersion, type AgentUpdateState } from './agent-updates';
+import { compareVersions } from './version-compare';
 
 /**
  * npm's dist-tags endpoint for the package.
@@ -31,4 +32,37 @@ export async function fetchStableVersion(
   const tags = (await res.json()) as { stable?: unknown };
   if (!isVersion(tags.stable)) throw new Error('the npm registry has no valid "stable" version');
   return tags.stable;
+}
+
+/**
+ * What core 1.6.1 and older recorded when a Claude Code version failed their
+ * Windows check of the realpath preload (loaded through Bun's BUN_OPTIONS, a
+ * stop-gap for anthropics/claude-code#100831). Claude Code ignores BUN_OPTIONS
+ * since 2.1.339, so that check refused every version from it on Windows; the
+ * preload and its check are gone (fixed upstream in 2.1.333).
+ */
+export const RETIRED_PRELOAD_FAILURE =
+  "the Windows realpath fallback did not load (Bun's BUN_OPTIONS)";
+
+/**
+ * The first Claude Code version that ignores BUN_OPTIONS.
+ */
+const FIRST_WITHOUT_BUN_OPTIONS = '2.1.339';
+
+/**
+ * The state with the skips that retired check caused forgotten, so those
+ * versions are tested again: while the last test on record is its failure,
+ * every skipped version from 2.1.339 on leaves the list (none of them ever
+ * passed on Windows, so none was rolled back from); an older skip (a real
+ * failure, a rollback) stays. Happens once: the next test replaces lastTest.
+ * The same object when there is nothing to forget.
+ */
+export function forgetRetiredPreloadSkips(state: AgentUpdateState): AgentUpdateState {
+  const t = state.lastTest;
+  if (!t || t.ok || t.detail !== RETIRED_PRELOAD_FAILURE) return state;
+  return {
+    ...state,
+    lastTest: null,
+    skipped: state.skipped.filter((v) => compareVersions(v, FIRST_WITHOUT_BUN_OPTIONS) < 0),
+  };
 }
