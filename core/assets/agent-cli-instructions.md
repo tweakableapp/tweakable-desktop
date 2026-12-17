@@ -183,6 +183,18 @@ switched off in Windows Task Manager > Startup apps ("on" lifts it). `unavailabl
 removes the login entry. If `startAtLogin` is missing from the app's preload (the app predates it), add it
 the same way as `defaultHandler`, then note it in the app's AGENTS.md.
 
+### When the app starts to need a newer Kit (`targetKit.minVersion`)
+
+A Kit major is the compatibility promise: every 1.x core
+runs an app made for `"majorVersion": "1"`. A later minor only ADDS features, so an app that uses one (a
+`tweakable.json` key, a core message, a `TWEAKABLE_*` variable or a `window.tweakable` call newer than the
+oldest 1.x core) declares the oldest Kit it needs: `"targetKit": { "slug": ..., "majorVersion": "1",
+"minVersion": "1.6" }` ("MAJOR.MINOR", never lowered). The core then refuses to install the app on an older
+Kit and tells the user what to update. A core older than 1.6 ignores the field, so the app should still
+cope without the feature there (the core's version reaches the app as `TWEAKABLE_CORE_VERSION`). When you
+make the app depend on a feature of this core, set `"minVersion": "{{kitMinVersion}}"` (this core) unless
+it is already that or higher, and say so in your summary.
+
 ## When something does not work
 
 When the user reports a bug, take the report as true: they saw it happen in the running app, and

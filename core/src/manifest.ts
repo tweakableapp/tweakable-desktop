@@ -24,11 +24,14 @@ export interface Manifest {
   /**
    * The Kit whose Core this app targets: its `slug` (the `<kitSlug>` install
    * namespace) + the Core `majorVersion` (a string like "1") the app is
-   * guaranteed compatible with - compatibility is MAJOR-only, so this block is
-   * the app's whole compatibility declaration. Metadata for the core (the
-   * installer and the marketplace enforce it).
+   * guaranteed compatible with - a major is the compatibility promise: every
+   * 1.x Core runs an app made for "1". OPTIONAL `minVersion` ("MAJOR.MINOR",
+   * e.g. "1.5"): the oldest Kit of that major the app needs, when it uses a
+   * feature a later minor added - the receiver refuses an older Core
+   * (kit-min-version.ts). Metadata for the core (the installer and the
+   * marketplace enforce it).
    */
-  targetKit?: { slug?: string; majorVersion?: string };
+  targetKit?: { slug?: string; majorVersion?: string; minVersion?: string };
   name?: string;
   /**
    * OPTIONAL shorter name for the macOS menu bar (falls back to `name`).

@@ -10,11 +10,15 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   defaultHandlerReplyLine,
+  kdeEmailClient,
+  kdeEmailClientIs,
   linuxDefaultFor,
+  linuxEmaildefaultsFiles,
   linuxMimeappsFiles,
   mimeappsDefaults,
   parseDefaultHandlerRequest,
   parseRegProgIds,
+  setKdeEmailClient,
   setMimeappsDefault,
   windowsDefaultAppsUri,
 } from '../src/default-handler.ts';
@@ -191,6 +195,87 @@ test('setMimeappsDefault: adds the line to the group, or the group itself', () =
     ),
     '[Default Applications]\nx-scheme-handler/mailto=m.desktop;\n',
     'a duplicate line is dropped',
+  );
+});
+
+/**
+ * KDE's file as its Default Applications setting leaves it (a real one).
+ */
+const KDE_EMAILDEFAULTS = [
+  '[Defaults]',
+  'Profile=Default',
+  '',
+  '[PROFILE_Default]',
+  'EmailAddress=',
+  'EmailClient[$e]=org.mozilla.Thunderbird.desktop',
+  'FullName=Ann',
+  'TerminalClient=false',
+  '',
+].join('\n');
+
+test('linuxEmaildefaultsFiles: the user config dir first, then each system one', () => {
+  assert.deepEqual(linuxEmaildefaultsFiles({}, '/home/u'), [
+    '/home/u/.config/emaildefaults',
+    '/etc/xdg/emaildefaults',
+  ]);
+  assert.deepEqual(
+    linuxEmaildefaultsFiles({ XDG_CONFIG_HOME: '/c', XDG_CONFIG_DIRS: '/a:rel:/b' }, '/home/u'),
+    ['/c/emaildefaults', '/a/emaildefaults', '/b/emaildefaults'],
+  );
+});
+
+test('kdeEmailClient: the profile client, flags dropped, user file before system', () => {
+  assert.deepEqual(kdeEmailClient([KDE_EMAILDEFAULTS]), {
+    profile: 'Default',
+    client: 'org.mozilla.Thunderbird.desktop',
+  });
+  assert.deepEqual(
+    kdeEmailClient(['[Defaults]\nProfile=Default\n', '[PROFILE_Default]\nEmailClient=kmail\n']),
+    { profile: 'Default', client: 'kmail' },
+    'a key the user file lacks comes from a system file',
+  );
+  assert.deepEqual(
+    kdeEmailClient(['[Defaults]\nProfile=Work\n\n[PROFILE_Default]\nEmailClient=x.desktop\n']),
+    { profile: 'Work', client: '' },
+    'only the named profile counts',
+  );
+  assert.equal(kdeEmailClient([null, '[PROFILE_Default]\nEmailClient=x.desktop\n']), null);
+  assert.equal(kdeEmailClient([]), null);
+});
+
+test('kdeEmailClientIs: none, or the app itself (desktop id or command first word)', () => {
+  assert.equal(kdeEmailClientIs('', 'm.desktop'), true);
+  assert.equal(kdeEmailClientIs('m.desktop', 'm.desktop'), true);
+  assert.equal(kdeEmailClientIs('m.desktop %u', 'm.desktop'), true);
+  assert.equal(kdeEmailClientIs('org.mozilla.Thunderbird.desktop', 'm.desktop'), false);
+  assert.equal(kdeEmailClientIs('thunderbird %u', 'm.desktop'), false);
+});
+
+test('setKdeEmailClient: replaces the client in the profile, keeps the rest', () => {
+  const out = setKdeEmailClient(KDE_EMAILDEFAULTS, 'Default', 'tweakable-app-mail-1.desktop');
+  assert.equal(
+    out,
+    KDE_EMAILDEFAULTS.replace(
+      'EmailClient[$e]=org.mozilla.Thunderbird.desktop',
+      'EmailClient[$e]=tweakable-app-mail-1.desktop',
+    ),
+  );
+  assert.deepEqual(kdeEmailClient([out]), {
+    profile: 'Default',
+    client: 'tweakable-app-mail-1.desktop',
+  });
+  assert.equal(
+    setKdeEmailClient(
+      '[PROFILE_Default]\nEmailClient=a\nEmailClient[$e]=b\n',
+      'Default',
+      'm.desktop',
+    ),
+    '[PROFILE_Default]\nEmailClient[$e]=m.desktop\n\n[Defaults]\nProfile=Default\n',
+    'a duplicate is dropped, a missing profile line added',
+  );
+  assert.equal(
+    setKdeEmailClient('', 'Default', 'm.desktop'),
+    '[Defaults]\nProfile=Default\n\n[PROFILE_Default]\nEmailClient[$e]=m.desktop\n',
   );
 });
 

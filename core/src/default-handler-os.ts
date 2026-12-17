@@ -9,7 +9,8 @@
 // and that its launcher already lists (the launcher sync registers it at each
 // launch). A dev launch has no launcher the OS knows: `not-installed`.
 //   - Linux: the app's visible menu entry (its `.desktop` id) vs the user's
-//     `mimeapps.list` default; "set" writes it there.
+//     `mimeapps.list` default (+ for `mailto:`, KDE's own email client
+//     setting, which `xdg-email` reads first); "set" writes it there.
 //   - Windows: the app's link ProgID vs the user's choice under
 //     `Shell\Associations\UrlAssociations\<scheme>`; "set" opens Windows' own
 //     Default apps page for the app (`opened` - the app opens it when it
@@ -37,10 +38,14 @@ import { writeFileAtomic } from './atomic-file';
 import {
   type DefaultHandlerReply,
   type DefaultHandlerRequest,
+  kdeEmailClient,
+  kdeEmailClientIs,
   linuxDefaultFor,
+  linuxEmaildefaultsFiles,
   linuxMimeappsFiles,
   mimeappsDefaults,
   parseRegProgIds,
+  setKdeEmailClient,
   setMimeappsDefault,
   windowsDefaultAppsUri,
 } from './default-handler';
@@ -154,6 +159,15 @@ function linuxDefault(appSlug: string, req: DefaultHandlerRequest): Outcome {
   const files = linuxMimeappsFiles(process.env, os.homedir());
   const current = (): string | null =>
     linuxDefaultFor(files.map(readTextOrNull), mime, linuxDesktopIdExists);
+  // `mailto:` links also follow KDE's email client setting (default-handler.ts
+  // "emaildefaults").
+  const kdeFiles = linuxEmaildefaultsFiles(process.env, os.homedir());
+  const kde = (): { profile: string; client: string } | null =>
+    req.scheme === 'mailto' ? kdeEmailClient(kdeFiles.map(readTextOrNull)) : null;
+  const kdeOk = (): boolean => {
+    const k = kde();
+    return !k || kdeEmailClientIs(k.client, id);
+  };
   if (req.action === 'set' && current() !== id) {
     // The user's own config dir: `mimeapps.list`, plus any desktop-specific
     // file there that names a default for the type (it would win).
@@ -172,7 +186,15 @@ function linuxDefault(appSlug: string, req: DefaultHandlerRequest): Outcome {
     spawnSync('kbuildsycoca6', [], { stdio: 'ignore', timeout: 30_000 });
     console.log(`[default-handler] ${id} is now the default for ${req.scheme}: links`);
   }
-  return { state: current() === id ? 'default' : 'not-default' };
+  const k = kde();
+  if (req.action === 'set' && k && !kdeEmailClientIs(k.client, id)) {
+    // The user's own file, which wins over the system ones.
+    const f = kdeFiles[0];
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    writeFileAtomic(f, setKdeEmailClient(readTextOrNull(f) ?? '', k.profile, id));
+    console.log(`[default-handler] ${id} is now KDE's email client (was "${k.client}")`);
+  }
+  return { state: current() === id && kdeOk() ? 'default' : 'not-default' };
 }
 
 // ---- Windows ----------------------------------------------------------------

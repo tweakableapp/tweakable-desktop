@@ -158,6 +158,8 @@ const CLAUDE_CODE_WINDOWS_FILE = path.join(
 // write the setter's content out of the cage. Re-exported for
 // assistant-actions.ts, which takes them from this module.
 import { agentCliInstructions } from './agent-cli';
+import { readCoreVersion } from './kit-identity';
+import { withKitMinVersion } from './kit-min-version';
 import {
   antigravityAppInstructionsNote,
   antigravitySessionRules,
@@ -187,7 +189,10 @@ const BUILT_IN_FALLBACK =
 
 export function readBuiltInInstructions(): string {
   try {
-    return fs.readFileSync(BUILT_IN_AGENTS_FILE, 'utf8').trim();
+    return withKitMinVersion(
+      fs.readFileSync(BUILT_IN_AGENTS_FILE, 'utf8').trim(),
+      readCoreVersion(),
+    );
   } catch {
     return BUILT_IN_FALLBACK;
   }
@@ -195,7 +200,10 @@ export function readBuiltInInstructions(): string {
 
 function readAgentCliInstructions(agent: { terminal: string; vendor: string }): string {
   try {
-    return agentCliInstructions(fs.readFileSync(AGENT_CLI_INSTRUCTIONS_FILE, 'utf8').trim(), agent);
+    return withKitMinVersion(
+      agentCliInstructions(fs.readFileSync(AGENT_CLI_INSTRUCTIONS_FILE, 'utf8').trim(), agent),
+      readCoreVersion(),
+    );
   } catch {
     return AGENT_CLI_FALLBACK;
   }

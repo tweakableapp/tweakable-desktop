@@ -225,9 +225,24 @@ export function linuxDefaultFor(
  * The rest is kept as it is. `mime` and `desktopId` must be clean tokens.
  */
 export function setMimeappsDefault(text: string, mime: string, desktopId: string): string {
+  return setGroupLine(text, DEFAULTS_GROUP, (key) => key === mime, `${mime}=${desktopId};`);
+}
+
+/**
+ * `text` (an ini-style file, '' for none) with the key `isKey` accepts set to
+ * `entry` (a whole `key=value` line) in the `header` group: its first line
+ * replaced (any other one dropped), or `entry` added at the end of the group
+ * (the group added at the end of the file when missing). The rest is kept as
+ * it is.
+ */
+function setGroupLine(
+  text: string,
+  header: string,
+  isKey: (key: string) => boolean,
+  entry: string,
+): string {
   const lines = String(text ?? '').split('\n');
   if (lines.length && lines[lines.length - 1] === '') lines.pop();
-  const entry = `${mime}=${desktopId};`;
   const out: string[] = [];
   let inGroup = false;
   let sawGroup = false;
@@ -236,7 +251,7 @@ export function setMimeappsDefault(text: string, mime: string, desktopId: string
   for (const raw of lines) {
     const line = raw.replace(/\r$/, '').trim();
     if (line.startsWith('[')) {
-      inGroup = line === DEFAULTS_GROUP;
+      inGroup = line === header;
       if (inGroup) sawGroup = true;
       out.push(raw);
       if (inGroup) groupEnd = out.length;
@@ -244,7 +259,7 @@ export function setMimeappsDefault(text: string, mime: string, desktopId: string
     }
     if (inGroup) {
       const eq = line.indexOf('=');
-      if (eq >= 0 && line.slice(0, eq).trim() === mime) {
+      if (eq >= 0 && isKey(line.slice(0, eq).trim())) {
         if (!written) out.push(entry);
         written = true;
         groupEnd = out.length;
@@ -260,10 +275,107 @@ export function setMimeappsDefault(text: string, mime: string, desktopId: string
     if (sawGroup) out.splice(groupEnd, 0, entry);
     else {
       if (out.length && out[out.length - 1].trim() !== '') out.push('');
-      out.push(DEFAULTS_GROUP, entry);
+      out.push(header, entry);
     }
   }
   return `${out.join('\n')}\n`;
+}
+
+// ---- Linux (KDE): emaildefaults ---------------------------------------------
+// KDE keeps its own email client setting (System Settings > Default
+// Applications) in `emaildefaults`, and `xdg-email` - what Electron and
+// Chromium apps open a `mailto:` link with - reads it on KDE BEFORE the
+// `mimeapps.list` default: when it names Thunderbird, Thunderbird opens
+// whatever `mimeapps.list` says. So for `mailto:` the app is the default only
+// when that setting names it too (or is empty), and "set" writes it there.
+// Read like `kreadconfig6 --file emaildefaults`: the user's config dir first,
+// then each XDG_CONFIG_DIRS one.
+
+/**
+ * The `emaildefaults` files to read, most important first.
+ */
+export function linuxEmaildefaultsFiles(
+  env: Record<string, string | undefined>,
+  home: string,
+): string[] {
+  const configHome = env.XDG_CONFIG_HOME?.startsWith('/') ? env.XDG_CONFIG_HOME : `${home}/.config`;
+  const dirs = (env.XDG_CONFIG_DIRS || '/etc/xdg').split(':').filter((d) => d.startsWith('/'));
+  return [configHome, ...dirs].map((d) => `${d}/emaildefaults`);
+}
+
+/**
+ * A KDE config key without its flags (`EmailClient[$e]` -> `EmailClient`).
+ */
+function kdeConfigKey(key: string): string {
+  return key.replace(/\[[^\]]*\]$/, '').trim();
+}
+
+/**
+ * The value of `key` in the `[group]` of a KDE config file, or null when the
+ * file does not set it.
+ */
+function kdeConfigValue(text: string, group: string, key: string): string | null {
+  let inGroup = false;
+  for (const raw of String(text ?? '').split('\n')) {
+    const line = raw.replace(/\r$/, '').trim();
+    if (line.startsWith('[')) {
+      inGroup = line === `[${group}]`;
+      continue;
+    }
+    const eq = line.indexOf('=');
+    if (inGroup && eq > 0 && kdeConfigKey(line.slice(0, eq)) === key) {
+      return line.slice(eq + 1).trim();
+    }
+  }
+  return null;
+}
+
+/**
+ * KDE's email client setting given the `emaildefaults` texts (most important
+ * first, null for a missing file): its profile and its client ('' for none),
+ * or null when no file names a profile (`xdg-email` then reads no client).
+ */
+export function kdeEmailClient(
+  texts: readonly (string | null)[],
+): { profile: string; client: string } | null {
+  const first = (group: string, key: string): string | null => {
+    for (const text of texts) {
+      const v = text === null ? null : kdeConfigValue(text, group, key);
+      if (v !== null) return v;
+    }
+    return null;
+  };
+  const profile = first('Defaults', 'Profile');
+  if (!profile) return null;
+  return { profile, client: first(`PROFILE_${profile}`, 'EmailClient') ?? '' };
+}
+
+/**
+ * Whether KDE's email client setting leaves `mailto:` links to the app's
+ * `desktopId`: no client, or the app's own (as a desktop file id or the first
+ * word of a command, like `xdg-email` reads it).
+ */
+export function kdeEmailClientIs(client: string, desktopId: string): boolean {
+  const word = client.trim().split(/\s+/)[0] ?? '';
+  return word === '' || word === desktopId;
+}
+
+/**
+ * `text` (the user's `emaildefaults`, '' for none) with the profile's email
+ * client set to `desktopId`, the way KDE's own setting writes it. The rest is
+ * kept as it is.
+ */
+export function setKdeEmailClient(text: string, profile: string, desktopId: string): string {
+  const withProfile =
+    kdeConfigValue(text, 'Defaults', 'Profile') === null
+      ? setGroupLine(text, '[Defaults]', (k) => kdeConfigKey(k) === 'Profile', `Profile=${profile}`)
+      : text;
+  return setGroupLine(
+    withProfile,
+    `[PROFILE_${profile}]`,
+    (k) => kdeConfigKey(k) === 'EmailClient',
+    `EmailClient[$e]=${desktopId}`,
+  );
 }
 
 // ---- Windows: the user's choice ---------------------------------------------

@@ -263,13 +263,14 @@ export function bakedTrialDaysFromEnv(env, { release }) {
  * marketplace slug for a listed app) and the `targetKit` block -
  * `targetKit.slug` (the Kit whose Core it targets = the `<kitSlug>` install
  * namespace) + `targetKit.majorVersion` (the Core MAJOR it is guaranteed
- * compatible with, as a string like "1" - compatibility is MAJOR-only, so this
- * is the whole compatibility declaration: the app installs under
- * `<kitSlug>/apps/<slug>/<major>/` and ANY installed Core of that major runs
- * it). All three must be present + well-formed; a build never proceeds on a
- * guessed identity. The obsolete manifest fields `id`, `kitSlug` and
- * `core.version` are not read; their presence is reported as stale so an
- * outdated manifest gets fixed rather than half-read.
+ * compatible with, as a string like "1" - a major is the compatibility
+ * promise: the app installs under `<kitSlug>/apps/<slug>/<major>/` and any
+ * installed Core of that major runs it, unless its optional
+ * `targetKit.minVersion` names a newer minor - build-app.mjs). All three
+ * must be present + well-formed; a build never proceeds on a guessed
+ * identity. The obsolete manifest fields `id`, `kitSlug` and `core.version`
+ * are not read; their presence is reported as stale so an outdated manifest
+ * gets fixed rather than half-read.
  * @param {string} appDir the app source dir holding tweakable.json
  * @returns {{ slug: string, kitSlug: string, coreMajor: number, manifest: any,
  *   manifestPath: string }}
@@ -320,7 +321,7 @@ export function readAppIdentity(appDir) {
       `ERROR: ${manifestPath} must carry "targetKit.majorVersion" as a string holding a positive integer, e.g. "1" ` +
         `(got ${JSON.stringify(majorVersion)}).\n` +
         `It is the MAJOR version of the target Kit's Core this app is guaranteed compatible with ` +
-        `(compatibility is major-only: the app installs under <dataRoot>/<kitSlug>/apps/<slug>/<major>/).` +
+        `(the app installs under <dataRoot>/<kitSlug>/apps/<slug>/<major>/).` +
         staleNote,
     );
     process.exit(1);

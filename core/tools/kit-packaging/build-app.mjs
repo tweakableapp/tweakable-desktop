@@ -131,9 +131,23 @@ if (isReservedAppSlug(SLUG))
 const version = String(arg('--app-version', appManifest.version || ''));
 if (!version) die(`app manifest has no "version" (and no --app-version given): ${manifestPath}`);
 
-// `coreMajor` = the manifest's `targetKit.majorVersion` (validated by
-// readAppIdentity). Compatibility is MAJOR-only (no minCoreMinor): ANY
-// installed Core of that major runs the app.
+/**
+ * `coreMajor` = the manifest's `targetKit.majorVersion` (validated by
+ * readAppIdentity): the compatibility promise - any installed Core of that
+ * major runs the app. An optional `targetKit.minVersion` ("MAJOR.MINOR" of
+ * that major) names the oldest Kit the app needs, a feature a later minor
+ * added: the receiver refuses an older Core (src/kit-min-version.ts), so a
+ * malformed one is refused here, before anyone downloads it.
+ */
+const minVersion = appManifest.targetKit?.minVersion;
+if (minVersion !== undefined) {
+  const m =
+    typeof minVersion === 'string' ? /^(\d{1,6})\.(\d{1,6})$/.exec(minVersion.trim()) : null;
+  if (!m || Number(m[1]) !== coreMajor)
+    die(
+      `manifest "targetKit.minVersion" must be "${coreMajor}.MINOR" (got ${JSON.stringify(minVersion)}): ${manifestPath}`,
+    );
+}
 
 const outDir = path.resolve(arg('--out', path.join(CORE_ROOT, 'release', 'app')));
 
@@ -160,8 +174,8 @@ const appJson = {
   version,
   targetKitSlug: KIT_SLUG,
   /**
-   * the Core MAJOR this app targets; ANY installed core of this major runs it
-   * (major-only compat)
+   * the Core MAJOR this app targets; any installed core of this major runs it,
+   * from the manifest's `targetKit.minVersion` minor on when it names one
    */
   coreMajor,
   /**

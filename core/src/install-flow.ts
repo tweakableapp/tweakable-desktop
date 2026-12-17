@@ -8,6 +8,7 @@
 // chosen at launch.
 //==============================================================================
 
+import { kitTooOldFor } from './kit-min-version';
 import { readCoreOwnedManifest } from './manifest';
 import { app, dialog, BrowserWindow } from 'electron';
 import { spawnSync } from 'node:child_process';
@@ -82,11 +83,13 @@ import {
 } from './instance-lock';
 import {
   KIT_SLUG,
+  KIT_NAME,
   CORE_MAJOR,
   BUNDLED_APP_SLUG,
   ASSISTANT_ICON,
   INSTALL_DIR,
   processLaunchInputs,
+  readCoreVersion,
 } from './kit-identity';
 import { licenseStoreDir, rememberLineage } from './license-actions';
 import { localDataInfo } from './linked-data';
@@ -703,6 +706,33 @@ export async function runInstallAppFlow(explicitFile?: string): Promise<void> {
       exitCore(r.status ?? 1);
       return;
     }
+
+    // The right major, but maybe too old a minor: the app declares the oldest
+    // Kit it needs (`targetKit.minVersion`, kit-min-version.ts). Refused - the
+    // app would install and silently lack the core feature it relies on.
+    const coreVersion = readCoreVersion();
+    const tooOld = kitTooOldFor(readCoreOwnedManifest(sourceAppDir), coreVersion);
+    if (tooOld === 'malformed')
+      throw new Error(
+        context.t(
+          `this app's tweakable.json has a "targetKit.minVersion" this Core cannot read ` +
+            `(it must be "MAJOR.MINOR" of major ${CORE_MAJOR}, e.g. "${CORE_MAJOR}.5").`,
+          `le tweakable.json de cette application a un « targetKit.minVersion » illisible pour ce Core ` +
+            `(il doit être « MAJEURE.MINEURE » de la majeure ${CORE_MAJOR}, par exemple « ${CORE_MAJOR}.5 »).`,
+        ),
+      );
+    if (tooOld)
+      throw new Error(
+        context.t(
+          `this app needs ${KIT_NAME} ${tooOld.needs} or newer, and this one is ${coreVersion}. ` +
+            `Download ${KIT_NAME} again from tweakable.app and install it over this one - your apps ` +
+            `and their data are kept - then open this app file again.`,
+          `cette application nécessite ${KIT_NAME} ${tooOld.needs} ou plus récent, et celui-ci est ` +
+            `${coreVersion}. Téléchargez de nouveau ${KIT_NAME} sur tweakable.app et installez-le ` +
+            `par-dessus celui-ci - vos applications et leurs données sont conservées - puis ouvrez de ` +
+            `nouveau ce fichier d'application.`,
+        ),
+      );
 
     // A user's EXPORT (origin:"export" - always unsigned, so it also went
     // through the personal-tier warning) installs under a `local-*` slug so it
