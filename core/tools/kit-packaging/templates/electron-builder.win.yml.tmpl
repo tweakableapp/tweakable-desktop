@@ -90,12 +90,14 @@ electronFuses:
   onlyLoadAppFromAsar: true
 # The programs the bundled PLAIN node runs, which cannot read inside app.asar (agent-hooks.ts
 # asarUnpackedPath) - as in electron-builder.yml's linux block: the terminal agent's hook,
-# Antigravity's command tool, `tweakable-repro`, the app copy's work-tree reader (+ the modules
-# it requires: test/build-entrypoints.test.ts keeps these lists whole).
+# Antigravity's command tool, `tweakable-repro`, `tweakable-data`, the app copy's work-tree reader
+# (+ the modules it requires: test/build-entrypoints.test.ts keeps these lists whole).
 asarUnpack:
   - dist/claude-hook.js
   - dist/antigravity-mcp.js
   - dist/repro-cli.js
+  - dist/data-cli.js
+  - dist/data-change-runner.js
   - dist/repro-tree-reader.js
   - dist/tree-copy.js
   - dist/error-text.js

@@ -40,6 +40,7 @@ import {
   CORE_DIR,
   KIT_ROOT,
   FLAGS,
+  installedDataDir,
 } from './core-harness';
 import {
   tweakableKitAppTemplateDir,
@@ -104,11 +105,14 @@ test('opening your own backup restores its data into the app it came from - clos
     const starterTemplate = at(tweakableKitAppTemplateDir, 'starter-app');
     const starterMain = path.join(at(tweakableKitUserAppsRoot, 'starter-app'), 'main');
     const starterStore = path.join(ud, 'apps', 'starter-app', 'user-apps', 'main');
-    const starterDb = path.join(starterMain, 'data.db');
+    // Where the copy's data lives once it ran: its store (app-data-dir.ts).
+    const starterDb = path.join(installedDataDir(ud, 'starter-app'), 'data.db');
 
     // The installed starter, its data.db holding the marker "A".
     for (const dir of [starterTemplate, starterMain]) fs.cpSync(staged, dir, { recursive: true });
-    setMarker(starterDb, 'A');
+    // Placed in the copy's folder, as an install does: the first launch takes
+    // it into the store.
+    setMarker(path.join(starterMain, 'data.db'), 'A');
     const kitTweak = path.join(
       tweakableKitRoot(KIT_SLUG, process.platform, env, home),
       '.tweakable',

@@ -89,12 +89,13 @@ const WATCHED = ['data.db', 'data.db-wal', 'app-prefs.json'];
  * A cheap "did the data change" token: size + mtime of data.db, its WAL and
  * app-prefs.json, plus the manifest's skipped tables when there are some (a
  * changed list means a new dump). A false "changed" only costs a dump that
- * comes out identical (Git then sees nothing new).
+ * comes out identical (Git then sees nothing new). `dataDir` = where the copy's
+ * data files are (app-data-dir.ts), `appDir` = its app folder (the manifest).
  */
-export function dataFingerprint(appDir: string): string {
+export function dataFingerprint(appDir: string, dataDir: string): string {
   const files = WATCHED.map((f) => {
     try {
-      const st = fs.statSync(path.join(appDir, f));
+      const st = fs.statSync(path.join(dataDir, f));
       return `${f}:${st.size}:${Math.round(st.mtimeMs)}`;
     } catch {
       return `${f}:-`;
@@ -110,6 +111,10 @@ export function dataDumpDirOf(folder: string): string {
 
 export async function syncLinkedData(opts: {
   appDir: string;
+  /**
+   * where the copy's data files are (app-data-dir.ts)
+   */
+  dataDir: string;
   folder: string;
   enabled: boolean;
   lastFingerprint: string | null;
@@ -132,13 +137,13 @@ export async function syncLinkedData(opts: {
     fs.rmSync(out, { recursive: true, force: true });
     return { action: 'removed' };
   }
-  const dbPath = path.join(opts.appDir, 'data.db');
+  const dbPath = path.join(opts.dataDir, 'data.db');
   if (!fs.existsSync(dbPath)) return { action: 'no-db' };
   if (!opts.force) {
     const there = readFolderData(opts.folder);
     if (there && (!there.ok || there.meta.hash !== opts.knownHash)) return { action: 'foreign' };
   }
-  const fingerprint = dataFingerprint(opts.appDir);
+  const fingerprint = dataFingerprint(opts.appDir, opts.dataDir);
   if (
     !opts.force &&
     opts.lastFingerprint === fingerprint &&
@@ -151,7 +156,7 @@ export async function syncLinkedData(opts: {
     const skipTables = manifestSkipTables(readAppManifestSafe(opts.appDir));
     const meta = await writeDataDump(snap, out, {
       ...opts.info,
-      appPrefsPath: path.join(opts.appDir, 'app-prefs.json'),
+      appPrefsPath: path.join(opts.dataDir, 'app-prefs.json'),
       skipTables,
     });
     if (!meta) return { action: 'no-db' };
@@ -180,15 +185,16 @@ export async function syncLinkedData(opts: {
  */
 export function linkedDataPending(opts: {
   appDir: string;
+  dataDir: string;
   folder: string;
   enabled: boolean;
   lastFingerprint: string | null;
   knownHash: string | null;
 }): boolean {
-  if (!opts.enabled || !fs.existsSync(path.join(opts.appDir, 'data.db'))) return false;
+  if (!opts.enabled || !fs.existsSync(path.join(opts.dataDir, 'data.db'))) return false;
   const there = readFolderData(opts.folder);
   if (there && (!there.ok || there.meta.hash !== opts.knownHash)) return false;
-  return !there || opts.lastFingerprint !== dataFingerprint(opts.appDir);
+  return !there || opts.lastFingerprint !== dataFingerprint(opts.appDir, opts.dataDir);
 }
 
 /**
@@ -267,11 +273,11 @@ export interface LocalDataInfo {
 }
 
 /**
- * What this copy's own data.db says about itself (read-only; the app may be
- * running).
+ * What the data.db in `dataDir` (a copy's data folder, or an extracted file's
+ * app/) says about itself (read-only; the app may be running).
  */
-export function localDataInfo(appDir: string): LocalDataInfo {
-  const file = path.join(appDir, 'data.db');
+export function localDataInfo(dataDir: string): LocalDataInfo {
+  const file = path.join(dataDir, 'data.db');
   if (!fs.existsSync(file)) return { exists: false, lastMigrationId: null, createdAt: null };
   let db: BetterSqlite3.Database | null = null;
   try {

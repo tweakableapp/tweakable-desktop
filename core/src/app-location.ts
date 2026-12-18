@@ -5,8 +5,8 @@
 // vs installed mode.
 //
 // The core builds + spawns an app from its SOURCE work tree (framework files +
-// tweakable.json + package.json/lockfile + data.db). Where that tree lives
-// depends on how the core was started:
+// tweakable.json + package.json/lockfile; its data lives apart, in its store -
+// app-data-dir.ts). Where that tree lives depends on how the core was started:
 //
 //   - DEV (an unpackaged core): `KIT_APP_DIR` points at a repo
 //     `app-<framework>/` folder.
@@ -317,10 +317,10 @@ export function tweakableKitUserAppsRoot(
 /**
  * `<dataRoot>/<kitSlug>/apps/<appSlug>/<major>/user-apps/<slug>` - the SOURCE
  * work tree of ONE malleable clone: what the core builds + spawns + the agent
- * reshapes, with its own data.db. `<slug>` is a user-facing slug (stable on
- * rename; the display name lives in core.db). This is the movable, agent-caged
- * tree; the clone's private store (history/dist/scratch) is keyed by the same
- * `<appSlug>/<slug>` under userData (main.ts sets session.appStoreDir).
+ * reshapes. `<slug>` is a user-facing slug (stable on rename; the display name
+ * lives in core.db). This is the movable, agent-caged tree; the clone's private
+ * store (history/dist/scratch, and its DATA - app-data-dir.ts) is keyed by the
+ * same `<appSlug>/<slug>` under userData (main.ts sets session.appStoreDir).
  */
 export function tweakableKitCloneDir(
   kitSlug: string,

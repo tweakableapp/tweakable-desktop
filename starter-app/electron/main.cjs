@@ -18,8 +18,11 @@
 // one-line commands on stdin (listenForCoreCommands) and `[app] ...` marker
 // lines this process prints on stdout.
 // The env variables that wire the backend:
-//   TWEAKABLE_APP_DIR  - the movable app data dir (where data.db lives;
-//                        survives a code apply)
+//   TWEAKABLE_APP_DIR  - the app's data folder (where data.db lives; survives
+//                        a code apply). Since Tweakable 1.7 it is kept by the
+//                        core, outside the app folder the assistant edits.
+//   TWEAKABLE_APP_SOURCE_DIR - the app folder (Tweakable 1.7+; earlier cores
+//                        kept the data in it, so TWEAKABLE_APP_DIR was both)
 //   TWEAKABLE_NODE_FILE - the bundled node exec (the musl loader on Linux, node
 //                         itself elsewhere)
 //   TWEAKABLE_NODE_ARGS - JSON array of args before the backend entry (loader
@@ -131,10 +134,10 @@ console.log(`[app] runtime mode: ${RUNTIME_MODE}`);
 console.log('[app] supports: reload-page open-files open-urls reload-done open-system-page');
 
 /**
- * The app's own data dir (movable app folder) - data.db, saved window state,
- * and the app's own preferences (theme/zoom) live here, so they travel with the
- * app and survive a code apply. Falls back to alongside the code when run
- * standalone.
+ * The app's own data folder - data.db, saved window state, and the app's own
+ * preferences (theme/zoom) live here, so they survive a code apply. Set by the
+ * core (outside the app folder since Tweakable 1.7: the assistant reshapes the
+ * code, never the data); alongside the code when run standalone.
  */
 const DATA_DIR = process.env.TWEAKABLE_APP_DIR || DIST_ROOT;
 const WINDOW_STATE_FILE = path.join(DATA_DIR, 'window-state.json');
@@ -684,7 +687,7 @@ function spawnBackend() {
     ...inv.extraEnv,
     HOST: '127.0.0.1',
     PORT: String(backendPort),
-    // The backend's db.ts reads this to place data.db in the movable app
+    // The backend's db.ts reads this to place data.db in the app's data
     // folder.
     TWEAKABLE_APP_DIR: DATA_DIR,
     // Tell the parent-death watchdog (backend-guard.cjs, preloaded below) WHICH
@@ -2692,7 +2695,10 @@ function registerIpc() {
     fileExtensions: Array.isArray(manifest.fileExtensions)
       ? manifest.fileExtensions.filter((x) => typeof x === 'string')
       : [],
-    appDir: DATA_DIR,
+    // The app folder, and where its data is: the same folder before
+    // Tweakable 1.7 (no TWEAKABLE_APP_SOURCE_DIR then).
+    appDir: process.env.TWEAKABLE_APP_SOURCE_DIR || DATA_DIR,
+    dataDir: DATA_DIR,
     electron: process.versions.electron ?? null,
     chrome: process.versions.chrome ?? null,
     node: process.versions.node ?? null,

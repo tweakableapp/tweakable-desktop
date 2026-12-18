@@ -324,14 +324,24 @@ export function claudeCodeApplyModeUpdate(mode: ApplyMode): string {
   );
 }
 
+/**
+ * The instruction blocks of the core's own commands on a terminal agent's
+ * PATH, each '' (or left out) when its command is not offered: `repro` = the
+ * throwaway app copy (app-repro.ts reproPrompt, where the copy can run), `data`
+ * = what it may ask about the app's data (data-request.ts dataPrompt, an app
+ * with a database).
+ */
+export interface AgentCommandBlocks {
+  repro?: string;
+  data?: string;
+}
+
 export function buildClaudeCodePrompt(
   appDir: string,
   applyMode: ApplyMode,
   grants: string[],
   appLogFile = '',
-  // The `tweakable-repro` block (app-repro.ts reproPrompt), '' when the copy
-  // cannot run here.
-  repro = '',
+  commands: AgentCommandBlocks = {},
 ): string {
   return claudeCodeSystemPrompt({
     builtIn: readClaudeCodeInstructions(),
@@ -339,7 +349,8 @@ export function buildClaudeCodePrompt(
     audience: techLevelPrompt(readConfig().assistantTechLevel),
     shared: sharedFoldersPrompt(grants),
     appLog: appLogPrompt(appLogFile),
-    repro,
+    repro: commands.repro,
+    data: commands.data,
     appInstructions: readAppInstructionsForPrompt(appDir, grants, os.homedir()).text,
   });
 }
@@ -358,7 +369,7 @@ export function buildCodexPrompt(
   applyMode: ApplyMode,
   grants: string[],
   appLogFile = '',
-  repro = '',
+  commands: AgentCommandBlocks = {},
   builtIn: string = readCodexInstructions(),
 ): string {
   const { imports } = readAppInstructionsForPrompt(appDir, grants, os.homedir());
@@ -368,7 +379,8 @@ export function buildCodexPrompt(
     audience: techLevelPrompt(readConfig().assistantTechLevel),
     shared: sharedFoldersPrompt(grants),
     appLog: appLogPrompt(appLogFile),
-    repro,
+    repro: commands.repro,
+    data: commands.data,
     appInstructions: imports.length
       ? "Its `@<path>` lines, which you don't load yourself, import these files:\n\n" +
         imports.join('\n\n')
@@ -388,9 +400,9 @@ export function buildGrokPrompt(
   applyMode: ApplyMode,
   grants: string[],
   appLogFile = '',
-  repro = '',
+  commands: AgentCommandBlocks = {},
 ): string {
-  return buildCodexPrompt(appDir, applyMode, grants, appLogFile, repro, readGrokInstructions());
+  return buildCodexPrompt(appDir, applyMode, grants, appLogFile, commands, readGrokInstructions());
 }
 
 /**
@@ -410,7 +422,7 @@ export function buildAntigravityRules(
   applyMode: ApplyMode,
   grants: string[],
   appLogFile = '',
-  repro = '',
+  commands: AgentCommandBlocks = {},
 ): { contract: string; session: AntigravitySessionRules } {
   const contract = readAntigravityInstructions();
   const { imports } = readAppInstructionsForPrompt(appDir, grants, os.homedir());
@@ -421,7 +433,8 @@ export function buildAntigravityRules(
       antigravityAppInstructionsNote(readAppInstructions(appDir)),
       sharedFoldersPrompt(grants),
       appLogPrompt(appLogFile),
-      repro,
+      commands.data ?? '',
+      commands.repro ?? '',
     ],
     imports,
     antigravitySessionRulesMaxBytes(Buffer.byteLength(contract, 'utf8')),
@@ -868,6 +881,16 @@ export function startChat(
       signal?: AbortSignal,
     ) => Promise<{ ok: boolean; text: string; png?: Buffer }>;
     /**
+     * What the agent may ask about the app's data, and the changes to it it may
+     * propose to the user (main.ts -> data-request-flow.ts). When present - the
+     * app has a database - a `data_request` tool is added. It never changes the
+     * app's files, so no live-reload.
+     */
+    dataRequest?: (
+      input: Record<string, unknown>,
+      signal?: AbortSignal,
+    ) => Promise<{ ok: boolean; text: string }>;
+    /**
      * The app's current apply mode (main.ts). Injected into the system prompt
      * so the model phrases its closing message correctly: in manual mode a
      * finished edit is only pending (waiting for Apply), not live. Omitted ->
@@ -985,6 +1008,7 @@ export function startChat(
           repro: opts.repro
             ? { run: opts.repro, images: toolResultImages(call.provider) }
             : undefined,
+          dataRequest: opts.dataRequest,
           uploads: opts.uploadsDir ? { dir: opts.uploadsDir, names: staged.names } : undefined,
         }).map((spec) => [
           spec.name,

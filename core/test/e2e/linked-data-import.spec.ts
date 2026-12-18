@@ -33,8 +33,8 @@ import {
   visibleWindowCount,
   poll,
   closeCore,
-  stagedAppDir,
   devProSerial,
+  dataDirFor,
 } from './core-harness';
 import { findGit, macDeveloperDir } from '../../src/linked-git';
 
@@ -120,7 +120,7 @@ test('Import offers the folder data: replace now, with an Apply, dropped on disc
   try {
     expect(await out.sawMarker('[app] window shown', 90_000), out.dump()).toBe(true);
     userData = await app.evaluate(({ app: a }) => a.getPath('userData'));
-    const dbFile = path.join(stagedAppDir(home), 'data.db');
+    const dbFile = path.join(dataDirFor(userData), 'data.db');
     setMarker(dbFile, 'mine');
 
     const conn = await connectAppPage(debugPort);
@@ -156,7 +156,12 @@ test('Import offers the folder data: replace now, with an Apply, dropped on disc
     const dataRow = a.locator('.a-field', { hasText: 'Commit the data too' });
     await dataRow.locator('.switch').click();
     await dataRow.getByRole('button', { name: 'Write data now' }).click();
-    await expect(a.getByText(/Data written to tweakable-data\//)).toBeVisible({ timeout: 15_000 });
+    // The toast holds its text twice (the title + the screen reader's region).
+    await expect(
+      a.locator('.tst-title', { hasText: /Data written to tweakable-data\// }),
+    ).toBeVisible({
+      timeout: 15_000,
+    });
     await openDialog();
     await dlg.locator('textarea').fill('First version');
     await dlg.getByRole('button', { name: 'Commit', exact: true }).click();

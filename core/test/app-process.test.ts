@@ -152,6 +152,8 @@ if (MODE === 'draft') {
   setTimeout(() => process.stdout.write('ense {"x":10,"y":20,"width":800,"height":600}\\n[stub] after\\n'), 100);
 } else {
   console.log('[stub] default lang=' + process.env.TWEAKABLE_DEFAULT_LANG);
+  console.log('[stub] data dir=' + process.env.TWEAKABLE_APP_DIR);
+  console.log('[stub] source dir=' + process.env.TWEAKABLE_APP_SOURCE_DIR);
   console.log('[stub] start hidden=' + (process.env.TWEAKABLE_START_HIDDEN || ''));
   if (MODE === 'supports') console.log('[app] supports: reload-page open-files');
   if (MODE === 'reload-done' || MODE === 'reload-done-mute') {
@@ -254,6 +256,7 @@ function collector() {
     packaged: false,
     distDir,
     dataDir: distDir,
+    sourceDir: distDir,
     nodeFile: 'node',
     nodeArgs: [],
     nodeEnv: {},
@@ -691,6 +694,22 @@ test('restart() respawns the app (a fresh window-shown) and is not reported as a
   await app.restart();
   await c.waitFor(() => c.state.windowShownCount >= 2);
   assert.equal(c.state.exits.length, 0, 'an intentional restart must not fire onExit');
+  await app.stop();
+});
+
+// The app's data folder is NOT its app folder (app-data-dir.ts): the app gets
+// the data folder as TWEAKABLE_APP_DIR (where every app looks for data.db) and
+// the work tree as TWEAKABLE_APP_SOURCE_DIR.
+test('passes the data folder as TWEAKABLE_APP_DIR and the app folder as TWEAKABLE_APP_SOURCE_DIR', async (t) => {
+  const line = (logs: string[], start: string) =>
+    logs.flatMap((m) => m.split('\n')).find((l) => l.startsWith(start));
+  const c = collector();
+  const dataDir = path.join(os.tmpdir(), 'tw-store', 'data');
+  const sourceDir = path.join(os.tmpdir(), 'tw-user-apps', 'main');
+  const app = supervise(t, c.deps(makeStub(t, 'alive'), { dataDir, sourceDir }));
+  await c.waitFor(() => !!line(c.logs, '[stub] source dir='));
+  assert.equal(line(c.logs, '[stub] data dir='), `[stub] data dir=${dataDir}`);
+  assert.equal(line(c.logs, '[stub] source dir='), `[stub] source dir=${sourceDir}`);
   await app.stop();
 });
 

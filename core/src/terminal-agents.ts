@@ -51,6 +51,7 @@ import {
 } from './agent-updates';
 import { tweakableDataRoot } from './app-location';
 import { REPRO_CLI_NAME, reproPrompt } from './app-repro';
+import { DATA_CLI_NAME, dataPrompt } from './data-request';
 import {
   buildAntigravityRules,
   buildClaudeCodePrompt,
@@ -1570,27 +1571,31 @@ export function getAgentHooks(): Promise<AgentHookSetup | null> {
       // (native/node-execpath-preload.cjs). The launchers run in the cage, as
       // Claude Code does.
       const childEnv = execPathEnv(rt, INSTALL_DIR, path.join(binDir, 'node'));
+      // One command on the agents' PATH: a .cmd on Windows (found through
+      // PATHEXT), an executable script elsewhere.
+      const writeLauncher = (name: string, inv: Parameters<typeof launcherScript>[0]): void => {
+        if (win) fs.writeFileSync(path.join(binDir, `${name}.cmd`), cmdLauncherScript(inv));
+        else fs.writeFileSync(path.join(binDir, name), launcherScript(inv), { mode: 0o755 });
+      };
       for (const program of win ? ['npm', 'npx'] : ['node', 'npm', 'npx']) {
         const base = nodeInvocation(rt, program);
         if (!base) continue;
-        const inv = { ...base, env: { ...base.env, ...childEnv } };
-        if (win) fs.writeFileSync(path.join(binDir, `${program}.cmd`), cmdLauncherScript(inv));
-        else fs.writeFileSync(path.join(binDir, program), launcherScript(inv), { mode: 0o755 });
+        writeLauncher(program, { ...base, env: { ...base.env, ...childEnv } });
       }
       // `tweakable-repro`: the throwaway app copy's command (repro-cli.ts over
       // this hook channel).
-      // Only where the copy can run (Linux, macOS, Windows - a .cmd there,
-      // found through PATHEXT); the agents' prompt names it only then too
-      // (reproAvailable), so an agent is never told about a command that is not
-      // on its PATH.
+      // Only where the copy can run (Linux, macOS, Windows); the agents' prompt
+      // names it only then too (reproAvailable), so an agent is never told
+      // about a command that is not on its PATH.
       if (process.platform === 'linux' || process.platform === 'darwin' || win) {
         const reproScript = asarUnpackedPath(path.join(__dirname, 'repro-cli.js'));
-        const inv = { ...node, prefixArgs: [...node.prefixArgs, reproScript] };
-        if (win)
-          fs.writeFileSync(path.join(binDir, `${REPRO_CLI_NAME}.cmd`), cmdLauncherScript(inv));
-        else
-          fs.writeFileSync(path.join(binDir, REPRO_CLI_NAME), launcherScript(inv), { mode: 0o755 });
+        writeLauncher(REPRO_CLI_NAME, { ...node, prefixArgs: [...node.prefixArgs, reproScript] });
       }
+      // `tweakable-data`: what the agent may ask about the app's data, which
+      // its cage cannot open (data-cli.ts over this hook channel). Their prompt
+      // names it only for an app that has a database.
+      const dataScript = asarUnpackedPath(path.join(__dirname, 'data-cli.js'));
+      writeLauncher(DATA_CLI_NAME, { ...node, prefixArgs: [...node.prefixArgs, dataScript] });
       // Its $BROWSER (the cage cannot start the user's browser): asks the core
       // over the hook channel.
       // Windows: an .exe (Claude Code cannot start a batch file from the
@@ -2646,21 +2651,26 @@ export interface TerminalStart {
   resume: boolean;
   uploadsDir: string;
   reproAvailable: boolean;
+  /**
+   * The app has a database: the agent is told about `tweakable-data`.
+   */
+  dataAvailable: boolean;
 }
 
 /**
  * What every agent's instructions are built from (assistant.ts
  * buildClaudeCodePrompt and its siblings): the app folder, the apply mode, the
- * shared folders, the app log, and the app copy's part when `withRepro`
- * (app-repro.ts reproPrompt).
+ * shared folders, the app log, and the core's commands - the app copy's part
+ * when `withRepro` (app-repro.ts reproPrompt), the data requests' when
+ * `withData` (data-request.ts dataPrompt).
  */
-function instructionArgs(withRepro: boolean) {
+function instructionArgs(withRepro: boolean, withData: boolean) {
   return [
     session.appDir,
     session.applyMode,
     session.activeScope?.grants ?? [],
     appLogFile(),
-    reproPrompt(withRepro),
+    { repro: reproPrompt(withRepro), data: dataPrompt(withData) },
   ] as const;
 }
 
@@ -2680,6 +2690,7 @@ function prepareClaudeStart(start: TerminalStart): string[] {
     resume,
     uploadsDir,
     reproAvailable,
+    dataAvailable,
   } = start;
   // The pasted / dropped files + the run scratch (the repro screenshots,
   // the app log): both read without its "allow?" prompt (--add-dir).
@@ -2702,7 +2713,7 @@ function prepareClaudeStart(start: TerminalStart): string[] {
   const appendFile = path.join(configDir, CLAUDE_APPEND_PROMPT_FILENAME);
   fs.writeFileSync(
     appendFile,
-    buildClaudeCodePrompt(...instructionArgs(reproAvailable && !!hooks)),
+    buildClaudeCodePrompt(...instructionArgs(reproAvailable && !!hooks, dataAvailable && !!hooks)),
   );
   return claudeLaunchArgs({
     settingsFile: hooks?.claudeSettingsFile ?? null,
@@ -2720,7 +2731,8 @@ function prepareClaudeStart(start: TerminalStart): string[] {
  * our instructions as its developer instructions (codex.ts codexLaunchArgs).
  */
 function prepareCodexStart(start: TerminalStart): string[] {
-  const { configDir, hooks, trustFrom, model, effort, resume, reproAvailable } = start;
+  const { configDir, hooks, trustFrom, model, effort, resume, reproAvailable, dataAvailable } =
+    start;
   // Its config file gets what Codex reads nowhere else: the app folder
   // trusted (codex.ts codexConfigWithDefaults - only added when missing).
   // (None yet: its first start. The agent can write this folder: a link
@@ -2734,7 +2746,9 @@ function prepareCodexStart(start: TerminalStart): string[] {
   // overrides (codex.ts codexLaunchArgs).
   return codexLaunchArgs({
     hookCommand: hooks?.posixHookCommand ?? null,
-    instructions: buildCodexPrompt(...instructionArgs(reproAvailable && !!hooks)),
+    instructions: buildCodexPrompt(
+      ...instructionArgs(reproAvailable && !!hooks, dataAvailable && !!hooks),
+    ),
     model,
     effort,
     resume,
@@ -2746,7 +2760,8 @@ function prepareCodexStart(start: TerminalStart): string[] {
  * its argv - our rules added with --rules (grok.ts grokLaunchArgs).
  */
 function prepareGrokStart(start: TerminalStart): string[] {
-  const { configDir, hooks, trustFrom, model, effort, resume, reproAvailable } = start;
+  const { configDir, hooks, trustFrom, model, effort, resume, reproAvailable, dataAvailable } =
+    start;
   // Grok loads hooks only from files: ours is rewritten at every start
   // (grok.ts writeGrokHookFile); without the hook channel, no stale one is
   // left to run. Its HOME of its own (grok.ts grokUserHome) must exist at
@@ -2762,7 +2777,9 @@ function prepareGrokStart(start: TerminalStart): string[] {
   // AGENTS.md itself), its off switches + the removed tools as flags
   // (grok.ts grokLaunchArgs).
   return grokLaunchArgs({
-    instructions: buildGrokPrompt(...instructionArgs(reproAvailable && !!hooks)),
+    instructions: buildGrokPrompt(
+      ...instructionArgs(reproAvailable && !!hooks, dataAvailable && !!hooks),
+    ),
     model,
     effort,
     resume,
@@ -2778,7 +2795,8 @@ function prepareGrokStart(start: TerminalStart): string[] {
  * antigravityLaunchArgs).
  */
 function prepareAntigravityStart(start: TerminalStart): string[] {
-  const { configDir, hooks, trustFrom, model, effort, resume, reproAvailable } = start;
+  const { configDir, hooks, trustFrom, model, effort, resume, reproAvailable, dataAvailable } =
+    start;
   // Antigravity loads its hooks, its MCP servers and its rules only from
   // files in its home: ours are rewritten at every start (antigravity.ts).
   // It does not start without the hook channel: our hook is what answers
@@ -2801,7 +2819,7 @@ function prepareAntigravityStart(start: TerminalStart): string[] {
   // Our instructions as its two global rules files (it has no flag for
   // them, and reads the app's AGENTS.md itself), fitted to the sizes it
   // cuts at without a word (assistant.ts buildAntigravityRules).
-  const rules = buildAntigravityRules(...instructionArgs(reproAvailable));
+  const rules = buildAntigravityRules(...instructionArgs(reproAvailable, dataAvailable));
   writeAntigravityRulesFile(configDir, rules.contract);
   writeAntigravitySessionRulesFile(configDir, rules.session.text);
   if (Buffer.byteLength(rules.contract, 'utf8') > ANTIGRAVITY_RULES_FILE_MAX_BYTES) {

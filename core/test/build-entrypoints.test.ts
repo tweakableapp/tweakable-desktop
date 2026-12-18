@@ -81,10 +81,11 @@ test('every local module the core imports at run time is a build entry point', (
 
 /**
  * The programs the bundled PLAIN node runs from app.asar.unpacked (the terminal
- * hook, `tweakable-repro`, the copy's work-tree reader) cannot read inside
- * app.asar, so every local module they load at run time must be unpacked too -
- * else the packaged core fails with "Cannot find module './<name>'"
- * (tree-copy.js's './error-text' did, and the repro copy could not start).
+ * hook, `tweakable-repro`, `tweakable-data`, the copy's work-tree reader)
+ * cannot read inside app.asar, so every local module they load at run time must
+ * be unpacked too - else the packaged core fails with "Cannot find module
+ * './<name>'" (tree-copy.js's './error-text' did, and the repro copy could not
+ * start).
  * Every list of them must hold that whole closure, and the lists must agree.
  */
 function unpackedProgramLists(): Map<string, string[]> {
@@ -138,7 +139,14 @@ test('every list of the unpacked programs holds every local module they load at 
     'linux + mac blocks, the Windows template, the mac + Windows build checks',
   );
   const reference = lists.get('electron-builder.yml linux.asarUnpack')!;
-  for (const must of ['claude-hook', 'antigravity-mcp', 'repro-cli', 'repro-tree-reader'])
+  for (const must of [
+    'claude-hook',
+    'antigravity-mcp',
+    'repro-cli',
+    'data-cli',
+    'data-change-runner',
+    'repro-tree-reader',
+  ])
     assert.ok(reference.includes(must), `${must}.js is unpacked`);
   for (const [where, names] of lists) {
     const closure = new Set<string>();

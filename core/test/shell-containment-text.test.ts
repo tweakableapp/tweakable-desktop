@@ -39,6 +39,14 @@ test('folderProblemText: the path problems', () => {
   assert.equal(folderProblemText(en, { reason: 'not-absolute' }), 'Choose a full folder path.');
   assert.match(folderProblemText(en, { reason: 'whole-drive' }), /^A whole drive can’t be shared/);
   assert.match(folderProblemText(fr, { reason: 'missing' }), /^Ce dossier est introuvable/);
+  assert.match(
+    folderProblemText(en, { reason: 'data-dump' }),
+    /holds a copy of an app’s data \(a tweakable-data folder.*the assistant has no access to your data/,
+  );
+  assert.match(
+    folderProblemText(fr, { reason: 'data-dump' }),
+    /copie des données d’une application.*« Valider aussi les données »/,
+  );
 });
 
 test('folderProblemText: the very folder Tweakable keeps to itself, each named', () => {

@@ -240,7 +240,7 @@ export function linkedFolderState(): LinkedFolderState {
     pending: session.pendingApply,
     pro: proFeatureUnlocked('git'),
     commitData: rec?.commitData ?? false,
-    hasDataDb: fs.existsSync(path.join(session.appDir, 'data.db')),
+    hasDataDb: fs.existsSync(path.join(session.dataDir, 'data.db')),
     dataWrittenAt: rec?.dataWrittenAt ?? null,
     dataSkipTables: manifestSkipTables(readAppManifestSafe(session.appDir)),
   };
@@ -538,6 +538,7 @@ async function linkedDataSync(
   try {
     const res = await syncLinkedData({
       appDir: session.appDir,
+      dataDir: session.dataDir,
       folder,
       enabled: rec.commitData,
       lastFingerprint: rec.dataFingerprint,
@@ -909,7 +910,7 @@ function linkedFolderIncomingData(folder: string, codeIncoming: boolean): Incomi
   const plan = planDataImport({
     meta: fd.meta,
     knownHash,
-    local: localDataInfo(session.appDir),
+    local: localDataInfo(session.dataDir),
     codeIncoming,
   });
   return {
@@ -1010,6 +1011,7 @@ function linkedDataPendingNow(folder: string): boolean {
   if (!rec) return false;
   return linkedDataPending({
     appDir: session.appDir,
+    dataDir: session.dataDir,
     folder,
     enabled: rec.commitData,
     lastFingerprint: rec.dataFingerprint,

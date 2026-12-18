@@ -118,6 +118,8 @@ const UNPACKED_PROGRAMS = [
   'claude-hook.js',
   'antigravity-mcp.js',
   'repro-cli.js',
+  'data-cli.js',
+  'data-change-runner.js',
   'repro-tree-reader.js',
   'tree-copy.js',
   'error-text.js',

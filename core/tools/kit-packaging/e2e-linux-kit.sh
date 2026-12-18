@@ -252,6 +252,13 @@ if [[ "$do_launch" == 1 ]]; then
     "$(grep -q 'run-app mode: loading app main' "$LAUNCH_LOG" && echo 1)"
   check "the app actually came up (backend listening / window shown)" \
     "$(grep -Eq 'backend listening|window shown|Listening on http' "$LAUNCH_LOG" && echo 1)"
+  # The app's data: kept in the core's store, never in the folder the assistant edits.
+  # The core logs the folder it uses (`[core] launch: dataDir=<folder> (<status>)`).
+  DATA_DIR="$APP_STORE/user-apps/$INITIAL_SLUG/data"
+  check "the core keeps the app's data in its store (user-apps/$INITIAL_SLUG/data)" \
+    "$(grep -aFq "launch: dataDir=$DATA_DIR (" "$LAUNCH_LOG" && echo 1)"
+  check "the app's data.db is there, and not in the app folder" \
+    "$([[ -f "$DATA_DIR/data.db" && ! -e "$CLONE_DIR/data.db" ]] && echo 1)"
   # Guard against a packaged-spawn recursion: the core must build the app ONCE, not in a loop.
   check "NO core-spawn recursion (app builds once, not a runaway loop)" \
     "$([ "$(grep -ac 'building app in dist tree' "$LAUNCH_LOG")" -le 2 ] && echo 1)"
@@ -352,6 +359,41 @@ check "the app copy's programs are unpacked (repro-cli.js, repro-tree-reader.js,
   "$(d="$CORE_ROOT/release/linux-unpacked/resources/app.asar.unpacked/dist"
     [ -f "$d/repro-cli.js" ] && [ -f "$d/repro-tree-reader.js" ] && [ -f "$d/tree-copy.js" ] &&
     [ -f "$d/error-text.js" ] && echo 1)"
+check "the data request programs are unpacked (data-cli.js, data-change-runner.js)" \
+  "$(d="$CORE_ROOT/release/linux-unpacked/resources/app.asar.unpacked/dist"
+    [ -f "$d/data-cli.js" ] && [ -f "$d/data-change-runner.js" ] && echo 1)"
+# The data request's runner, RUN as the core runs it: the packaged copy, on the bundled node (through its
+# loader). The unit tests run it on the test's own node, so only this proves the pair that ships.
+NODE_BIN="$CORE_ROOT/release/linux-unpacked/resources/native/node/linux-$(uname -m)/bin"
+RUNNER="$CORE_ROOT/release/linux-unpacked/resources/app.asar.unpacked/dist/data-change-runner.js"
+bundled_node() {
+  OPENSSL_CONF="$NODE_BIN/openssl.cnf" "$NODE_BIN"/ld-musl-*.so.1 --library-path "$NODE_BIN" "$NODE_BIN/node" "$@"
+}
+RUN_DIR="$WORK/runner"; mkdir -p "$RUN_DIR"
+bundled_node -e '
+  const { DatabaseSync } = require("node:sqlite");
+  const db = new DatabaseSync(process.argv[1]);
+  db.exec("CREATE TABLE notes (id INTEGER PRIMARY KEY, title TEXT)");
+  db.prepare("INSERT INTO notes (title) VALUES (?), (?)").run("one", "two");
+  db.close();
+' "$RUN_DIR/data.db" >"$RUN_DIR/make.log" 2>&1
+cp "$RUN_DIR/data.db" "$RUN_DIR/before.db"
+printf '{"dbPath":"%s","beforePath":"%s","statements":["UPDATE notes SET title = '"'"'uno'"'"' WHERE id = 1","DELETE FROM notes WHERE id = 2"]}' \
+  "$RUN_DIR/data.db" "$RUN_DIR/before.db" | bundled_node "$RUNNER" >"$RUN_DIR/change.json" 2>"$RUN_DIR/change.err"
+check "the packaged runner changes a database on the bundled node (1 row changed, 1 deleted)" \
+  "$(node -e '
+    const o = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+    const t = o.ok && o.tables.length === 1 ? o.tables[0] : null;
+    process.exit(t && t.table === "notes" && t.changed === 1 && t.deleted === 1 && t.added === 0 ? 0 : 1);
+  ' "$RUN_DIR/change.json" 2>/dev/null && echo 1)"
+printf '{"kind":"read","dbPath":"%s","sql":"SELECT title FROM notes","maxRows":200,"maxBytes":262144,"maxText":2000,"countUpTo":10000}' \
+  "$RUN_DIR/before.db" | bundled_node "$RUNNER" >"$RUN_DIR/read.json" 2>"$RUN_DIR/read.err"
+check "the packaged runner reads a database on the bundled node (the 2 rows of the copy)" \
+  "$(node -e '
+    const o = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+    process.exit(o.ok && o.total === 2 && o.rows.length === 2 && o.rows[0][0] === "one" ? 0 : 1);
+  ' "$RUN_DIR/read.json" 2>/dev/null && echo 1)"
+if [[ $fail -gt 0 ]]; then head -c 600 "$RUN_DIR"/*.json "$RUN_DIR"/*.err "$RUN_DIR"/make.log 2>/dev/null | sed 's/^/    /'; fi
 
 # ---------------------------------------------------------------------------------------------------
 section "H. Uninstall via the PLACED uninstaller (no download needed): core + launchers + starter template gone, clones ALWAYS KEPT"

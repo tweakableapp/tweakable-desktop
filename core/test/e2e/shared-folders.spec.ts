@@ -46,6 +46,9 @@ test('settings: Extended shares read-only folders through a guarded, restart-app
   const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tw-shared-folders-e2e-')));
   const project = path.join(home, 'projects', 'old-app');
   fs.mkdirSync(project, { recursive: true });
+  const clone = path.join(home, 'clones', 'my-app');
+  fs.mkdirSync(path.join(clone, 'tweakable-data'), { recursive: true });
+  fs.writeFileSync(path.join(clone, 'tweakable-data', 'meta.json'), '{}');
   const debugPort = await freePort();
   const app: ElectronApplication = await launchCore(home, {
     debugPort,
@@ -92,7 +95,27 @@ test('settings: Extended shares read-only folders through a guarded, restart-app
     // ---- A refused folder: the home folder contains Tweakable's private data
     await nextPick(home);
     await shareBtn.click();
-    await expect(a.getByText(/This folder contains Tweakable’s private data/)).toBeVisible();
+    await expect(
+      a.locator('.a-toast', { hasText: /This folder contains Tweakable’s private data/ }),
+    ).toBeVisible();
+    await expect(a.locator('.a-host-name')).toHaveCount(0);
+
+    // ---- A refused folder: it holds a copy of an app's data (a clone of a
+    //      linked repository, with its tweakable-data/), at its root or in a
+    //      folder directly under it
+    const dumpRefusal = a.locator('.a-toast', {
+      hasText: /This folder holds a copy of an app’s data/,
+    });
+    await nextPick(path.dirname(clone));
+    await shareBtn.click();
+    await expect(dumpRefusal).toBeVisible();
+    await expect(a.locator('.a-host-name')).toHaveCount(0);
+    // An error stays until closed: close it, so the second try's is a new one.
+    await dumpRefusal.locator('.tst-close').click();
+    await expect(dumpRefusal).toHaveCount(0);
+    await nextPick(clone);
+    await shareBtn.click();
+    await expect(dumpRefusal).toBeVisible();
     await expect(a.locator('.a-host-name')).toHaveCount(0);
 
     // ---- An accepted folder: added to the draft, waiting for a restart ----
@@ -142,9 +165,10 @@ test('settings: Extended shares read-only folders through a guarded, restart-app
 
     // ---- The save IPC is authoritative: the protected folder is dropped, the
     //      project kept
-    const saved = await a.evaluate(([h, p]) => window.shell.setSharedFolders([h, p]), [
+    const saved = await a.evaluate(([h, p, c]) => window.shell.setSharedFolders([h, p, c]), [
       home,
       project,
+      clone,
     ] as const);
     expect(saved.sharedFolders).toEqual([project]);
     const info = await a.evaluate(() => window.shell.getContainment());

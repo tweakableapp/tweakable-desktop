@@ -56,7 +56,9 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import type { SnapshotDb } from './app-data-dir';
 import type { ContainmentScope } from './containment';
+import { APP_DATA_FILES, DB_SIDECARS } from './data-replace';
 import { AGENT_LINUX_SYSTEM_READ, AGENT_LINUX_SYSTEM_READ_IF_DIR } from './agent-cli';
 import { CAGED_REALPATH_FLAGS } from './node-runtime';
 import { proxyEnvAtPort } from './claude-code';
@@ -142,10 +144,16 @@ export const REPRO_START_TIMEOUT_MS = 150_000;
 export const REPRO_ACTION_TIMEOUT_MS = 20_000;
 export const REPRO_WAIT_MAX_MS = 30_000;
 /**
- * What a copy may hold (the work tree + its data; the dependencies come on
- * top).
+ * What a copy may hold (the work tree; its data, when the user allows a copy
+ * of it, has the same cap on its own; the dependencies come on top).
  */
 export const REPRO_MAX_COPY_BYTES = 1024 * 1024 * 1024;
+/**
+ * The answer to a start with `data: "copy"` the user said no to.
+ */
+export const DATA_COPY_REFUSED =
+  'The user did not allow a copy of their data for this start. Do not ask again for the same thing: start with data "empty" (a first launch) and enter what the reproduction needs yourself, in the copy. If the bug needs the user\'s real data, tell them so and let them decide.';
+
 export const REPRO_MAX_COPY_FILES = 100_000;
 /**
  * The work tree's caged copy (its reader is killed past this).
@@ -180,6 +188,58 @@ export const REPRO_SKIP_DIRS: ReadonlySet<string> = new Set([
   '.playwright',
 ]);
 
+// ---- A copy of the app's data, for a start the user allowed
+
+function plainFileSize(file: string): number | null {
+  try {
+    const st = fs.lstatSync(file);
+    return st.isFile() ? st.size : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Why the data in `dataDir` is too big for a copy, or null. A copy holds what
+ * an export carries (data-replace.ts APP_DATA_FILES); the window geometry
+ * stays per window.
+ */
+export function dataCopyTooBig(dataDir: string): string | null {
+  let bytes = 0;
+  for (const f of APP_DATA_FILES) bytes += plainFileSize(path.join(dataDir, f)) ?? 0;
+  bytes += plainFileSize(path.join(dataDir, 'data.db-wal')) ?? 0;
+  if (bytes <= REPRO_MAX_COPY_BYTES) return null;
+  return `The app's data is too big for a copy (${Math.round(bytes / (1024 * 1024))} MB, the limit is ${Math.round(REPRO_MAX_COPY_BYTES / (1024 * 1024))} MB). Start with data "empty".`;
+}
+
+/**
+ * Put a copy of the data in `dataDir` into the instance's app folder (its own
+ * data folder): the database through `snapshot` (the user's app may be
+ * running), the app's preferences as a file copy. Returns the files placed.
+ */
+export async function placeDataCopy(
+  dataDir: string,
+  instanceAppDir: string,
+  snapshot: SnapshotDb,
+): Promise<string[]> {
+  const placed: string[] = [];
+  for (const f of APP_DATA_FILES) {
+    const from = path.join(dataDir, f);
+    if (plainFileSize(from) === null) continue;
+    const to = path.join(instanceAppDir, f);
+    // The work tree's copy may hold an entry of that name (a file the agent
+    // made, a link): the user's data replaces the entry itself.
+    fs.rmSync(to, { recursive: true, force: true });
+    if (f === 'data.db') {
+      for (const s of DB_SIDECARS) fs.rmSync(path.join(instanceAppDir, s), { force: true });
+      await snapshot(from, to);
+    } else {
+      fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL);
+    }
+    placed.push(f);
+  }
+  return placed;
+}
 // ---- The request (one shape for the built-in tool and the terminal agents'
 //      CLI)
 
@@ -206,8 +266,9 @@ export type ReproAction = (typeof REPRO_ACTIONS)[number];
 export interface ReproRequest {
   action: ReproAction;
   /**
-   * start: 'copy' = a copy of the app's data (the default), 'empty' = no data
-   * (a first launch).
+   * start: 'empty' = no data, a first launch (the default); 'copy' = a copy of
+   * the app's data, which the user must allow (the agent has no access to the
+   * app's data - app-data-dir.ts).
    */
   data?: 'copy' | 'empty';
   /**
@@ -790,6 +851,21 @@ export interface ReproDeps {
    */
   cageUsable: () => boolean;
   /**
+   * The copy's data folder (app-data-dir.ts: its core-owned store, outside the
+   * agent's cage), or null while the data still sits in the work tree (an
+   * adoption that failed) - it then comes with the work tree's copy, as before.
+   */
+  dataDir: () => string | null;
+  /**
+   * A consistent copy of the database `src` at `dest` (SQLite's backup).
+   */
+  snapshotDb: SnapshotDb;
+  /**
+   * Ask the USER whether this start may run on a copy of the app's data (the
+   * agent will be able to read it through the copy). Only asked when caged.
+   */
+  allowDataCopy: () => Promise<boolean>;
+  /**
    * The `run` tool's egress broker (the app's allow-list), null when none runs.
    */
   broker: () => ReproBroker | null;
@@ -1291,9 +1367,19 @@ export function createReproController(deps: ReproDeps): ReproController {
       return { ok: false, text: 'The sandbox network (the egress broker) is not running.' };
     }
     if (!manifestDevCommand(deps.workTree())) return { ok: false, text: NO_DEV_SERVER };
+    const data = req.data ?? 'empty';
+    // The app's data is not in the work tree (app-data-dir.ts): a copy of it is
+    // the user's to give, asked at each start unless they chose "always" for
+    // this app (never at the Unconfined level, where nothing is kept from the
+    // agent).
+    const dataFrom = data === 'copy' ? deps.dataDir() : null;
+    if (dataFrom) {
+      const tooBig = dataCopyTooBig(dataFrom);
+      if (tooBig) return { ok: false, text: tooBig };
+      if (caged && !(await deps.allowDataCopy())) return { ok: false, text: DATA_COPY_REFUSED };
+    }
     await stopSession('a new copy was started');
     log.length = 0;
-    const data = req.data ?? 'copy';
     let electron: ReproElectron;
     try {
       electron = await deps.electron();
@@ -1342,6 +1428,17 @@ export function createReproController(deps: ReproDeps): ReproController {
     if (!manifestDevCommand(appDir)) {
       await removeInstance(instance);
       return { ok: false, text: NO_DEV_SERVER };
+    }
+    if (dataFrom) {
+      try {
+        const placed = await placeDataCopy(dataFrom, appDir, deps.snapshotDb);
+        addLog(
+          `[repro] a copy of the app's data, allowed by the user: ${placed.join(', ') || 'none yet'}`,
+        );
+      } catch (err) {
+        await removeInstance(instance);
+        return { ok: false, text: `Could not copy the app's data: ${errorText(err)}` };
+      }
     }
     const depsError = await provideDeps(instanceDir, caged ? cageScope : active);
     if (depsError) {
@@ -1923,12 +2020,12 @@ export function reproPrompt(available: boolean): string {
     '# Reproducing a bug yourself',
     '',
     `You can run a THROWAWAY COPY of this app and drive it yourself with the \`${REPRO_CLI_NAME}\` ` +
-      "command (on your PATH): it copies the app's CURRENT files (your pending changes included) and " +
-      "its data, starts the copy in the sandbox, offscreen, and never touches the user's own app, folder " +
-      'or data. Use it when the user reports a bug you cannot see from the code and the log, and to ' +
+      "command (on your PATH): it copies the app's CURRENT files (your pending changes included), " +
+      "starts the copy with NO data in the sandbox, offscreen, and never touches the user's own app, " +
+      'folder or data. Use it when the user reports a bug you cannot see from the code and the log, and to ' +
       'check a fix before you tell the user it works:',
     '',
-    `- \`${REPRO_CLI_NAME} start\` (add \`--data empty\` for a first launch with no data), then`,
+    `- \`${REPRO_CLI_NAME} start\` (no data, like a first launch; \`--data copy\` asks the user for a copy of their data), then`,
     `- \`${REPRO_CLI_NAME} screenshot\` - saves a PNG and prints its path: open that file to SEE the window;`,
     `- \`${REPRO_CLI_NAME} click --text "Save"\` (or \`--selector "#id"\`, or \`--x 120 --y 40\`), ` +
       '`type --value "hello" [--selector ...]`, `press --key Enter` (also `Ctrl+A`, `Escape`, `Tab`...), ' +

@@ -101,6 +101,21 @@ You run in Tweakable's sandbox, on purpose:
   core's `tweakable:*` commands, the backend spawn contract (`TWEAKABLE_NODE_FILE` / `TWEAKABLE_NODE_ARGS` /
   `TWEAKABLE_NODE_ENV` / `TWEAKABLE_APP_DIR`), or the dev-vs-prod branch on `TWEAKABLE_RUNTIME`.
 
+## Where the app's data lives
+
+This folder holds the app's code. What the user enters in the app (its `data.db`, its settings
+files) is kept by Tweakable OUTSIDE it, and your sandbox refuses it: never look for it or reach it
+another way, not through app code either. The app reads its data folder from `TWEAKABLE_APP_DIR`
+(`TWEAKABLE_APP_SOURCE_DIR` = this folder): never make it keep data here. Instead:
+
+- The shape: the app's migrations, and `tweakable-data schema` (see "The app's data" below, there
+  when the app has a database).
+- A change to the shape = a new migration, as the app's AGENTS.md says. A one-off change to THIS
+  user's rows = a `tweakable-data change` in plain words, never code that changes their data once.
+- Rows only when you cannot do without them = a `tweakable-data read`, the narrowest query; the
+  user decides whether you get them.
+- Tests use a throwaway database (`TWEAKABLE_APP_DIR` = a temp folder), never the user's.
+
 ## Files opened with the app ("Open with")
 
 When the user opens files WITH this app (a file manager's "Open with", or this app set as the default
@@ -207,8 +222,11 @@ in which the platform runs things, another part of the app) can stop it at runti
 1. Read the end of the running app's log (its path is under "The running app's log" below): a
    runtime failure usually prints its exact cause there (an error, a refused load, a crash).
 2. When "Reproducing a bug yourself" is in your instructions below: the `tweakable-repro` command
-   runs a THROWAWAY COPY of the app (its current files and a copy of its data) in the sandbox,
-   offscreen, without touching the user's own app, folder or data - start it, take a screenshot and
+   runs a THROWAWAY COPY of the app (its current files, with NO data, like a first launch) in the
+   sandbox, offscreen, without touching the user's own app, folder or data. You have no access to the
+   app's data: enter what the reproduction needs yourself, in the copy; only when the bug cannot be
+   reproduced without the user's real data, `start --data copy` (the user is then asked to allow a
+   copy of their data for that start, and may say no). Start it, take a screenshot and
    open the image to see it, do what the user did, look at the result and at its logs, then stop it.
    - **Reproduce it yourself** when the code and the log do not show you the cause (a wrong line you
      can point to - code that merely looks right is not a cause).

@@ -24,8 +24,9 @@ const TIMEOUT_MS = 200_000;
 const MAX_ANSWER = 4 * 1024 * 1024;
 
 const USAGE = `Usage: tweakable-repro <action> [--name value]...
-Runs and drives a throwaway copy of this app (its current files and a copy of its data), offscreen.
-  start [--data copy|empty]          start a copy (again after a code change)
+Runs and drives a throwaway copy of this app (its current files, no data), offscreen.
+  start [--data empty|copy]          start a copy (again after a code change); empty = a first launch
+                                     (default), copy = a copy of the user's data (the user is asked)
   screenshot [--selector S | --text T]  save a PNG of the window (or of one element) and print its path
   click --text T | --selector S | --x X --y Y [--button right] [--count 2] [--nth N]
   type --value V [--selector S | --text T]   type into the focused element (or click that one first)

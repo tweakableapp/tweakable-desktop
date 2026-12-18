@@ -33,6 +33,7 @@ import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import git from 'isomorphic-git';
 import { NEVER_TRACK, type RepoRef } from './agent-git';
+import { DATA_DUMP_META_FILE } from './data-dump';
 import { errorText } from './error-text';
 import { pruneEmptyParents } from './tree-copy';
 import type { ContextServer } from './context-server';
@@ -108,6 +109,68 @@ export const DATA_DUMP_FOLDER = 'tweakable-data';
 
 export function isDataDumpPath(rel: string): boolean {
   return (rel.split(/[\\/]/)[0] ?? '').toLowerCase() === DATA_DUMP_FOLDER;
+}
+
+/**
+ * How many folders directly under a shared folder are looked into for a dump.
+ */
+const DUMP_SEARCH_MAX_CHILDREN = 2000;
+
+/**
+ * A data dump (a `tweakable-data/` folder holding its meta.json - what tells a
+ * dump from any folder of that name: every row of an app's data, as text) in
+ * or around `dir`, or null. A folder shared with
+ * the assistant must hold none - a linked folder cannot be shared at all, but
+ * a COPY of one can sit anywhere (a second clone of the repository, a folder
+ * that was linked before, a backup). Found: `dir` is a dump or inside one, a
+ * dump at its root, a dump in a folder directly under it (a clone inside a
+ * shared "projects" folder). Not searched deeper (a whole tree walk at every
+ * launch): "Commit the data too" says so in its own words. A link is never
+ * followed: the cage refuses what it points to outside the shared folder.
+ */
+export function dataDumpNear(dir: string): string | null {
+  const isDump = (p: string): boolean => {
+    try {
+      return fs.statSync(path.join(p, DATA_DUMP_META_FILE)).isFile();
+    } catch {
+      return false;
+    }
+  };
+  for (let d = path.resolve(dir); ;) {
+    if (path.basename(d).toLowerCase() === DATA_DUMP_FOLDER && isDump(d)) return d;
+    const up = path.dirname(d);
+    if (up === d) break;
+    d = up;
+  }
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+  const dumpIn = (folder: string, list: fs.Dirent[]): string | null => {
+    for (const e of list) {
+      if (!e.isDirectory() || e.name.toLowerCase() !== DATA_DUMP_FOLDER) continue;
+      const p = path.join(folder, e.name);
+      if (isDump(p)) return p;
+    }
+    return null;
+  };
+  const atRoot = dumpIn(dir, entries);
+  if (atRoot) return atRoot;
+  let looked = 0;
+  for (const e of entries) {
+    if (!e.isDirectory()) continue;
+    if (++looked > DUMP_SEARCH_MAX_CHILDREN) break;
+    const child = path.join(dir, e.name);
+    try {
+      const found = dumpIn(child, fs.readdirSync(child, { withFileTypes: true }));
+      if (found) return found;
+    } catch {
+      /* a folder that cannot be listed: nothing the cage can read either */
+    }
+  }
+  return null;
 }
 
 /**

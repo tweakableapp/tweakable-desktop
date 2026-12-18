@@ -515,6 +515,23 @@ export interface ShellBridge {
   getTypeCheckMode(): Promise<TypeCheckMode>;
   setTypeCheckMode(mode: TypeCheckMode): Promise<TypeCheckMode>;
   /**
+   * "Always allow a copy of my data in the assistant's test copies" (per app,
+   * shell-owned, off by default): the assistant has no access to the app's
+   * data, and its throwaway copy starts on a copy of it only with the user's
+   * yes - asked each time unless this is on. get is read-only; set is
+   * shell-gated in main. Returns the stored value.
+   */
+  getReproDataCopy(): Promise<boolean>;
+  setReproDataCopy(allowed: boolean): Promise<boolean>;
+  /**
+   * What the assistant gets of this app's data WITHOUT asking (per app,
+   * shell-owned, 'ask' by default - data-access.ts). get is read-only; set is
+   * shell-gated in main, and a wider level is confirmed there in a native box.
+   * Returns the stored value: the one before when the user said no.
+   */
+  getDataAccess(): Promise<DataAccessMode>;
+  setDataAccess(mode: DataAccessMode): Promise<DataAccessMode>;
+  /**
    * The app titlebar's "changes to review" pill: open the Review panel.
    */
   onOpenReview(cb: () => void): () => void;
@@ -574,6 +591,28 @@ export interface ShellBridge {
   assistOfficialUpdate(): Promise<OfficialUpdateResult & { brief?: OfficialUpdateBrief }>;
   chooseOfficialUpdate(choices: Record<string, 'mine' | 'new'>): Promise<OfficialUpdateResult>;
   cancelOfficialUpdate(): Promise<void>;
+
+  /**
+   * Data requests (core data-request-flow.ts): the agent cannot open the app's
+   * data, so it proposes a change the USER tries, runs or declines - and can
+   * undo - or asks to see rows, which the user looks at first, then shares or
+   * not. getDataRequests pulls the state on mount, onDataRequests pushes every
+   * change of it. `id` = the request the user is looking at: an action on a
+   * request that is gone answers 'gone'. tryDataRequest also runs a read
+   * request's query on a copy (what the user sees); shareDataRequest gives
+   * those rows to the AI; declineDataRequest = "Don't run" / "Don't share".
+   * Run and Undo stop the app, then start it again. hideDataRequestDone takes
+   * the "data changed" banner away and keeps the Undo (Settings shows it).
+   * All shell-gated: only the user decides.
+   */
+  getDataRequests(): Promise<DataRequestsState>;
+  onDataRequests(cb: (state: DataRequestsState) => void): () => void;
+  tryDataRequest(id: string): Promise<DataRequestActionResult>;
+  runDataRequest(id: string): Promise<DataRequestActionResult>;
+  shareDataRequest(id: string): Promise<DataRequestActionResult>;
+  declineDataRequest(id: string): Promise<DataRequestActionResult>;
+  undoDataRequest(id: string): Promise<DataRequestActionResult>;
+  hideDataRequestDone(id: string): Promise<void>;
 
   /**
    * Change review: the agent's pending (written-but-not-applied) edits, so the
@@ -956,6 +995,159 @@ export interface OfficialUpdateBrief {
 }
 
 /**
+ * A value of the app's data as shown to the user: a long text cut, a blob as
+ * its size.
+ */
+export type DataCell = string | number | null;
+
+/**
+ * One row a data request changes. `before` is null for an added row, `after`
+ * for a deleted one.
+ */
+export interface DataRowSample {
+  kind: 'added' | 'changed' | 'deleted';
+  before: DataCell[] | null;
+  after: DataCell[] | null;
+}
+
+/**
+ * What a data request does to one table (core data-change-runner.ts
+ * TableEffect). `exact` false: a table without row ids - the numbers count
+ * the writes, and there are no samples.
+ */
+export interface DataTableEffect {
+  table: string;
+  added: number;
+  changed: number;
+  deleted: number;
+  exact: boolean;
+  columns: string[];
+  samples: DataRowSample[];
+}
+
+/**
+ * What "Try it" found, on a copy of the data: the rows per table, or why the
+ * request fails.
+ */
+export type DataTryResult = { ok: true; tables: DataTableEffect[] } | { ok: false; error: string };
+
+/**
+ * What a read request's query found, on a copy of the data: the rows the AI
+ * gets if the user shares them, or why the query fails. `total` = the rows it
+ * finds (null = more than the core counts); `cut` = why fewer are kept (the
+ * row cap or the size cap); `textsCut` = a long text was cut.
+ */
+export type DataReadResult =
+  | {
+      ok: true;
+      columns: string[];
+      rows: DataCell[][];
+      total: number | null;
+      cut: 'rows' | 'bytes' | null;
+      textsCut: boolean;
+    }
+  | { ok: false; error: string };
+
+/**
+ * A change an agent proposes, waiting for the user. `title` and `explanation`
+ * are the AI's own words; `sql` is exactly what would run. `busy` = a try or
+ * a run in progress.
+ */
+export interface DataChangePending {
+  kind: 'change';
+  id: string;
+  title: string;
+  explanation: string;
+  sql: string;
+  statements: number;
+  /**
+   * Who asks: "the assistant", "Claude Code"...
+   */
+  agent: string;
+  askedAt: number;
+  tried: DataTryResult | null;
+  busy: 'try' | 'run' | null;
+}
+
+/**
+ * Rows an agent asks to see, waiting for the user: the query runs on a copy
+ * of the data when the user looks (`result`; `busy` = it runs), and the AI
+ * gets those rows only if the user shares them. `title` and `explanation` are
+ * the AI's own words; `sql` is the query exactly.
+ */
+export interface DataReadPending {
+  kind: 'read';
+  id: string;
+  title: string;
+  explanation: string;
+  sql: string;
+  /**
+   * Who asks: "the assistant", "Claude Code"...
+   */
+  agent: string;
+  askedAt: number;
+  result: DataReadResult | null;
+  busy: 'read' | null;
+}
+
+/**
+ * The one data request waiting for the user.
+ */
+export type DataRequestPending = DataChangePending | DataReadPending;
+
+/**
+ * What the assistant gets of the app's data without asking the user
+ * (data-access.ts): nothing, its read requests, or its read and its change
+ * requests.
+ */
+export type DataAccessMode = 'ask' | 'read' | 'all';
+
+/**
+ * The last request that ran, while it can be undone (30 days, or until the
+ * next one runs). `hidden` = the user closed its banner. `auto` = it ran
+ * without asking the user (they allow it for this app); such requests form a
+ * SERIES while the banner stays up: `count` of them (this one + `earlier`, the
+ * oldest first), the first at `firstRanAt`, and the Undo takes them all back.
+ */
+export interface DataChangeDone {
+  id: string;
+  title: string;
+  agent: string;
+  ranAt: number;
+  tables: DataTableEffect[];
+  undoUntil: number;
+  hidden: boolean;
+  auto: boolean;
+  count: number;
+  firstRanAt: number;
+  earlier: DataChangeEarlier[];
+}
+
+/**
+ * An earlier request of a series (DataChangeDone).
+ */
+export interface DataChangeEarlier {
+  title: string;
+  agent: string;
+  ranAt: number;
+  tables: DataTableEffect[];
+}
+
+export interface DataRequestsState {
+  pending: DataRequestPending | null;
+  done: DataChangeDone | null;
+}
+
+/**
+ * What an action on a data request did. Refused: `gone` (that request is no
+ * longer the one waiting / the one to undo), `busy` (a try or a run is in
+ * progress, or the app is being applied), `failed` (`error` = why; nothing
+ * was changed).
+ */
+export type DataRequestActionResult =
+  { ok: true } | { ok: false; reason: 'gone' | 'busy' | 'failed'; error?: string };
+
+/**
  * The app-crash banner state: the app crashed / failed to start. `message` is
  * the plain-language reason; `canRestore` says whether a one-click roll back to
  * the last working version is available (false = the user must fix it via the
@@ -970,7 +1162,8 @@ export type ContainmentLevelId = 'confined' | 'extended' | 'unconfined';
 
 /**
  * Why a folder can't be shared with the assistant (containment.ts
- * grantProblem + 'missing').
+ * grantProblem + 'missing' + 'data-dump': it holds a copy of an app's data,
+ * a `tweakable-data/` folder).
  * One member per reason (not one whose reason is a union): TypeScript narrows
  * by dropping whole members, so the `if (pr.reason === 'missing') return ...`
  * chains in the panel (containment-text.ts) only narrow this way.
@@ -979,6 +1172,7 @@ export type SharedFolderProblem =
   | { reason: 'not-absolute' }
   | { reason: 'whole-drive' }
   | { reason: 'missing' }
+  | { reason: 'data-dump' }
   | {
       reason: 'same' | 'inside' | 'contains';
       what: 'private-data' | 'installed-apps' | 'this-app' | 'linked-folder';

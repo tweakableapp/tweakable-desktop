@@ -1081,6 +1081,11 @@ export function claudeCodeSystemPrompt(parts: {
    * reproPrompt); optional, '' = none.
    */
   repro?: string;
+  /**
+   * The `tweakable-data` block (data-request.ts dataPrompt); optional, '' =
+   * none.
+   */
+  data?: string;
   appInstructions: string;
 }): string {
   const head = [
@@ -1089,6 +1094,7 @@ export function claudeCodeSystemPrompt(parts: {
     parts.audience,
     parts.shared,
     parts.appLog ?? '',
+    parts.data ?? '',
     parts.repro ?? '',
   ]
     .map((p) => p.trim())

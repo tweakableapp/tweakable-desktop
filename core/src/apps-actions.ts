@@ -21,7 +21,9 @@ import {
   tweakableKitUserAppsRoot,
   tweakableKitRoot,
   deriveAppSlug,
+  appStoreDirOf,
 } from './app-location';
+import { resolveAppDataDir } from './app-data-dir';
 import { isShellSender, sendToAssistant } from './assistant-channel';
 import { pickAppCopy, listCloneSlugs } from './clones';
 import { revokeUninstalledWinCageGrants } from './containment-actions';
@@ -199,11 +201,19 @@ async function ensureAppExportId(
 export async function snapshotAppDataDb(srcDbPath: string): Promise<string | null> {
   if (!fs.existsSync(srcDbPath)) return null;
   const dest = path.join(os.tmpdir(), `twk-export-db-${process.pid}-${Date.now()}.db`);
+  await snapshotAppDataDbTo(srcDbPath, dest);
+  return dest;
+}
+
+/**
+ * The same consistent snapshot, written at `dest` (a new file; throws when the
+ * source is missing or is not a database).
+ */
+export async function snapshotAppDataDbTo(srcDbPath: string, dest: string): Promise<void> {
   const src = new BetterSqlite3(srcDbPath, { readonly: true, fileMustExist: true });
   try {
     src.pragma('busy_timeout = 5000'); // wait out a concurrent write rather than failing the export
     await src.backup(dest);
-    return dest;
   } finally {
     src.close();
   }
@@ -275,7 +285,9 @@ export async function exportAppAction(
       context,
       appSlug,
       copy,
-      cloneDir,
+      // Its store once that copy was launched under this Kit, else still its
+      // own folder.
+      resolveAppDataDir(cloneDir, appStoreDirOf(app.getPath('userData'), appSlug, copy)),
       sourceAppDir,
       templateDir,
       includeData,
@@ -288,13 +300,13 @@ export async function exportAppAction(
 
 /**
  * exportAppAction's body, once the source is staged: `sourceAppDir` = the code
- * to pack, `cloneDir` = the copy (its data files + export id).
+ * to pack, `dataDir` = where the copy's data files are (app-data-dir.ts).
  */
 export async function exportAppFrom(
   context: ContextServer,
   appSlug: string,
   copy: string,
-  cloneDir: string,
+  dataDir: string,
   sourceAppDir: string,
   templateDir: string,
   includeData: boolean,
@@ -418,7 +430,7 @@ export async function exportAppFrom(
   let dataDbSnapshotPath: string | null = null;
   if (includeData) {
     try {
-      dataDbSnapshotPath = await snapshotAppDataDb(path.join(cloneDir, 'data.db'));
+      dataDbSnapshotPath = await snapshotAppDataDb(path.join(dataDir, 'data.db'));
     } catch (err) {
       console.warn(
         '[core] export-app: consistent data.db snapshot failed; falling back to a raw copy:',
@@ -435,8 +447,8 @@ export async function exportAppFrom(
       iconSrcPath,
       includeData,
       // Never the live file as `dataDbSnapshotPath`: that one is deleted below.
-      dataDbSnapshotPath: dataDbSnapshotPath ?? path.join(cloneDir, 'data.db'),
-      extraDataFiles: [path.join(cloneDir, 'app-prefs.json')],
+      dataDbSnapshotPath: dataDbSnapshotPath ?? path.join(dataDir, 'data.db'),
+      extraDataFiles: [path.join(dataDir, 'app-prefs.json')],
       descriptor: {
         slug: appSlug,
         version,

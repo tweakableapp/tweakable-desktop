@@ -25,6 +25,7 @@ import {
   type WinCageGrant,
 } from './containment';
 import { normalizeApplyMode, type ApplyMode } from './apply-mode';
+import { normalizeDataAccess, type DataAccessMode } from './data-access';
 import { normalizeRuntimeMode, type RuntimeMode } from './runtime-mode';
 import { normalizeTypeCheckMode, type TypeCheckMode } from './typecheck-mode';
 import type { StartAtLoginRecord } from './start-at-login';
@@ -336,6 +337,22 @@ export interface ShellConfig {
    */
   runtimeMode?: Record<string, RuntimeMode>;
   /**
+   * "Always allow a copy of my data in test copies", KEYED PER APP: true = the
+   * assistant's throwaway copy (app-repro.ts) may start on a copy of this app's
+   * data without asking each time. Shell-owned: the agent has no access to the
+   * app's data (app-data-dir.ts), and can never grant itself this. Absent =>
+   * false (asked at every start). Read/written through
+   * readReproDataCopyAllowed/writeReproDataCopyAllowed.
+   */
+  reproDataCopy?: Record<string, boolean>;
+  /**
+   * What the assistant gets of this app's data without asking, KEYED PER APP
+   * (data-access.ts): 'ask' (the default, also when absent), 'read' or 'all'.
+   * Shell-owned, like reproDataCopy: no agent can grant itself any of it.
+   * Read/written through readDataAccess/writeDataAccess.
+   */
+  dataAccess?: Record<string, DataAccessMode>;
+  /**
    * The app's type-check mode, KEYED PER APP (typecheck-mode.ts): 'never' /
    * 'ask' (default) / 'automatic' - the cadence of the check-and-fix routine
    * (run the app's type-check + lint, hand errors to the assistant). A pure
@@ -580,6 +597,51 @@ export function writeRuntimeMode(
 ): RuntimeMode {
   const next = normalizeRuntimeMode(mode);
   updateConfig(context, (cfg) => ({ runtimeMode: { ...(cfg.runtimeMode ?? {}), [appId]: next } }));
+  return next;
+}
+
+/**
+ * May the assistant's throwaway copy start on a copy of this app's data without
+ * asking? Only a stored literal `true` says yes.
+ */
+export function readReproDataCopyAllowed(appId: string): boolean {
+  return readConfig().reproDataCopy?.[appId] === true;
+}
+
+/**
+ * Persist that choice for one app, keeping the other apps'. Returns the new
+ * value.
+ */
+export function writeReproDataCopyAllowed(
+  context: ContextServer,
+  appId: string,
+  allowed: boolean,
+): boolean {
+  const next = allowed === true;
+  updateConfig(context, (cfg) => ({
+    reproDataCopy: { ...(cfg.reproDataCopy ?? {}), [appId]: next },
+  }));
+  return next;
+}
+
+/**
+ * What the assistant gets of this app's data without asking (data-access.ts).
+ */
+export function readDataAccess(appId: string): DataAccessMode {
+  return normalizeDataAccess(readConfig().dataAccess?.[appId]);
+}
+
+/**
+ * Persist that choice for one app, keeping the other apps'. Returns the new
+ * value.
+ */
+export function writeDataAccess(
+  context: ContextServer,
+  appId: string,
+  mode: DataAccessMode,
+): DataAccessMode {
+  const next = normalizeDataAccess(mode);
+  updateConfig(context, (cfg) => ({ dataAccess: { ...(cfg.dataAccess ?? {}), [appId]: next } }));
   return next;
 }
 

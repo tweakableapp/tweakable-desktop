@@ -175,6 +175,10 @@ contextBridge.exposeInMainWorld('shell', {
   setRuntimeMode: (mode) => ipcRenderer.invoke('runtime:set-mode', mode),
   getTypeCheckMode: () => ipcRenderer.invoke('typecheck:get-mode'),
   setTypeCheckMode: (mode) => ipcRenderer.invoke('typecheck:set-mode', mode),
+  getReproDataCopy: () => ipcRenderer.invoke('repro-data-copy:get'),
+  setReproDataCopy: (allowed) => ipcRenderer.invoke('repro-data-copy:set', allowed),
+  getDataAccess: () => ipcRenderer.invoke('data-access:get'),
+  setDataAccess: (mode) => ipcRenderer.invoke('data-access:set', mode),
   onOpenReview: (cb) => listen('shell:open-review', () => cb()),
   onOpenLicense: (cb) => listen('shell:open-license', () => cb()),
   onOpenSettings: (cb) =>
@@ -201,6 +205,17 @@ contextBridge.exposeInMainWorld('shell', {
   assistOfficialUpdate: () => ipcRenderer.invoke('official-update:assist'),
   chooseOfficialUpdate: (choices) => ipcRenderer.invoke('official-update:choose', choices),
   cancelOfficialUpdate: () => ipcRenderer.invoke('official-update:cancel'),
+
+  // Data requests: a change to the app's data an agent proposes, or rows of it
+  // an agent asks to see - the user decides.
+  getDataRequests: () => ipcRenderer.invoke('data-requests:get'),
+  onDataRequests: (cb) => listen('shell:data-requests', cb),
+  tryDataRequest: (id) => ipcRenderer.invoke('data-requests:try', id),
+  runDataRequest: (id) => ipcRenderer.invoke('data-requests:run', id),
+  shareDataRequest: (id) => ipcRenderer.invoke('data-requests:share', id),
+  declineDataRequest: (id) => ipcRenderer.invoke('data-requests:decline', id),
+  undoDataRequest: (id) => ipcRenderer.invoke('data-requests:undo', id),
+  hideDataRequestDone: (id) => ipcRenderer.invoke('data-requests:hide-done', id),
 
   // Change review + change history.
   getPendingChanges: () => ipcRenderer.invoke('changes:list'),

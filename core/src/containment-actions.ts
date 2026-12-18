@@ -32,6 +32,7 @@ import { relaunchCore, sameCopyRelaunchArgs } from './core-exit';
 import { isInstanceRunning, instanceLockPath } from './instance-lock';
 import { INSTALL_DIR, KIT_SLUG } from './kit-identity';
 import { proFeatureUnlocked } from './license-actions';
+import { dataDumpNear } from './linked-folder';
 import {
   enforcementStatus,
   winCageProfileFor,
@@ -138,7 +139,9 @@ let activeContainment: ContainmentRecord | null = null;
  * executor all agree. installDir = the shared, read-only core; appLocationDir =
  * this app's folder. scratchDir is the AGENT's scratch only - buildScratchDir
  * and historyDir are core-only and must NEVER appear here (anything the cage
- * can write must not feed the unconfined build or the trusted history).
+ * can write must not feed the unconfined build or the trusted history), and
+ * neither must the app's DATA folder (session.dataDir, app-data-dir.ts: the
+ * agent has no access to the app's data - test/app-data-scope.test.ts).
  */
 function scopeDirs(): ScopeDirs {
   return {
@@ -207,11 +210,17 @@ function protectedGrantDirs(): ProtectedDir[] {
 /**
  * Why a folder can't be shared (null = it can), after resolving it to its real
  * path. A folder that does not exist (deleted, an unplugged drive) is reported
- * as 'missing'.
+ * as 'missing'; one that holds a copy of an app's data dump (linked-folder.ts
+ * dataDumpNear) as 'data-dump'. Checked at the picker, at the save and at every
+ * launch: a dump that appears later in a shared folder drops the share.
  */
 type SharedFolderCheck =
   | { ok: true; path: string }
-  | { ok: false; path: string; problem: GrantProblem | { reason: 'missing' } };
+  | {
+      ok: false;
+      path: string;
+      problem: GrantProblem | { reason: 'missing' } | { reason: 'data-dump' };
+    };
 
 function checkSharedFolder(p: unknown): SharedFolderCheck {
   const raw = typeof p === 'string' ? p : '';
@@ -228,7 +237,11 @@ function checkSharedFolder(p: unknown): SharedFolderCheck {
   const problem = grantProblem(real, protectedGrantDirs(), {
     caseInsensitive: caseInsensitiveFs(),
   });
-  return problem ? { ok: false, path: real, problem } : { ok: true, path: real };
+  if (problem) return { ok: false, path: real, problem };
+  // A copy of an app's data dump (every row, as text): the assistant has no
+  // access to the data, so it gets none to a folder that holds one.
+  if (dataDumpNear(real)) return { ok: false, path: real, problem: { reason: 'data-dump' } };
+  return { ok: true, path: real };
 }
 
 /**

@@ -390,6 +390,12 @@
                     <dt>{context.t('App folder', "Dossier de l'application")}</dt>
                     <dd class="a-mono">{dash(info?.appDir)}</dd>
                   </div>
+                  {#if info?.dataDir && info.dataDir !== info.appDir}
+                    <div>
+                      <dt>{context.t('Data folder', 'Dossier des données')}</dt>
+                      <dd class="a-mono">{info.dataDir}</dd>
+                    </div>
+                  {/if}
                 </dl>
               </div>
             {:else if section === 'appearance'}

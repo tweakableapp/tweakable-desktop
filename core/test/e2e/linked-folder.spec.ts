@@ -100,7 +100,9 @@ test('settings: a linked folder gets every Apply, stops on drift, and imports as
     // ---- A protected folder is refused with the reason: the app's own folder
     await nextPick(stagedAppDir(home));
     await linkBtn.click();
-    await expect(a.getByText(/This is this app’s own folder, which can’t be linked/)).toBeVisible();
+    await expect(
+      a.locator('.a-toast', { hasText: /This is this app’s own folder, which can’t be linked/ }),
+    ).toBeVisible();
 
     // ---- An empty folder (bar its .git) is linked and filled with the applied
     //      version

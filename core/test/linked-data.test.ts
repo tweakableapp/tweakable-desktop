@@ -39,15 +39,19 @@ import { test, fs, path, os } from './helpers.ts';
 function setup(t: { after: (fn: () => void) => void }) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tw-linkeddata-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  // The app folder (its manifest) and, apart from it, the copy's data folder
+  // (app-data-dir.ts): the data is never looked for in the app folder.
   const appDir = path.join(root, 'app');
+  const dataDir = path.join(root, 'store', 'data');
   const folder = path.join(root, 'linked');
   fs.mkdirSync(appDir);
+  fs.mkdirSync(dataDir, { recursive: true });
   fs.mkdirSync(folder);
-  return { root, appDir, folder };
+  return { root, appDir, dataDir, folder };
 }
 
-function write(appDir: string, title: string): void {
-  const db = new DatabaseSync(path.join(appDir, 'data.db'));
+function write(dataDir: string, title: string): void {
+  const db = new DatabaseSync(path.join(dataDir, 'data.db'));
   db.exec('CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, title TEXT)');
   db.prepare('INSERT INTO notes (title) VALUES (?)').run(title);
   db.close();
@@ -63,14 +67,14 @@ const copySnapshot = async (dbPath: string): Promise<string | null> => {
 const INFO = { appVersion: '1.2.3', appliedCommit: 'abc', machine: 'box' };
 
 test('on: written, then left alone until the data changes; forced always writes', async (t) => {
-  const { appDir, folder } = setup(t);
-  write(appDir, 'first');
-  fs.writeFileSync(path.join(appDir, 'app-prefs.json'), '{"theme":"dark"}');
-  const base = { appDir, folder, enabled: true, snapshot: copySnapshot, info: INFO };
+  const { appDir, dataDir, folder } = setup(t);
+  write(dataDir, 'first');
+  fs.writeFileSync(path.join(dataDir, 'app-prefs.json'), '{"theme":"dark"}');
+  const base = { appDir, dataDir, folder, enabled: true, snapshot: copySnapshot, info: INFO };
 
   const r1 = await syncLinkedData({ ...base, lastFingerprint: null, knownHash: null });
   assert.equal(r1.action, 'written');
-  assert.equal(r1.fingerprint, dataFingerprint(appDir));
+  assert.equal(r1.fingerprint, dataFingerprint(appDir, dataDir));
   const out = dataDumpDirOf(folder);
   const meta = readDataDumpMeta(out);
   assert.equal(meta.appVersion, '1.2.3');
@@ -94,7 +98,7 @@ test('on: written, then left alone until the data changes; forced always writes'
   });
   assert.equal(r2.action, 'unchanged');
 
-  write(appDir, 'second');
+  write(dataDir, 'second');
   const r3 = await syncLinkedData({
     ...base,
     lastFingerprint: r1.fingerprint!,
@@ -133,7 +137,7 @@ test('on: written, then left alone until the data changes; forced always writes'
     path.join(out, 'meta.json'),
     JSON.stringify({ ...theirs, hash: 'sha256:theirs' }),
   );
-  write(appDir, 'third');
+  write(dataDir, 'third');
   const r6 = await syncLinkedData({
     ...base,
     lastFingerprint: r5.fingerprint!,
@@ -151,10 +155,11 @@ test('on: written, then left alone until the data changes; forced always writes'
 });
 
 test('off: tweakable-data/ is removed (once), nothing is written', async (t) => {
-  const { appDir, folder } = setup(t);
-  write(appDir, 'x');
+  const { appDir, dataDir, folder } = setup(t);
+  write(dataDir, 'x');
   await syncLinkedData({
     appDir,
+    dataDir,
     folder,
     enabled: true,
     lastFingerprint: null,
@@ -164,6 +169,7 @@ test('off: tweakable-data/ is removed (once), nothing is written', async (t) => 
   });
   const off = {
     appDir,
+    dataDir,
     folder,
     enabled: false,
     lastFingerprint: null,
@@ -177,10 +183,11 @@ test('off: tweakable-data/ is removed (once), nothing is written', async (t) => 
 });
 
 test('an app without data.db: nothing is written (SQLite is never forced)', async (t) => {
-  const { appDir, folder } = setup(t);
-  fs.writeFileSync(path.join(appDir, 'app-prefs.json'), '{}');
+  const { appDir, dataDir, folder } = setup(t);
+  fs.writeFileSync(path.join(dataDir, 'app-prefs.json'), '{}');
   const r = await syncLinkedData({
     appDir,
+    dataDir,
     folder,
     enabled: true,
     lastFingerprint: null,
@@ -193,12 +200,12 @@ test('an app without data.db: nothing is written (SQLite is never forced)', asyn
 });
 
 test('a failed dump (a virtual table) throws and leaves the previous data as it was', async (t) => {
-  const { appDir, folder } = setup(t);
-  write(appDir, 'x');
-  const base = { appDir, folder, enabled: true, snapshot: copySnapshot, info: INFO };
+  const { appDir, dataDir, folder } = setup(t);
+  write(dataDir, 'x');
+  const base = { appDir, dataDir, folder, enabled: true, snapshot: copySnapshot, info: INFO };
   const first = await syncLinkedData({ ...base, lastFingerprint: null, knownHash: null });
   const before = fs.readFileSync(path.join(dataDumpDirOf(folder), 'meta.json'), 'utf8');
-  const db = new DatabaseSync(path.join(appDir, 'data.db'));
+  const db = new DatabaseSync(path.join(dataDir, 'data.db'));
   db.exec('CREATE VIRTUAL TABLE search USING fts5(body)');
   db.close();
   await assert.rejects(
@@ -211,9 +218,9 @@ test('a failed dump (a virtual table) throws and leaves the previous data as it 
 });
 
 test("the manifest's dataDump.skipTables: left out of the dump, and a changed list means a new dump", async (t) => {
-  const { appDir, folder } = setup(t);
-  write(appDir, 'first');
-  const db = new DatabaseSync(path.join(appDir, 'data.db'));
+  const { appDir, dataDir, folder } = setup(t);
+  write(dataDir, 'first');
+  const db = new DatabaseSync(path.join(dataDir, 'data.db'));
   db.exec(
     "CREATE TABLE messages (id INTEGER PRIMARY KEY, body TEXT); INSERT INTO messages (body) VALUES ('mail')",
   );
@@ -227,14 +234,15 @@ test("the manifest's dataDump.skipTables: left out of the dump, and a changed li
       }),
     );
   manifest();
-  const plain = dataFingerprint(appDir);
+  const plain = dataFingerprint(appDir, dataDir);
   manifest(['messages', 'no_such_table']);
-  const withSkip = dataFingerprint(appDir);
+  const withSkip = dataFingerprint(appDir, dataDir);
   assert.notEqual(withSkip, plain, 'the list is part of the fingerprint');
   assert.ok(withSkip.startsWith(plain), 'an app without the list keeps its fingerprint as before');
 
   const base = {
     appDir,
+    dataDir,
     folder,
     enabled: true,
     snapshot: copySnapshot,
@@ -258,7 +266,7 @@ test("the manifest's dataDump.skipTables: left out of the dump, and a changed li
   });
   assert.equal(r2.action, 'unchanged');
   manifest([42, '', 'messages', 'MESSAGES']); // malformed entries are dropped: the same list
-  assert.equal(dataFingerprint(appDir), withSkip.replace(',"no_such_table"', ''));
+  assert.equal(dataFingerprint(appDir, dataDir), withSkip.replace(',"no_such_table"', ''));
   manifest();
   const r3 = await syncLinkedData({
     ...base,
@@ -273,32 +281,33 @@ test("the manifest's dataDump.skipTables: left out of the dump, and a changed li
 });
 
 test('dataFingerprint: changes with data.db, its WAL and app-prefs.json, not with window state', (t) => {
-  const { appDir } = setup(t);
-  const a = dataFingerprint(appDir);
-  fs.writeFileSync(path.join(appDir, 'window-state.json'), '{}');
-  assert.equal(dataFingerprint(appDir), a);
-  fs.writeFileSync(path.join(appDir, 'app-prefs.json'), '{}');
-  const b = dataFingerprint(appDir);
+  const { appDir, dataDir } = setup(t);
+  const a = dataFingerprint(appDir, dataDir);
+  fs.writeFileSync(path.join(dataDir, 'window-state.json'), '{}');
+  assert.equal(dataFingerprint(appDir, dataDir), a);
+  fs.writeFileSync(path.join(dataDir, 'app-prefs.json'), '{}');
+  const b = dataFingerprint(appDir, dataDir);
   assert.notEqual(b, a);
-  fs.writeFileSync(path.join(appDir, 'data.db-wal'), 'x');
-  assert.notEqual(dataFingerprint(appDir), b);
+  fs.writeFileSync(path.join(dataDir, 'data.db-wal'), 'x');
+  assert.notEqual(dataFingerprint(appDir, dataDir), b);
 });
 
 test('linkedDataPending: on when the data changed since the write (or never written), never writes', async (t) => {
-  const { appDir, folder } = setup(t);
+  const { appDir, dataDir, folder } = setup(t);
   const out = dataDumpDirOf(folder);
   const ask = (rec: { lastFingerprint: string | null; knownHash: string | null }, enabled = true) =>
-    linkedDataPending({ appDir, folder, enabled, ...rec });
+    linkedDataPending({ appDir, dataDir, folder, enabled, ...rec });
   const none = { lastFingerprint: null, knownHash: null };
 
   assert.equal(ask(none), false, 'no data.db: nothing to write');
-  write(appDir, 'first');
+  write(dataDir, 'first');
   assert.equal(ask(none, false), false, 'option off');
   assert.equal(ask(none), true, 'never written');
   assert.equal(fs.existsSync(out), false, 'the check writes nothing');
 
   const r = await syncLinkedData({
     appDir,
+    dataDir,
     folder,
     enabled: true,
     snapshot: copySnapshot,
@@ -308,7 +317,7 @@ test('linkedDataPending: on when the data changed since the write (or never writ
   const rec = { lastFingerprint: r.fingerprint!, knownHash: r.meta!.hash };
   assert.equal(ask(rec), false, 'just written: nothing new');
 
-  write(appDir, 'second'); // the app (or a migration after an Apply) changed the data
+  write(dataDir, 'second'); // the app (or a migration after an Apply) changed the data
   assert.equal(ask(rec), true, 'changed since the write');
   assert.equal(readDataDumpMeta(out).hash, rec.knownHash, 'the folder data is left as it was');
 
@@ -361,8 +370,8 @@ test('dataSizeCheck: in total, warn above 10 MB and refuse above 100 MB, whateve
 
 // ---------- the way back: Import ----------
 
-function migrated(appDir: string, ids: [number, number][]): void {
-  const db = new DatabaseSync(path.join(appDir, 'data.db'));
+function migrated(dataDir: string, ids: [number, number][]): void {
+  const db = new DatabaseSync(path.join(dataDir, 'data.db'));
   db.exec(
     'CREATE TABLE IF NOT EXISTS _migrations (id INTEGER PRIMARY KEY, name TEXT, applied_at INTEGER)',
   );
@@ -372,11 +381,12 @@ function migrated(appDir: string, ids: [number, number][]): void {
 }
 
 test('readFolderData: none, a readable one, a newer format, a broken one', async (t) => {
-  const { appDir, folder } = setup(t);
+  const { appDir, dataDir, folder } = setup(t);
   assert.equal(readFolderData(folder), null);
-  write(appDir, 'x');
+  write(dataDir, 'x');
   const r = await syncLinkedData({
     appDir,
+    dataDir,
     folder,
     enabled: true,
     lastFingerprint: null,
@@ -398,19 +408,23 @@ test('readFolderData: none, a readable one, a newer format, a broken one', async
 });
 
 test("localDataInfo: no data.db; the starters' _migrations; a database without them", (t) => {
-  const { appDir } = setup(t);
-  assert.deepEqual(localDataInfo(appDir), {
+  const { dataDir } = setup(t);
+  assert.deepEqual(localDataInfo(dataDir), {
     exists: false,
     lastMigrationId: null,
     createdAt: null,
   });
-  write(appDir, 'x');
-  assert.deepEqual(localDataInfo(appDir), { exists: true, lastMigrationId: null, createdAt: null });
-  migrated(appDir, [
+  write(dataDir, 'x');
+  assert.deepEqual(localDataInfo(dataDir), {
+    exists: true,
+    lastMigrationId: null,
+    createdAt: null,
+  });
+  migrated(dataDir, [
     [1, 1000],
     [3, 3000],
   ]);
-  assert.deepEqual(localDataInfo(appDir), { exists: true, lastMigrationId: 3, createdAt: 1000 });
+  assert.deepEqual(localDataInfo(dataDir), { exists: true, lastMigrationId: 3, createdAt: 1000 });
 });
 
 test('planDataImport: differs / newer / the preselected answer', () => {
@@ -455,11 +469,12 @@ test('planDataImport: differs / newer / the preselected answer', () => {
 });
 
 test('stageFolderData: the folder data rebuilt, checked and staged apart from an update; then swapped in', async (t) => {
-  const { root, appDir, folder } = setup(t);
-  write(appDir, 'theirs');
-  fs.writeFileSync(path.join(appDir, 'app-prefs.json'), '{"theme":"dark"}');
+  const { root, appDir, dataDir, folder } = setup(t);
+  write(dataDir, 'theirs');
+  fs.writeFileSync(path.join(dataDir, 'app-prefs.json'), '{"theme":"dark"}');
   await syncLinkedData({
     appDir,
+    dataDir,
     folder,
     enabled: true,
     lastFingerprint: null,
@@ -495,10 +510,11 @@ test('stageFolderData: the folder data rebuilt, checked and staged apart from an
 });
 
 test('stageFolderData: a tampered folder is refused and nothing is staged', async (t) => {
-  const { root, appDir, folder } = setup(t);
-  write(appDir, 'x');
+  const { root, appDir, dataDir, folder } = setup(t);
+  write(dataDir, 'x');
   await syncLinkedData({
     appDir,
+    dataDir,
     folder,
     enabled: true,
     lastFingerprint: null,

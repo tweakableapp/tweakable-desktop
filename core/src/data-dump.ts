@@ -85,9 +85,9 @@ const GITATTRIBUTES_TEXT =
 export const DEFAULT_MAX_DUMP_FILE_BYTES = 50 * 1024 * 1024;
 
 const SEQUENCE_TABLE = 'sqlite_sequence';
-const MIGRATIONS_TABLE = '_migrations';
-const SCHEMA_TYPES = ['table', 'index', 'view', 'trigger'] as const;
-type SchemaType = (typeof SCHEMA_TYPES)[number];
+export const MIGRATIONS_TABLE = '_migrations';
+export const SCHEMA_TYPES = ['table', 'index', 'view', 'trigger'] as const;
+export type SchemaType = (typeof SCHEMA_TYPES)[number];
 /**
  * The line that opens each statement in schema.sql: `-- table: "notes"` (the
  * name JSON-quoted, so it is one line).
@@ -260,12 +260,23 @@ export function tableFiles(name: string, parts: number): string[] {
 
 // ---------- schema statements ----------
 
-interface Token {
+export interface SqlToken {
   kind: 'word' | 'punct' | 'other';
   /**
-   * a word in upper case
+   * A word in upper case; a punctuation character; the opening quote of a
+   * string or a quoted identifier.
    */
   text: string;
+  /**
+   * What a string or a quoted identifier holds between its quotes, as written
+   * (a doubled quote not undone).
+   */
+  value?: string;
+  /**
+   * Where it starts and where it ends (exclusive) in the text.
+   */
+  start: number;
+  end: number;
 }
 
 /**
@@ -273,8 +284,8 @@ interface Token {
  * sits inside strings, quoted identifiers and comments. Throws on an
  * unterminated string / identifier / comment.
  */
-function tokenize(sql: string): Token[] {
-  const tokens: Token[] = [];
+export function tokenizeSql(sql: string): SqlToken[] {
+  const tokens: SqlToken[] = [];
   let i = 0;
   const n = sql.length;
   const closeQuoted = (quote: string): void => {
@@ -303,23 +314,52 @@ function tokenize(sql: string): Token[] {
       if (end < 0) throw new Error('unterminated comment');
       i = end + 2;
     } else if (c === "'" || c === '"' || c === '`') {
+      const start = i;
       closeQuoted(c);
-      tokens.push({ kind: 'other', text: c });
+      tokens.push({ kind: 'other', text: c, value: sql.slice(start + 1, i - 1), start, end: i });
     } else if (c === '[') {
+      const start = i;
       const end = sql.indexOf(']', i + 1);
       if (end < 0) throw new Error('unterminated identifier');
       i = end + 1;
-      tokens.push({ kind: 'other', text: '[' });
+      tokens.push({ kind: 'other', text: '[', value: sql.slice(start + 1, end), start, end: i });
     } else if (/[A-Za-z_\u0080-\uFFFF]/.test(c)) {
       const start = i;
       while (i < n && /[A-Za-z0-9_$\u0080-\uFFFF]/.test(sql[i])) i++;
-      tokens.push({ kind: 'word', text: sql.slice(start, i).toUpperCase() });
+      tokens.push({ kind: 'word', text: sql.slice(start, i).toUpperCase(), start, end: i });
     } else {
-      tokens.push({ kind: 'punct', text: c });
+      tokens.push({ kind: 'punct', text: c, start: i, end: i + 1 });
       i++;
     }
   }
   return tokens;
+}
+
+/**
+ * The first word of `tokens` that reaches outside the database or changes the
+ * connection (ATTACH, PRAGMA...), or null. A word right after "." is a column
+ * (NEW.attach), never a keyword.
+ */
+export function forbiddenSqlWord(tokens: SqlToken[]): string | null {
+  for (let k = 0; k < tokens.length; k++) {
+    const t = tokens[k];
+    const afterDot = k > 0 && tokens[k - 1].text === '.';
+    if (t.kind === 'word' && !afterDot && FORBIDDEN_SCHEMA_WORDS.has(t.text)) return t.text;
+  }
+  return null;
+}
+
+/**
+ * The statements `tokens` hold, split at each ";" (an empty one is left out).
+ * Not for a trigger's CREATE, whose body holds its own ";".
+ */
+export function splitSqlStatements(tokens: SqlToken[]): SqlToken[][] {
+  const groups: SqlToken[][] = [[]];
+  for (const t of tokens) {
+    if (t.text === ';' && t.kind === 'punct') groups.push([]);
+    else groups[groups.length - 1].push(t);
+  }
+  return groups.filter((g) => g.length > 0);
 }
 
 /**
@@ -329,9 +369,9 @@ function tokenize(sql: string): Token[] {
  * the same way); a word right after "." is a column (NEW.end), never a keyword.
  */
 export function schemaStatementProblem(type: SchemaType, statement: string): string | null {
-  let tokens: Token[];
+  let tokens: SqlToken[];
   try {
-    tokens = tokenize(statement);
+    tokens = tokenizeSql(statement);
   } catch (err) {
     return `it cannot be read (${(err as Error).message})`;
   }
@@ -344,12 +384,8 @@ export function schemaStatementProblem(type: SchemaType, statement: string): str
       : ['CREATE', type.toUpperCase()];
   if (expected.some((w, k) => words[k] !== w))
     return `it is not a CREATE ${type.toUpperCase()} statement`;
-  for (let k = 0; k < tokens.length; k++) {
-    const t = tokens[k];
-    const afterDot = k > 0 && tokens[k - 1].text === '.';
-    if (t.kind === 'word' && !afterDot && FORBIDDEN_SCHEMA_WORDS.has(t.text))
-      return `it contains ${t.text}`;
-  }
+  const forbidden = forbiddenSqlWord(tokens);
+  if (forbidden) return `it contains ${forbidden}`;
   let depth = 0;
   for (let k = 0; k < tokens.length; k++) {
     const t = tokens[k];

@@ -16,9 +16,10 @@
 //      history),
 //   2. mirror the template over the work tree (mirrorTemplateIntoWorkTree):
 //      every versioned file the template does not have is removed, every
-//      template file is written; the user's runtime state (data.db,
-//      window-state.json, app-prefs.json - agent-git NEVER_TRACK) is never
-//      touched,
+//      template file is written; the user's data (data.db, window-state.json,
+//      app-prefs.json) is not there - it lives in the copy's store
+//      (app-data-dir.ts) - and a file of those names is never touched
+//      (agent-git NEVER_TRACK),
 //   3. give it the copy's next number (the copy's version is the user's own,
 //      copy-version.ts: an update is a new state of the app, so it goes up),
 //   4. commit ONE milestone "Update to version X" carrying the

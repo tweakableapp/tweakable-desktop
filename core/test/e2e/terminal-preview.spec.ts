@@ -81,7 +81,11 @@ function listDumps(home: string): string[] {
  * (hook JSON on stdin) for UserPromptSubmit (with the prompt) / Stop, `edit`
  * writes a file OUTSIDE the watched src/, `npm` records what `npm --version` on
  * its PATH answers, `repro` what the throwaway app copy's command
- * (`tweakable-repro status`) answers + its exit code, `escape` tries to write
+ * (`tweakable-repro status`) answers + its exit code, `data` the same for
+ * `tweakable-data schema` (what it may ask about the app's data), `datachange`
+ * for a change request to that data (which waits for the user), `dataread` for
+ * a read request (the user sees the rows, then shares them), `escape` tries
+ * to write
  * OUTSIDE the cage (in /tmp) and records ALLOWED / DENIED, `kill` starts a
  * command, stops it and records KILLED / REFUSED, `readable <path>`
  * records whether it can read / write that file, a number exits with that code,
@@ -120,6 +124,15 @@ while read line; do
     npm) npm --version > fake-agent-npm.txt 2>&1 ;;
     repro) tweakable-repro status > fake-agent-repro.tmp 2>&1; printf 'exit %s\\n' "$?" >> fake-agent-repro.tmp
       mv fake-agent-repro.tmp fake-agent-repro.txt ;;
+    data) tweakable-data schema > fake-agent-data.tmp 2>&1; printf 'exit %s\\n' "$?" >> fake-agent-data.tmp
+      mv fake-agent-data.tmp fake-agent-data.txt ;;
+    datachange) printf 'DELETE FROM notes WHERE id < 0;\\n' > fake-request.sql
+      tweakable-data change --title 'Remove nothing at all' --explanation 'A request from the terminal.' --file fake-request.sql > fake-agent-change.tmp 2>&1
+      printf 'exit %s\\n' "$?" >> fake-agent-change.tmp
+      mv fake-agent-change.tmp fake-agent-change.txt ;;
+    dataread) tweakable-data read --title 'How many notes' --explanation 'A read from the terminal.' --sql 'SELECT count(*) AS n FROM notes' > fake-agent-read.tmp 2>&1
+      printf 'exit %s\\n' "$?" >> fake-agent-read.tmp
+      mv fake-agent-read.tmp fake-agent-read.txt ;;
     browse) "$BROWSER" 'https://claude.com/cai/oauth/authorize?code=true&state=fake'
       printf '%s\\n' "$?" > fake-browse-ok.txt ;;
     browsebad) "$BROWSER" 'https://example.com/cai/oauth/authorize?code=true'
@@ -463,6 +476,60 @@ test('terminal preview: Settings > AI "Claude Code terminal" runs Claude Code in
       expect(await poll(async () => fs.existsSync(reproFile), 20_000)).toBe(true);
       expect(fs.readFileSync(reproFile, 'utf8')).toBe('No app copy is running.\nexit 0\n');
     }
+    // The app's data, which its cage cannot open: the prompt says so and names
+    // `tweakable-data`, which answers the database's shape from inside the cage
+    // (over the hook channel) and writes the empty database in its scratch.
+    expect(appended).toContain("# The app's data");
+    expect(appended).toContain('`tweakable-data schema`');
+    const dataFile = path.join(stagedAppDir(home), 'fake-agent-data.txt');
+    await typeLine('data');
+    expect(await poll(async () => fs.existsSync(dataFile), 20_000), dump()).toBe(true);
+    const dataAnswer = fs.readFileSync(dataFile, 'utf8');
+    expect(dataAnswer).toContain('-- table: "notes"\nCREATE TABLE');
+    expect(dataAnswer).toMatch(/\nexit 0\n$/);
+    const emptyDb = /^(\/.*\/run-scratch\/empty-data\.db)$/m.exec(dataAnswer)?.[1] ?? '';
+    expect(emptyDb, dataAnswer).not.toBe('');
+    expect(fs.statSync(emptyDb).size).toBeGreaterThan(0);
+    // A change request from the terminal, which has no chat to show it in:
+    // it waits in the Assistant window under the agent's name, the command
+    // waits for the user, and prints their decision.
+    expect(appended).toContain('`tweakable-data change --title');
+    const changeFile = path.join(stagedAppDir(home), 'fake-agent-change.txt');
+    await typeLine('datachange');
+    const dataBanner = assistant.locator('.a-data-request');
+    await expect(dataBanner).toBeVisible({ timeout: 20_000 });
+    await expect(dataBanner).toContainText('Claude Code asks to change your data');
+    await expect(dataBanner).toContainText('Remove nothing at all');
+    expect(fs.existsSync(changeFile), 'the command waits for the user').toBe(false);
+    await dataBanner.getByRole('button', { name: 'Review the request' }).click();
+    const dataDialog = assistant.getByRole('alertdialog');
+    await expect(dataDialog).toContainText('A request from the terminal.');
+    await dataDialog.getByRole('button', { name: "Don't run" }).click();
+    await expect(dataBanner).toHaveCount(0);
+    expect(await poll(async () => fs.existsSync(changeFile), 20_000), dump()).toBe(true);
+    const changeAnswer = fs.readFileSync(changeFile, 'utf8');
+    expect(changeAnswer).toContain('The user DECLINED the data request "Remove nothing at all"');
+    expect(changeAnswer).toMatch(/\nexit 0\n$/);
+    // A read request from the terminal: the rows, read by the bundled node on
+    // a copy, are shown first; shared, the command prints them.
+    expect(appended).toContain('`tweakable-data read --title');
+    const readFile = path.join(stagedAppDir(home), 'fake-agent-read.txt');
+    await typeLine('dataread');
+    await expect(dataBanner).toContainText('Claude Code asks to see some of your data', {
+      timeout: 20_000,
+    });
+    await dataBanner.getByRole('button', { name: 'Review the request' }).click();
+    await expect(dataDialog).toContainText('A read from the terminal.');
+    await expect(dataDialog.locator('.a-dr-read-rows th')).toHaveText(['n'], { timeout: 30_000 });
+    await expect(dataDialog).toContainText('1 row found.');
+    expect(fs.existsSync(readFile), 'the command waits for the user').toBe(false);
+    await dataDialog.getByRole('button', { name: 'Share with the AI' }).click();
+    await expect(dataBanner).toHaveCount(0);
+    expect(await poll(async () => fs.existsSync(readFile), 20_000), dump()).toBe(true);
+    const readAnswer = fs.readFileSync(readFile, 'utf8');
+    expect(readAnswer).toContain('The user SHARED the rows of the read request "How many notes"');
+    expect(readAnswer).toMatch(/Columns: \["n"\]\n.*\n\[\d+\]\n/);
+    expect(readAnswer).toMatch(/\nexit 0\n$/);
     // Its $BROWSER asks the core to open a URL (the cage cannot start the
     // user's browser): only Anthropic's sign-in page is opened (exit 0),
     // anything else is refused (exit 1). The real shell.openExternal is stubbed

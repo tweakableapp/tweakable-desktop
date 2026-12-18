@@ -195,7 +195,8 @@ import {
   sameCopyRelaunchArgs,
 } from './core-exit';
 import { readManifest } from './manifest';
-import { exportAppFrom, registerAppsIpc } from './apps-actions';
+import { exportAppFrom, registerAppsIpc, snapshotAppDataDbTo } from './apps-actions';
+import { adoptAppData, cleanDataBeforeMove, moveCopyStorage } from './app-data-dir';
 import { logRing, logShell, startAppLogMirror } from './shell-log';
 import {
   REVOKE_CAGE_GRANTS_FLAG,
@@ -246,11 +247,21 @@ import {
   readCoreVersion,
   useCoreUserDataNamespace,
 } from './kit-identity';
-import { resolveNodeRuntime, nodeInvocation, execPathEnv, writeNodeShim } from './node-runtime';
+import {
+  resolveNodeRuntime,
+  nodeInvocation,
+  execPathEnv,
+  writeNodeShim,
+  type NodeInvocation,
+} from './node-runtime';
 import {
   readConfig,
   readApplyMode,
   writeApplyMode,
+  readReproDataCopyAllowed,
+  writeReproDataCopyAllowed,
+  readDataAccess,
+  writeDataAccess,
   readRuntimeMode,
   writeRuntimeMode,
   readTypeCheckMode,
@@ -343,6 +354,11 @@ import {
   type ReproController,
   type ReproResult,
 } from './app-repro';
+import { spawnChangeRunner } from './data-change';
+import { normalizeDataAccess, widensDataAccess, type DataAccessMode } from './data-access';
+import { registerDataRequestIpc } from './data-request-actions';
+import { BUILT_IN_WAIT_MS, TERMINAL_WAIT_MS } from './data-request';
+import { createDataRequestFlow } from './data-request-flow';
 import { installReproDriver } from './repro-driver';
 import { resolveAppReadPath, formattableFiles } from './agent-tools';
 import { makeWebFetcher } from './web-fetch';
@@ -768,6 +784,84 @@ async function runRepro(raw: unknown, signal?: AbortSignal): Promise<ReproResult
 }
 
 /**
+ * The launched copy's database: where the agents' data requests read
+ * (data-request.ts).
+ */
+function appDataDbPath(): string {
+  return path.join(session.dataDir, 'data.db');
+}
+
+/**
+ * Data requests are offered (the built-in tool, the terminal agents' prompt
+ * block) only to an app that has a database: SQLite is never forced on an app.
+ */
+function dataRequestsAvailable(): boolean {
+  return !!session.dataDir && fs.existsSync(appDataDbPath());
+}
+
+/**
+ * The program that runs a data request's SQL (data-change-runner.ts) and the
+ * bundled node to run it with, or null when that node is not installed. Run by
+ * the plain bundled node, so never from inside a packaged core's app.asar.
+ */
+function dataRunnerProgram(): { node: NodeInvocation; script: string } | null {
+  const rt = resolveNodeRuntime(INSTALL_DIR);
+  const node = rt ? nodeInvocation(rt, 'node') : null;
+  if (!node) return null;
+  return { node, script: asarUnpackedPath(path.join(__dirname, 'data-change-runner.js')) };
+}
+
+const NO_DATA_RUNNER = {
+  ok: false as const,
+  code: 'error' as const,
+  error: 'the bundled node runtime is not installed for this machine',
+};
+
+/**
+ * The launched copy's data requests (data-request-flow.ts): what an agent asks
+ * about the data it cannot open, the changes it proposes for the user to try,
+ * run or decline, and the rows it asks to see, which the user shares or not,
+ * in the Assistant window. A request's SQL runs in a process of its own, on
+ * the bundled node (data-change-runner.ts) - never on this thread. A run and
+ * an undo stop the app first, under the apply flag (the panel holds Review
+ * meanwhile), and start it again.
+ */
+const dataRequests = createDataRequestFlow({
+  dbPath: appDataDbPath,
+  storeDir: () => session.appStoreDir,
+  scratchDir: () => session.runScratchDir,
+  snapshot: snapshotAppDataDbTo,
+  runner: (job, timeoutMs) => {
+    const program = dataRunnerProgram();
+    if (!program) return Promise.resolve(NO_DATA_RUNNER);
+    return spawnChangeRunner(program.node, program.script, job, timeoutMs);
+  },
+  reader: (job, timeoutMs) => {
+    const program = dataRunnerProgram();
+    if (!program) return Promise.resolve(NO_DATA_RUNNER);
+    return spawnChangeRunner(program.node, program.script, job, timeoutMs);
+  },
+  withAppStopped: async (fn) => {
+    if (session.applying || session.appRelaunchInFlight) return null;
+    return withApplying(async () => {
+      await session.appProcess?.stop();
+      session.appProcess = null;
+      try {
+        return await fn();
+      } finally {
+        if (!session.baselineBlocked) await launchAppProcess();
+      }
+    });
+  },
+  access: () => readDataAccess(session.storeKey),
+  notify: (state) => sendToAssistant('shell:data-requests', state),
+  log: (text) => {
+    console.log(`[data-request] ${text}`);
+    logShell('info', 'app', text);
+  },
+});
+
+/**
  * Build the app payload (npm install if needed + the app's OWN declared build
  * command), on the bundled node runtime. Serialized through a queue so a
  * watch-triggered rebuild and an explicit restart can never build the app at
@@ -980,11 +1074,13 @@ async function launchAppProcess(): Promise<void> {
     // app (see runAppMain).
     packaged: app.isPackaged,
     coreAppPath: app.isPackaged ? null : app.getAppPath(),
-    // Run the APPROVED build from the dist tree; keep the app's data in the
-    // movable work tree (appDir -> TWEAKABLE_APP_DIR) so data.db survives a
-    // code apply.
+    // Run the APPROVED build from the dist tree; the app's data lives in the
+    // copy's store (dataDir -> TWEAKABLE_APP_DIR), outside the work tree the
+    // caged agent reads and writes, so it survives a code apply and the agent
+    // never reaches it (app-data-dir.ts).
     distDir: session.distDir,
-    dataDir: session.appDir,
+    dataDir: session.dataDir,
+    sourceDir: session.appDir,
     // The bundled-node contract the app's main process uses to spawn its own
     // backend.
     nodeFile: inv.file,
@@ -2284,6 +2380,195 @@ function updateMilestoneTitle(context: ContextServer, version: string | null): s
 }
 
 /**
+ * How long the "copy of your data?" box waits for an answer: under the
+ * terminal agents' wait for a `tweakable-repro` answer (repro-cli.ts).
+ */
+const REPRO_DATA_ASK_TIMEOUT_MS = 120_000;
+
+/**
+ * A native box on the Assistant window when it is shown, on its own otherwise.
+ * The parent is Electron's FIRST argument (an options `parent` is ignored).
+ */
+function showBoxOnAssistant(
+  opts: Electron.MessageBoxOptions,
+): Promise<Electron.MessageBoxReturnValue> {
+  const win = session.assistantWin;
+  return win && !win.isDestroyed() && win.isVisible()
+    ? dialog.showMessageBox(win, opts)
+    : dialog.showMessageBox(opts);
+}
+
+/**
+ * The user picks a level that lets the assistant read - or read and change -
+ * this app's data WITHOUT asking (data-access.ts): said once more in a native
+ * box, with what it means, before it is stored. Cancel = the level stays.
+ */
+async function confirmDataAccess(context: ContextServer, mode: DataAccessMode): Promise<boolean> {
+  const all = mode === 'all';
+  const opts: Electron.MessageBoxOptions = {
+    type: 'warning',
+    icon: ASSISTANT_ICON,
+    title: session.manifest.name || 'Tweakable',
+    message: all
+      ? context.t(
+          "Let the assistant read and change this app's data without asking?",
+          "Laisser l'assistant lire et modifier les données de cette application sans demander ?",
+        )
+      : context.t(
+          "Let the assistant read this app's data without asking?",
+          "Laisser l'assistant lire les données de cette application sans demander ?",
+        ),
+    detail:
+      (all
+        ? context.t(
+            'The assistant will get the rows it asks for, and the changes it makes to your data will ' +
+              'run at once: rows added, changed and deleted, without being shown to you first. What it ' +
+              'reads goes to the AI service you use.\n\n' +
+              'Your data is saved before each change, and you are told what changed afterwards, with ' +
+              'an Undo. An undo puts ALL your data back as it was: what you entered in the app since ' +
+              'is taken back too.',
+            "L'assistant recevra les lignes qu'il demande, et les modifications qu'il fait à vos données " +
+              'seront exécutées tout de suite : des lignes ajoutées, modifiées et supprimées, sans vous ' +
+              "être montrées d'abord. Ce qu'il lit est envoyé au service d'IA que vous utilisez.\n\n" +
+              'Vos données sont sauvegardées avant chaque modification, et on vous dit ensuite ce qui a ' +
+              'changé, avec une annulation. Une annulation remet TOUTES vos données comme elles étaient : ' +
+              "ce que vous avez saisi dans l'application depuis est annulé aussi.",
+          )
+        : context.t(
+            'The assistant will get the rows it asks for at once, without them being shown to you ' +
+              'first. What it reads goes to the AI service you use. To change your data, it still asks.',
+            "L'assistant recevra tout de suite les lignes qu'il demande, sans qu'elles vous soient " +
+              "montrées d'abord. Ce qu'il lit est envoyé au service d'IA que vous utilisez. Pour modifier " +
+              'vos données, il demande encore.',
+          )) +
+      '\n\n' +
+      context.t(
+        'You can go back to "Ask me every time" in Settings > Containment.',
+        'Vous pouvez revenir à « Me demander chaque fois » dans Paramètres > Confinement.',
+      ),
+    buttons: [context.t('Cancel', 'Annuler'), context.t('Allow', 'Autoriser')],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true,
+  };
+  const res = await showBoxOnAssistant(opts);
+  return res.response === 1;
+}
+
+/**
+ * The assistant asks to start its throwaway copy on a COPY of this app's data
+ * (app-repro.ts `data: "copy"`): the user's choice, asked here in a native box
+ * the agent cannot answer - unless they chose "always" for this app. No = the
+ * agent is told to start with no data.
+ */
+async function askDataCopyForRepro(context: ContextServer): Promise<boolean> {
+  if (readReproDataCopyAllowed(session.storeKey)) return true;
+  const allow = context.t('Allow once', 'Autoriser une fois');
+  const deny = context.t("Don't allow", 'Ne pas autoriser');
+  const opts: Electron.MessageBoxOptions = {
+    type: 'question',
+    icon: ASSISTANT_ICON,
+    title: session.manifest.name || 'Tweakable',
+    message: context.t(
+      'Let the assistant try this on a copy of your data?',
+      "Laisser l'assistant essayer ceci sur une copie de vos données ?",
+    ),
+    detail: context.t(
+      'The assistant has no access to the data of this app. To reproduce a problem, it asks to start its ' +
+        'own test copy of the app with a COPY of your data. Your data itself is not changed, but the ' +
+        'assistant will be able to read that copy, and what it reads goes to the AI service you use.\n\n' +
+        "If you don't allow it, the test copy starts empty.",
+      "L'assistant n'a pas accès aux données de cette application. Pour reproduire un problème, il demande " +
+        "à lancer sa propre copie d'essai de l'application avec une COPIE de vos données. Vos données " +
+        "elles-mêmes ne sont pas modifiées, mais l'assistant pourra lire cette copie, et ce qu'il lit est " +
+        "envoyé au service d'IA que vous utilisez.\n\n" +
+        "Si vous ne l'autorisez pas, la copie d'essai démarre vide.",
+    ),
+    buttons: [deny, allow],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true,
+    // Nobody there: the box closes as a no, before the agent's wait runs out.
+    signal: AbortSignal.timeout(REPRO_DATA_ASK_TIMEOUT_MS),
+    checkboxLabel: context.t(
+      'Always allow for this app (no question next time)',
+      'Toujours autoriser pour cette application (sans demander la prochaine fois)',
+    ),
+    checkboxChecked: false,
+  };
+  const res = await showBoxOnAssistant(opts);
+  const allowed = res.response === 1;
+  // "Always" counts only with a yes.
+  if (allowed && res.checkboxChecked) writeReproDataCopyAllowed(context, session.storeKey, true);
+  console.log(
+    `[repro] a copy of the app's data for the assistant's test copy: ${allowed ? 'allowed' : 'not allowed'} by the user` +
+      (allowed && res.checkboxChecked ? ' (always, for this app)' : ''),
+  );
+  return allowed;
+}
+
+/**
+ * Bring this copy's data into its core-owned store (app-data-dir.ts) and set
+ * session.dataDir, the folder the app gets as its data folder. The instance
+ * lock is held, so the app is not running. Never throws: when the data cannot
+ * be taken in, it stays in the app folder (as an older Kit kept it) and the
+ * user is told.
+ */
+async function adoptThisCopyData(context: ContextServer): Promise<void> {
+  const res = await adoptAppData({
+    appDir: session.appDir,
+    storeDir: session.appStoreDir,
+    snapshot: snapshotAppDataDbTo,
+  });
+  session.dataDir = res.dataDir;
+  console.log(`[core] launch: dataDir=${session.dataDir} (${res.status})`);
+  if (res.status === 'failed') {
+    console.error(`[data] this copy's data could NOT be moved out of the app folder: ${res.error}`);
+    logShell(
+      'warn',
+      'app',
+      context.t(
+        `This app's data could not be moved out of the app folder, so the assistant can still reach it: ${res.error ?? ''}`,
+        `Les données de cette application n'ont pas pu être déplacées hors du dossier de l'application ; l'assistant peut donc encore y accéder : ${res.error ?? ''}`,
+      ),
+    );
+    return;
+  }
+  if (res.status === 'adopted' && res.files.length > 0) {
+    console.log(
+      `[data] moved out of the app folder: ${res.files.join(', ')}` +
+        (res.setAsideDir ? ` (the originals are kept in ${res.setAsideDir})` : ''),
+    );
+  }
+  if (res.status === 'set-aside') {
+    // An older Kit ran this copy, or something wrote a data file where the
+    // assistant works: the store's data is the copy's data.
+    console.warn(
+      `[data] data files found in the app folder were set aside: ${res.setAside.join(', ')}` +
+        (res.setAsideDir ? ` -> ${res.setAsideDir}` : ''),
+    );
+    if (res.setAsideDir) {
+      logShell(
+        'warn',
+        'app',
+        context.t(
+          `Data files were found in the app folder (${res.setAside.join(', ')}), where this app no longer keeps its data. They were not used; they are kept for 30 days in ${res.setAsideDir}.`,
+          `Des fichiers de données ont été trouvés dans le dossier de l'application (${res.setAside.join(', ')}), où cette application ne garde plus ses données. Ils n'ont pas été utilisés ; ils sont conservés 30 jours dans ${res.setAsideDir}.`,
+        ),
+      );
+    }
+  }
+  if (res.leftBehind.length > 0) {
+    console.warn(
+      `[data] could not take these out of the app folder (tried again at the next launch): ${res.leftBehind.join(', ')}`,
+    );
+  }
+  const removed = cleanDataBeforeMove(session.appStoreDir);
+  if (removed.length > 0)
+    console.log(`[data] removed the safety copies older than 30 days: ${removed.join(', ')}`);
+}
+
+/**
  * The user also chose to replace this copy's data with the installed file's
  * (data-replace.ts): swap the staged data in. The app's backend MUST be
  * stopped. Never throws - a failure keeps the current data and says so; the
@@ -2293,7 +2578,7 @@ function updateMilestoneTitle(context: ContextServer, version: string | null): s
  */
 function swapInReplacedData(context: ContextServer, restore = false): SwapResult | null {
   try {
-    const res = swapInPendingData(session.appStoreDir, session.appDir);
+    const res = swapInPendingData(session.appStoreDir, session.dataDir);
     if (!res) {
       console.warn('[update] a data replace was requested but nothing complete is staged');
       return null;
@@ -2356,7 +2641,7 @@ async function writeSafetyExportOfThisCopy(
       context,
       session.appId,
       session.cloneSlug ?? 'main',
-      session.appDir,
+      session.dataDir,
       source,
       session.cloneSlug ? copyTemplateDir() : session.appDir,
       true,
@@ -2385,7 +2670,7 @@ async function saveDataBeforeUpdate(
   appliedOid: string | null,
   version: string | null,
 ): Promise<string | null> {
-  if (!session.cloneSlug || !appliedOid || dataFilesIn(session.appDir).length === 0) return null;
+  if (!session.cloneSlug || !appliedOid || dataFilesIn(session.dataDir).length === 0) return null;
   try {
     const dir = safetyExportDir();
     fs.mkdirSync(dir, { recursive: true });
@@ -2476,7 +2761,7 @@ async function swapInImportedData(context: ContextServer): Promise<string | null
     session.appProcess = null;
   }
   try {
-    const res = swapInPendingData(session.appStoreDir, session.appDir, 'import');
+    const res = swapInPendingData(session.appStoreDir, session.dataDir, 'import');
     if (!res) return fail('nothing complete was staged');
     console.log(
       `[linked-folder] data replaced with the folder's: ${res.replaced.join(', ') || 'nothing'}` +
@@ -4050,6 +4335,36 @@ function registerAppIpc(): void {
     );
   });
 
+  // "Always allow a copy of my data in the assistant's test copies" (per app).
+  // get is read-only; set is shell-gated: the agent has no access to the app's
+  // data (app-data-dir.ts) and must never be able to grant itself a copy. Only
+  // a literal true turns it on.
+  ipcMain.handle('repro-data-copy:get', () => readReproDataCopyAllowed(session.storeKey));
+  ipcMain.handle('repro-data-copy:set', (e, allowed: unknown) => {
+    if (!isShellSender(e)) throw new Error('this setting can only be changed from the shell');
+    return writeReproDataCopyAllowed(
+      ContextServer.createBasic(),
+      session.storeKey,
+      allowed === true,
+    );
+  });
+
+  // What the assistant gets of this app's data without asking (per app,
+  // data-access.ts). get is read-only; set is shell-gated, and a WIDER level
+  // is confirmed in a native box no agent can answer. Returns the stored value.
+  ipcMain.handle('data-access:get', () => readDataAccess(session.storeKey));
+  ipcMain.handle('data-access:set', async (e, mode: unknown) => {
+    if (!isShellSender(e)) throw new Error('this setting can only be changed from the shell');
+    const context = ContextServer.createBasic();
+    const current = readDataAccess(session.storeKey);
+    const next = normalizeDataAccess(mode);
+    if (next === current) return current;
+    if (widensDataAccess(current, next) && !(await confirmDataAccess(context, next)))
+      return current;
+    console.log(`[data-request] what the assistant gets without asking: ${current} -> ${next}`);
+    return writeDataAccess(context, session.storeKey, next);
+  });
+
   // Change review: the pending changes the agent has written but not yet
   // applied, so the user can inspect them before deciding. list + file are
   // read-only; discard MUTATES the app (hard-resets to the applied baseline),
@@ -4435,6 +4750,10 @@ async function startTerminal(
         return { ok: false, text: `${r.text}\nCould not save the screenshot: ${String(err)}` };
       }
     },
+    // tweakable-data: what the agent may ask about the app's data, and the
+    // changes it proposes to the user. A short wait: its own tools give a
+    // command a couple of minutes.
+    (request) => dataRequests.handle(request, { agent: a.name, waitMs: TERMINAL_WAIT_MS }),
   );
   // An agent limited to one session on the machine (Antigravity:
   // terminal-agents.ts sessionLock): this core's hold on it, given up when the
@@ -4540,6 +4859,7 @@ async function startTerminal(
       resume,
       uploadsDir,
       reproAvailable: reproAvailable(),
+      dataAvailable: dataRequestsAvailable(),
     });
     const hookFolder = hooks ? [path.dirname(hooks.claudeSettingsFile)] : [];
     const hookSockets = hooks ? [hooks.server.dir] : [];
@@ -5172,6 +5492,18 @@ function registerChatIpc(): void {
         // The app_repro tool: a throwaway copy of the app the agent drives
         // (where it can run).
         repro: reproAvailable() ? runRepro : undefined,
+        // The data_request tool: what the agent may ask about the app's data,
+        // which it cannot open (an app with a database).
+        dataRequest: dataRequestsAvailable()
+          ? (input, signal) =>
+              dataRequests.handle(input, {
+                // '' = the built-in assistant (the panel names it in its
+                // language).
+                agent: '',
+                waitMs: BUILT_IN_WAIT_MS,
+                signal,
+              })
+          : undefined,
         // The current apply mode, so the assistant phrases its closing message
         // correctly: in manual mode a finished edit is pending (awaiting
         // Apply), not live.
@@ -5240,6 +5572,7 @@ function registerIpc(): void {
   registerAppsIpc();
   registerContainmentIpc();
   registerLinkedFolderIpc({ link: linkedFolderLink, importFolder: linkedFolderImport });
+  registerDataRequestIpc(dataRequests);
   registerEgressIpc();
 
   // NOTE: the app's data lives in the app's OWN full-stack backend (its own
@@ -5555,6 +5888,9 @@ async function launch(): Promise<void> {
   fs.mkdirSync(session.runScratchDir, { recursive: true });
   appStoreRoot = session.appStoreDir;
   startAppLogMirror();
+  // This copy's data lives in its store, never in the app folder the caged
+  // agent reads and writes. Before the app, the assistant or any data swap.
+  await adoptThisCopyData(context);
   // The dist tree: the core-owned dir the approved app is built + run from,
   // OUTSIDE the payload and NOT in the agent's cage scope. Populated from an
   // approved commit just below, before the first build.
@@ -5660,6 +5996,9 @@ async function launch(): Promise<void> {
     workTree: () => session.appDir,
     distDir: () => session.distDir,
     storeDir: () => appStoreRoot,
+    dataDir: () => (session.dataDir && session.dataDir !== session.appDir ? session.dataDir : null),
+    snapshotDb: snapshotAppDataDbTo,
+    allowDataCopy: () => askDataCopyForRepro(ContextServer.createBasic()),
     // macOS: a short temp root - Chromium's single-instance socket lives under
     // the copy's temp and the unix socket path limit is near (the user's
     // /var/folders tree alone is half of it).
@@ -6104,6 +6443,7 @@ function runAppMain(distDir: string): void {
   };
   if (pkg.name) app.setName(pkg.name);
   const entry = path.resolve(distDir, pkg.main || 'electron/main.cjs');
+  keepCopyStorageWithMovedData(distDir);
   // The assistant's throwaway copy (app-repro.ts): headless, offscreen, driven
   // over fd 3.
   if (process.argv.includes(REPRO_DRIVER_FLAG)) installReproDriver();
@@ -6125,6 +6465,38 @@ function runAppMain(distDir: string): void {
   // the class from the desktop name only, not from app.setName; set before any
   // window (the app opens them after ready).
   if (process.platform === 'linux') app.setDesktopName(app.getName());
+}
+
+/**
+ * Run-app mode, before the app's main loads: the copy's data folder moved out
+ * of its app folder (app-data-dir.ts), and our starters key the app's Chromium
+ * storage (localStorage, the single-instance lock) on that folder's path -
+ * `<userData>/copies/<key>`, electron/main.cjs. Rename the old key's folder
+ * once, so the storage follows instead of looking empty. The userData base is
+ * found as the app's main finds it (its manifest name); an app that does not
+ * follow the convention has no such folder, and nothing happens.
+ */
+function keepCopyStorageWithMovedData(distDir: string): void {
+  const dataDir = process.env.TWEAKABLE_APP_DIR;
+  const sourceDir = process.env.TWEAKABLE_APP_SOURCE_DIR;
+  if (!dataDir || !sourceDir || dataDir === sourceDir) return;
+  try {
+    let name = 'Tweakable app';
+    try {
+      const manifest = JSON.parse(
+        fs.readFileSync(path.join(distDir, 'tweakable.json'), 'utf8'),
+      ) as { name?: unknown };
+      if (typeof manifest.name === 'string' && manifest.name) name = manifest.name;
+    } catch {
+      /* no manifest: the starters' default name */
+    }
+    const copiesDir = path.join(app.getPath('appData'), name, 'copies');
+    const moved = moveCopyStorage(copiesDir, sourceDir, dataDir);
+    if (moved !== 'none')
+      console.log(`[core] run-app mode: the app's storage ${moved} (${copiesDir})`);
+  } catch (err) {
+    console.warn('[core] run-app mode: could not move the app storage:', err);
+  }
 }
 
 /**

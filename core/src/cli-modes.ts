@@ -208,8 +208,8 @@ export function runPlaceKitLicenseCli(): number {
  * developer's packaged rebuild can behave like a first install (the
  * manual-approval airgap otherwise re-runs the last APPROVED baseline, not the
  * freshly built source). Sibling apps, core auth, and conversations are
- * untouched; the app's own data.db lives in the app folder (the installer/run
- * script owns that), not here.
+ * untouched, and so is the app's own data (its store's `data/` folder,
+ * app-data-dir.ts).
  * Pure core.db + fs, no GUI. Returns 0 ok, 1 error, 2 usage.
  * The app is named by its APP SLUG (= its slug = its identity: `starter-app`
  * for the bundled app, the marketplace slug for a downloaded one) - the same
@@ -449,7 +449,7 @@ export async function runRevokeCageGrantsCli(): Promise<number> {
  * one app from THIS Core major FOR GOOD - unlike --uninstall-app, which keeps
  * the user's copies. Removes everything --uninstall-app removes (template,
  * .tweakable record, launchers / icons / "Open with") PLUS every copy (its
- * source + data.db), the app's private store (<userData>/apps/<appSlug>: change
+ * source), the app's private store (<userData>/apps/<appSlug>: its data, change
  * history, dist, conversation uploads), its core.db state (per-app settings,
  * baselines, copy metadata, linked-folder records, conversations, compose
  * history) and its core-owned licensing marker + lineage. KEEPS the trial /

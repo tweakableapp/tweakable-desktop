@@ -96,18 +96,20 @@ export async function ensureRepo(repo: RepoRef): Promise<void> {
 
 /**
  * Files never versioned into the app's change history: local runtime STATE, not
- * code. These are (a) the live database - the user's DATA - and (b) the
+ * code. These are (a) the database - the user's DATA - and (b) the
  * machine-local UI state the app's main process writes beside it: the saved
  * window geometry (window-state.json) and the main-owned preferences
- * (app-prefs.json - theme + window zoom). Keeping them untracked means
- * (1) they never clutter a code-change review - resizing/moving the window or
- *     switching theme
- * must NOT queue an approval - and (2) a Discard (checkout of the baseline)
- * leaves them untouched, so rolling code back never resets the user's window
- * position, theme, or data.
- * They live in the movable app dir and are read directly by the app's main
- * process (regenerated if absent), so they never need to travel through the
- * airgap into dist. (data.db journals are already .gitignored.)
+ * (app-prefs.json - theme + window zoom). They live in the copy's core-owned
+ * store, outside the work tree (app-data-dir.ts); the names stay here because a
+ * copy not launched since that move still has them in its folder, and a file
+ * of that name made there must never be taken for code. Keeping them untracked
+ * means (1) they never clutter a code-change review - resizing/moving the
+ * window or switching theme must NOT queue an approval - and (2) a Discard
+ * (checkout of the baseline) leaves them untouched, so rolling code back never
+ * resets the user's window position, theme, or data.
+ * They are read directly by the app's main process (regenerated if absent), so
+ * they never need to travel through the airgap into dist. (data.db journals are
+ * already .gitignored.)
  */
 export const NEVER_TRACK: ReadonlySet<string> = new Set([
   'data.db',

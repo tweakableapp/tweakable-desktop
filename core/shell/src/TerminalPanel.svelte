@@ -1076,8 +1076,10 @@
   .a-term-card-error {
     color: #ffb4a8;
   }
-  /* What the user should weigh before the download: the amber of the
-     "not sandboxed" strip (.a-term-warn). */
+  /*
+   * What the user should weigh before the download: the amber of the
+   * "not sandboxed" strip (.a-term-warn).
+   */
   .a-term-card-warn {
     color: #e8b04a;
   }

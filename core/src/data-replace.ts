@@ -15,9 +15,10 @@
 //      stagePendingData - the database checked first (integrity_check),
 //   3. sets `data: true` on the copy's update-pending marker (app-update.ts).
 //
-// The copy's OWN core then swaps it in while the app's backend is stopped
-// (swapInPendingData): at its next launch, or live (stop the app, swap,
-// rebuild + relaunch) when it is running. The code update itself is the
+// The copy's OWN core then swaps it into the copy's data folder (its store's
+// `data/`, app-data-dir.ts) while the app's backend is stopped
+// (swapInPendingData): at its next launch, or live (stop the app, swap, rebuild
+// + relaunch) when it is running. The code update itself is the
 // unchanged app-update.ts path; data.db / app-prefs.json are never part of it
 // (NEVER_TRACK).
 //
@@ -54,7 +55,10 @@ const PENDING_DIRS: Record<PendingDataKind, string> = {
  */
 export const PENDING_DATA_INFO = 'pending-data.json';
 export const APP_DATA_FILES = ['data.db', 'app-prefs.json'] as const;
-const DB_SIDECARS = ['data.db-wal', 'data.db-shm', 'data.db-journal'];
+/**
+ * data.db's journal files: never kept beside a database that was replaced.
+ */
+export const DB_SIDECARS = ['data.db-wal', 'data.db-shm', 'data.db-journal'] as const;
 
 export interface PendingDataInfo {
   /**
@@ -206,9 +210,10 @@ export function stagePendingData(
 }
 
 /**
- * Put `src` at `dest` without ever writing THROUGH a link: the copy folder is
- * writable by the caged agent, so `dest` (or a temp name next to it) could be a
- * planted symlink. A fresh temp name created exclusively, then a rename,
+ * Put `src` at `dest` without ever writing THROUGH a link: a copy whose data
+ * could not be moved to its store still keeps it in its app folder, which the
+ * caged agent writes, so `dest` (or a temp name next to it) could be a planted
+ * symlink. A fresh temp name created exclusively, then a rename,
  * replaces whatever entry `dest` is (a link included) instead of the file it
  * points to.
  */
@@ -217,14 +222,15 @@ function placeFile(src: string, dest: string): void {
 }
 
 /**
- * Swap the staged data into the copy folder. The app's backend MUST be stopped
- * (its open database would keep writing to the old file). data.db's -wal / -shm
- * / -journal go first: a stale journal must never be replayed onto the new
- * file. Clears the staging on success. null = nothing complete was staged.
+ * Swap the staged data into `dataDir`, the copy's data folder. The app's
+ * backend MUST be stopped (its open database would keep writing to the old
+ * file). data.db's -wal / -shm / -journal go first: a stale journal must never
+ * be replayed onto the new file. Clears the staging on success. null = nothing
+ * complete was staged.
  */
 export function swapInPendingData(
   storeDir: string,
-  copyDir: string,
+  dataDir: string,
   kind: PendingDataKind = 'update',
 ): SwapResult | null {
   const info = readPendingData(storeDir, kind);
@@ -239,9 +245,9 @@ export function swapInPendingData(
   const replaced: string[] = [];
   const removed: string[] = [];
   for (const f of APP_DATA_FILES) {
-    const dest = path.join(copyDir, f);
+    const dest = path.join(dataDir, f);
     if (f === 'data.db')
-      for (const s of DB_SIDECARS) fs.rmSync(path.join(copyDir, s), { force: true });
+      for (const s of DB_SIDECARS) fs.rmSync(path.join(dataDir, s), { force: true });
     if (info.files.includes(f)) {
       placeFile(path.join(dir, f), dest);
       replaced.push(f);

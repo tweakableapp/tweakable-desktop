@@ -28,9 +28,10 @@ import {
   commitMessageFromTitles,
   commitMessageFromFiles,
   isDataDumpPath,
+  dataDumpNear,
   DATA_DUMP_FOLDER,
 } from '../src/linked-folder.ts';
-import { DATA_DUMP_DIR } from '../src/data-dump.ts';
+import { DATA_DUMP_DIR, DATA_DUMP_META_FILE } from '../src/data-dump.ts';
 import {
   test,
   fs,
@@ -123,6 +124,47 @@ test('commitMessageFromFiles: the data dump is "the data", never counted as file
     commitMessageFromFiles(en, ['src/tweakable-data/x.ts']),
     'Update src/tweakable-data/x.ts',
   );
+});
+
+test('dataDumpNear: a copy of an app data dump in or around a folder (never to be shared)', (t) => {
+  const repo = makeRepo(t);
+  const base = makeFolder(repo.base, 'shared-area');
+  const dump = (root: string): string => {
+    put(root, `${DATA_DUMP_DIR}/${DATA_DUMP_META_FILE}`, '{"format":1}');
+    put(root, `${DATA_DUMP_DIR}/tables/notes.sql`, "INSERT INTO notes VALUES ('private');");
+    return path.join(root, DATA_DUMP_DIR);
+  };
+  // A plain folder, and one whose tweakable-data/ is not a dump (no meta.json).
+  const plain = makeFolder(base, 'plain');
+  put(plain, 'README.md', 'hello');
+  put(plain, `${DATA_DUMP_FOLDER}/notes.txt`, 'my own folder of that name');
+  assert.equal(dataDumpNear(plain), null);
+  assert.equal(dataDumpNear(path.join(base, 'not-there')), null);
+  // A clone of a linked repository: the dump at its root.
+  const clone = makeFolder(base, 'clone');
+  const cloneDump = dump(clone);
+  assert.equal(dataDumpNear(clone), cloneDump);
+  // The dump itself, and a folder inside it.
+  assert.equal(dataDumpNear(cloneDump), cloneDump);
+  assert.equal(dataDumpNear(path.join(cloneDump, 'tables')), cloneDump);
+  // A "projects" folder that holds the clone: one level down is seen.
+  assert.equal(dataDumpNear(base), cloneDump);
+  // Deeper is not searched (said in the option's own words).
+  const deep = makeFolder(repo.base, 'deep-area');
+  dump(path.join(deep, 'a', 'b'));
+  assert.equal(dataDumpNear(deep), null);
+  assert.ok(dataDumpNear(path.join(deep, 'a')));
+});
+
+test('dataDumpNear: a link to a dump is not followed', (t) => {
+  const repo = makeRepo(t);
+  const real = makeFolder(repo.base, 'elsewhere');
+  put(real, `${DATA_DUMP_DIR}/${DATA_DUMP_META_FILE}`, '{}');
+  const shared = makeFolder(repo.base, 'shared');
+  // Directory links (junctions on Windows: no privilege needed).
+  fs.symlinkSync(real, path.join(shared, 'link-to-clone'), 'junction');
+  fs.symlinkSync(path.join(real, DATA_DUMP_DIR), path.join(shared, DATA_DUMP_DIR), 'junction');
+  assert.equal(dataDumpNear(shared), null);
 });
 
 test('commitMessageFromTitles: one title as-is, several as a counted list', () => {

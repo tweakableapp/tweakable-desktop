@@ -34,6 +34,7 @@ import {
   closeCore,
   stagedAppDir,
   devProSerial,
+  dataDirFor,
 } from './core-harness';
 import { findGit, macDeveloperDir } from '../../src/linked-git';
 
@@ -82,7 +83,7 @@ test('settings: "Commit the data too" commits the data with the code, a data-onl
   try {
     expect(await sawMarker('[app] window shown', 90_000), dump()).toBe(true);
     userData = await app.evaluate(({ app: a }) => a.getPath('userData'));
-    const dbFile = path.join(stagedAppDir(home), 'data.db');
+    const dbFile = path.join(dataDirFor(userData), 'data.db');
     setMarker(dbFile, 'A');
 
     const conn = await connectAppPage(debugPort);
@@ -149,7 +150,10 @@ test('settings: "Commit the data too" commits the data with the code, a data-onl
     // ---- "Write data now": written, not committed ----
     setMarker(dbFile, 'C');
     await dataRow.getByRole('button', { name: 'Write data now' }).click();
-    await expect(a.getByText(/Data written to tweakable-data\/ in the folder/)).toBeVisible({
+    // The toast holds its text twice (the title + the screen reader's region).
+    await expect(
+      a.locator('.tst-title', { hasText: /Data written to tweakable-data\/ in the folder/ }),
+    ).toBeVisible({
       timeout: 15_000,
     });
     expect(
@@ -162,7 +166,9 @@ test('settings: "Commit the data too" commits the data with the code, a data-onl
     const MB = 1024 * 1024;
     setMarker(dbFile, 'x'.repeat(11 * MB)); // over 10 MB in total: a warning
     await dataRow.getByRole('button', { name: 'Write data now' }).click();
-    await expect(a.getByText(/That is a lot of data for a repository/)).toBeVisible({
+    await expect(
+      a.locator('.tst-title', { hasText: /That is a lot of data for a repository/ }),
+    ).toBeVisible({
       timeout: 15_000,
     });
     await openDialog();

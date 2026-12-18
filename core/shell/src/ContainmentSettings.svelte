@@ -12,9 +12,15 @@
 -->
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
+  import ToggleRow from './ToggleRow.svelte';
+  import DataRequest from './DataRequest.svelte';
+  import { dateTimeText } from './format';
+  import { effectSummary, requesterInSentence, seriesUndoNote } from './data-request-text';
   import type {
     ContainmentInfo,
     ContainmentLevelId,
+    DataAccessMode,
+    DataChangeDone,
     EgressInfo,
   } from '../../src/shell-bridge';
   // The host-entry parser/validator is shared verbatim with the core (a PURE,
@@ -361,11 +367,82 @@
     uaDraft = (await saveConfig(context, { webFetchUA: ua })).webFetchUA;
   }
 
+  /**
+   * "Always allow a copy of my data in test copies" (per app, off by default):
+   * read on open, saved at once.
+   */
+  let reproDataCopy = $state(false);
+
+  async function loadReproDataCopy() {
+    try {
+      reproDataCopy = await window.shell.getReproDataCopy();
+    } catch {
+      /* the toggle stays off */
+    }
+  }
+
+  async function setReproDataCopy(on: boolean) {
+    const previous = reproDataCopy;
+    reproDataCopy = on; // optimistic
+    try {
+      reproDataCopy = await window.shell.setReproDataCopy(on);
+      flashSaved(context);
+    } catch (err) {
+      reproDataCopy = previous;
+      toastError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  /**
+   * What the assistant gets of this app's data without asking (per app, 'ask'
+   * by default): read on open, saved at once. A wider level is confirmed by
+   * the core in a native box, and the choice shown is always the stored one -
+   * the one before when the user said no there.
+   */
+  let dataAccess = $state<DataAccessMode>('ask');
+
+  async function loadDataAccess() {
+    try {
+      dataAccess = await window.shell.getDataAccess();
+    } catch {
+      /* the choice stays on "ask" */
+    }
+  }
+
+  async function setDataAccess(mode: DataAccessMode) {
+    const previous = dataAccess;
+    dataAccess = mode; // optimistic
+    try {
+      dataAccess = await window.shell.setDataAccess(mode);
+      if (dataAccess === mode) flashSaved(context);
+    } catch (err) {
+      dataAccess = previous;
+      toastError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  /**
+   * The last data request that ran, while it can be undone (30 days): its Undo
+   * stays here once its banner is closed. Read on open + the core's pushes.
+   */
+  let dataDone = $state<DataChangeDone | null>(null);
+  let undoOpen = $state(false);
+
   // (Re)load on open and whenever App.svelte asks the open section to read its
   // data again.
   $effect(() => {
     void panel.reload;
     untrack(() => void loadContainment());
+    untrack(() => void loadReproDataCopy());
+    untrack(() => void loadDataAccess());
+  });
+
+  onMount(() => {
+    void window.shell.getDataRequests().then((s) => (dataDone = s.done));
+    return window.shell.onDataRequests((s) => {
+      dataDone = s.done;
+      if (!s.done) undoOpen = false;
+    });
   });
 
   onMount(() =>
@@ -879,6 +956,137 @@
     {/if}
   </div>
 
+  <!-- The app's data: outside the app folder, so outside the assistant's reach
+       (app-data-dir.ts). It asks for what it needs (a data request), and the
+       user decides each time - unless they let its requests pass here
+       (data-access.ts). A COPY of the data also reaches it through its own test
+       copy of the app, asked each time unless that is on. Saved at once (no
+       restart). -->
+  <h2>{context.t('Your data', 'Vos données')}</h2>
+  <p class="a-help">
+    {containment.activeLevel === 'unconfined'
+      ? context.t(
+          "The sandbox is off for this app: the assistant can reach everything on this computer, this app's data included.",
+          "Le bac à sable est désactivé pour cette application : l'assistant peut accéder à tout sur cet ordinateur, y compris aux données de cette application.",
+        )
+      : context.t(
+          "An app is two things: its code, which the assistant reshapes, and your data - what you entered in the app, kept in the app's database. This section is about the second. The assistant cannot open that database: it works on the code only. When it needs to see or change some of your data, it asks, and you choose below what happens then. To try a fix, it can start its own test copy of the app, which starts with an empty database.",
+          "Une application, c'est deux choses : son code, que l'assistant remodèle, et vos données - ce que vous avez saisi dans l'application, gardé dans la base de données de l'application. Cette section concerne les secondes. L'assistant ne peut pas ouvrir cette base de données : il travaille seulement sur le code. Quand il a besoin de voir ou de modifier une partie de vos données, il le demande, et vous choisissez ci-dessous ce qui se passe alors. Pour essayer une correction, il peut lancer sa propre copie d'essai de l'application, qui démarre avec une base de données vide.",
+        )}
+  </p>
+  <div class="a-field" role="radiogroup" aria-labelledby="a-data-access-label">
+    <span class="a-label" id="a-data-access-label">
+      {context.t(
+        'When the assistant asks to see or change your data',
+        "Quand l'assistant demande à voir ou à modifier vos données",
+      )}
+    </span>
+    <label class="a-radio">
+      <input
+        type="radio"
+        name="dataAccess"
+        value="ask"
+        checked={dataAccess === 'ask'}
+        onchange={() => setDataAccess('ask')} />
+      <span>
+        <strong>{context.t('Ask me every time', 'Me demander chaque fois')}</strong>
+        - {context.t(
+          'the default: you see each request first, the rows it would read or the change it would make, and you decide.',
+          "le choix par défaut : vous voyez d'abord chaque demande, les lignes qu'il lirait ou la modification qu'il ferait, et vous décidez.",
+        )}
+      </span>
+    </label>
+    <label class="a-radio">
+      <input
+        type="radio"
+        name="dataAccess"
+        value="read"
+        checked={dataAccess === 'read'}
+        onchange={() => setDataAccess('read')} />
+      <span>
+        <strong>
+          {context.t('Let it read without asking', 'Le laisser lire sans demander')}
+        </strong>
+        - {context.t(
+          'it gets the rows it asks for at once. What it reads goes to the AI service you use. A change still waits for you.',
+          "il reçoit tout de suite les lignes qu'il demande. Ce qu'il lit est envoyé au service d'IA que vous utilisez. Une modification vous attend encore.",
+        )}
+      </span>
+    </label>
+    <label class="a-radio">
+      <input
+        type="radio"
+        name="dataAccess"
+        value="all"
+        checked={dataAccess === 'all'}
+        onchange={() => setDataAccess('all')} />
+      <span>
+        <strong>
+          {context.t(
+            'Let it read and change without asking',
+            'Le laisser lire et modifier sans demander',
+          )}
+        </strong>
+        - {context.t(
+          'its changes run at once too: rows added, changed and deleted. Your data is saved before each change; you are told afterwards, and you can undo.',
+          'ses modifications sont exécutées tout de suite aussi : des lignes ajoutées, modifiées et supprimées. Vos données sont sauvegardées avant chaque modification ; on vous le dit ensuite, et vous pouvez annuler.',
+        )}
+      </span>
+    </label>
+  </div>
+  <div class="a-field">
+    <ToggleRow
+      label={context.t(
+        'Always allow a copy of my data in test copies',
+        "Toujours autoriser une copie de mes données dans les copies d'essai",
+      )}
+      help={context.t(
+        'Off: when the assistant asks to try something on a copy of your data, you are asked each time. On: it gets that copy without asking. It can then read it, and what it reads goes to the AI service you use. Your data itself is never changed.',
+        "Désactivé : quand l'assistant demande à essayer quelque chose sur une copie de vos données, on vous le demande chaque fois. Activé : il obtient cette copie sans demander. Il peut alors la lire, et ce qu'il lit est envoyé au service d'IA que vous utilisez. Vos données elles-mêmes ne sont jamais modifiées.",
+      )}
+      checked={reproDataCopy}
+      onchange={setReproDataCopy} />
+  </div>
+  {#if dataDone}
+    <!-- The last change that ran on a request of the assistant
+         (data-request-flow.ts) - by the user's Run, or without asking when
+         they allow it above: undoable for 30 days, or until the next one.
+         Several run in a row without asking are undone together. -->
+    <div class="a-field a-data-last">
+      <span class="a-label">
+        {context.t('Last change to your data', 'Dernière modification de vos données')}
+      </span>
+      <span class="a-help">
+        {dataDone.auto
+          ? context.t(
+              `"${dataDone.title}", run without asking on ${dateTimeText(context, dataDone.ranAt)} at the request of ${requesterInSentence(context, dataDone.agent)}. It can be undone until ${dateTimeText(context, dataDone.undoUntil)}, or until another request runs.`,
+              `« ${dataDone.title} », exécutée sans demander le ${dateTimeText(context, dataDone.ranAt)} à la demande de ${requesterInSentence(context, dataDone.agent)}. Elle peut être annulée jusqu'au ${dateTimeText(context, dataDone.undoUntil)}, ou jusqu'à ce qu'une autre demande soit exécutée.`,
+            )
+          : context.t(
+              `"${dataDone.title}", run on ${dateTimeText(context, dataDone.ranAt)} at the request of ${requesterInSentence(context, dataDone.agent)}. It can be undone until ${dateTimeText(context, dataDone.undoUntil)}, or until another request runs.`,
+              `« ${dataDone.title} », exécutée le ${dateTimeText(context, dataDone.ranAt)} à la demande de ${requesterInSentence(context, dataDone.agent)}. Elle peut être annulée jusqu'au ${dateTimeText(context, dataDone.undoUntil)}, ou jusqu'à ce qu'une autre demande soit exécutée.`,
+            )}
+      </span>
+      <span class="a-help a-data-effect">{effectSummary(context, dataDone.tables)}</span>
+      {#if dataDone.count > 1}
+        <span class="a-help">
+          {context.t(
+            `It is the last of ${dataDone.count} changes run in a row without asking.`,
+            `C'est la dernière de ${dataDone.count} modifications exécutées de suite sans demander.`,
+          )}
+          {seriesUndoNote(context, dataDone)}
+        </span>
+      {/if}
+      <div class="a-btn-row">
+        <button class="a-btn a-btn-ghost" type="button" onclick={() => (undoOpen = true)}>
+          {context.t('Undo...', 'Annuler...')}
+        </button>
+      </div>
+    </div>
+    {#if undoOpen}
+      <DataRequest undo={dataDone} onclose={() => (undoOpen = false)} />
+    {/if}
+  {/if}
 {:else}
   <p class="a-empty">{context.t('Loading containment status…', 'Chargement du statut de confinement…')}</p>
 {/if}

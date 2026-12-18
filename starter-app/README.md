@@ -13,7 +13,6 @@ It is a full-stack app in one folder:
 | `src/lib/server/`   | The backend: the database (`node:sqlite`), repositories and services         |
 | `src/lib/common/`   | Code shared by both sides (the `t(en, fr)` language context, note types)     |
 | `electron/`         | The app's own Electron main process and preload: window, tray, menus         |
-| `data.db`           | The app's data (created on the first run)                                    |
 | `tweakable.json`    | The manifest: identity, the Kit it targets, and how to build and run it      |
 | `AGENTS.md`         | The instructions the assistant reads about this app                          |
 
@@ -21,6 +20,11 @@ The manifest tells the core how to run the app: `build.command` (`npm run build`
 (`build/index.js`, the adapter-node server) and `dev.command` (`vite dev`, used in edit mode so applied
 changes show through hot reload). The core installs the dependencies, builds, and starts
 `electron/main.cjs`, which starts the server on a free loopback port and opens the window.
+
+The app's data (`data.db`, its preferences, its window state) is not in this folder: the core keeps it in a
+folder of its own for each copy of the app and passes it as `TWEAKABLE_APP_DIR`, so the assistant that
+reshapes the code never reaches the data. Run on its own (`npm run dev`), the app keeps it in the working
+directory.
 
 ## Run it
 

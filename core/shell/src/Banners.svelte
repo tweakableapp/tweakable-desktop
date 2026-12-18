@@ -6,7 +6,10 @@
   "Restart to finish the update" (a newer core was installed over this running
   one), a new official version of the app waiting for the user's decision (its
   conflicts with the user's changes; then "Update done" when that decision left
-  nothing to review), the AI is not configured yet, and the first-run
+  nothing to review), a data request waiting for the user (a change to the app's
+  data an agent proposes, or rows of it an agent asks to see - the built-in
+  assistant or a terminal one, which has no chat to show it in; then "Your data
+  was changed", with its Undo), the AI is not configured yet, and the first-run
   technical-level question. Crash recovery and the core update are followed here
   (seed + the core's pushes); `crashState` is bindable because App keeps the
   other banners and Connect an AI away while the app is down.
@@ -17,8 +20,17 @@
   import { ai } from './ai.svelte';
   import { panel, saveConfig } from './panel.svelte';
   import UpdateChoices from './UpdateChoices.svelte';
+  import DataRequest from './DataRequest.svelte';
+  import {
+    doneHeadline,
+    doneTitleLine,
+    effectSummary,
+    requesterName,
+    seriesUndoNote,
+  } from './data-request-text';
   import { updateFailureText } from './official-update-text';
   import type {
+    DataRequestsState,
     OfficialUpdateBrief,
     OfficialUpdateState,
     RecoveryState,
@@ -84,6 +96,15 @@
    * applied at once, said here until OK ('' = none).
    */
   let updateRecorded = $state('');
+
+  /**
+   * The data requests (core data-request-flow.ts): a change an agent proposes
+   * or rows it asks to see, waiting for the user, and the last change that ran
+   * while it can be undone.
+   * `dataDialog` = which dialog is open over them.
+   */
+  let dataRequests = $state<DataRequestsState>({ pending: null, done: null });
+  let dataDialog = $state<'request' | 'undo' | null>(null);
 
   async function assistUpdate() {
     if (updateBusy) return;
@@ -157,10 +178,16 @@
       if (!u) choosingFiles = false;
       else updateRecorded = '';
     });
+    void window.shell.getDataRequests().then((s) => (dataRequests = s));
+    const offData = window.shell.onDataRequests((s) => {
+      dataRequests = s;
+      if (dataDialog === 'undo' && !s.done) dataDialog = null;
+    });
     return () => {
       offCrash();
       offUpdated();
       offOfficial();
+      offData();
     };
   });
 </script>
@@ -338,6 +365,115 @@
       onconfirm={chooseUpdate}
       oncancel={() => (choosingFiles = false)} />
   {/if}
+{/if}
+
+{#if dataRequests.pending}
+  <!-- An agent proposes a change to the app's data, which it cannot make
+       itself, or asks to see rows of it, which it cannot open
+       (data-request-flow.ts). The words in quotes are the AI's. Nothing
+       happens until the user opens it and chooses. Cleared by the core's
+       push, once it is decided or replaced. -->
+  <div class="a-setup a-setup-info a-data-request" role="alert">
+    <div class="a-setup-head">
+      <span class="a-setup-icon" aria-hidden="true">
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round">
+          <ellipse cx="12" cy="5" rx="8" ry="3" />
+          <path d="M4 5v6c0 1.66 3.58 3 8 3s8-1.34 8-3V5" />
+          <path d="M4 11v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6" />
+        </svg>
+      </span>
+      <div class="a-setup-text">
+        <strong>
+          {dataRequests.pending.kind === 'read'
+            ? context.t(
+                `${requesterName(context, dataRequests.pending.agent)} asks to see some of your data`,
+                `${requesterName(context, dataRequests.pending.agent)} demande à voir une partie de vos données`,
+              )
+            : context.t(
+                `${requesterName(context, dataRequests.pending.agent)} asks to change your data`,
+                `${requesterName(context, dataRequests.pending.agent)} demande à modifier vos données`,
+              )}
+        </strong>
+        <span>
+          {context.t(
+            `"${dataRequests.pending.title}"`,
+            `« ${dataRequests.pending.title} »`,
+          )}
+        </span>
+        <span>
+          {dataRequests.pending.kind === 'read'
+            ? context.t(
+                'Nothing is shared until you decide.',
+                "Rien n'est partagé tant que vous n'avez pas décidé.",
+              )
+            : context.t(
+                'Nothing changes until you decide.',
+                "Rien ne change tant que vous n'avez pas décidé.",
+              )}
+        </span>
+      </div>
+    </div>
+    <div class="a-setup-actions">
+      <button class="a-btn" type="button" onclick={() => (dataDialog = 'request')}>
+        {context.t('Review the request', 'Voir la demande')}
+      </button>
+    </div>
+  </div>
+{/if}
+
+{#if dataRequests.done && !dataRequests.done.hidden}
+  <!-- The last data request that ran: said until OK, with its Undo (which
+       stays in Settings > Containment afterwards, for 30 days). One the user
+       let run without asking says so, and several in a row are one banner:
+       the Undo takes them all back. -->
+  <div class="a-setup a-setup-info a-data-done" role="status">
+    <div class="a-setup-head">
+      <span class="a-setup-icon" aria-hidden="true">
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round">
+          <path d="M20 6 9 17l-5-5" />
+        </svg>
+      </span>
+      <div class="a-setup-text">
+        <strong>{doneHeadline(context, dataRequests.done)}</strong>
+        <span>{doneTitleLine(context, dataRequests.done)}</span>
+        <span>{effectSummary(context, dataRequests.done.tables)}</span>
+        {#if dataRequests.done.count > 1}
+          <span>{seriesUndoNote(context, dataRequests.done)}</span>
+        {/if}
+      </div>
+    </div>
+    <div class="a-setup-actions">
+      <button class="a-btn a-btn-ghost" type="button" onclick={() => (dataDialog = 'undo')}>
+        {context.t('Undo...', 'Annuler...')}
+      </button>
+      <button
+        class="a-btn a-btn-ghost"
+        type="button"
+        onclick={() => {
+          if (dataRequests.done) void window.shell.hideDataRequestDone(dataRequests.done.id);
+        }}>
+        {context.t('OK', 'OK')}
+      </button>
+    </div>
+  </div>
+{/if}
+
+{#if dataDialog === 'request'}
+  <DataRequest request={dataRequests.pending} onclose={() => (dataDialog = null)} />
+{:else if dataDialog === 'undo' && dataRequests.done}
+  <DataRequest undo={dataRequests.done} onclose={() => (dataDialog = null)} />
 {/if}
 
 {#if updateRecorded && !officialUpdate && !crashState}

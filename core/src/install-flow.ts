@@ -50,6 +50,7 @@ import {
 } from './clones';
 import { ContextServer } from './context-server';
 import { fatalExit, exitCore, relaunchCore } from './core-exit';
+import { resolveAppDataDir } from './app-data-dir';
 import { dataFilesIn, clearPendingData, fileDataProblem, stagePendingData } from './data-replace';
 import { initDb } from './db';
 import { errorText } from './error-text';
@@ -223,6 +224,9 @@ export async function createNewApp(
   try {
     let sourceAppDir = sourceTemplate;
     let sourceCopyDir: string | null = null;
+    // Where the source copy's data is: its store once it was launched under
+    // this Kit, else still its own folder (app-data-dir.ts).
+    let sourceDataDir: string | null = null;
     if (from === 'current') {
       const userAppsRoot = tweakableKitUserAppsRoot(
         KIT_SLUG,
@@ -235,6 +239,10 @@ export async function createNewApp(
       const copy = pickAppCopy(listCloneSlugs(userAppsRoot));
       if (copy) {
         sourceCopyDir = path.join(userAppsRoot, copy);
+        sourceDataDir = resolveAppDataDir(
+          sourceCopyDir,
+          appStoreDirOf(app.getPath('userData'), sourceSlug, copy),
+        );
         if (await stageApprovedVersion(sourceSlug, copy, sourceCopyDir, staging)) {
           sourceAppDir = staging;
         } else {
@@ -303,10 +311,11 @@ export async function createNewApp(
       // "As it is now" brings the data, into the new app's copy only (its
       // original stays code, so a later "as installed" from it never carries
       // this data). The database through SQLite's backup API: the source may be
-      // running.
-      if (sourceCopyDir && res.initialCloneDir) {
+      // running. Placed in the new copy's folder, like an installed file's
+      // data: that copy's first launch takes it into its store.
+      if (sourceDataDir && res.initialCloneDir) {
         for (const file of NEW_APP_DATA_FILES) {
-          const src = path.join(sourceCopyDir, file);
+          const src = path.join(sourceDataDir, file);
           const dst = path.join(res.initialCloneDir, file);
           if (file === 'data.db') {
             const snap = await snapshotAppDataDb(src);
@@ -1307,7 +1316,7 @@ async function runOwnBackupRestore(
     const problem = fileDataProblem(sourceAppDir);
     if (problem) throw new Error(problem);
     const fileData = localDataInfo(sourceAppDir);
-    const current = localDataInfo(copyDir);
+    const current = localDataInfo(resolveAppDataDir(copyDir, copyStoreDir));
     if (
       fileData.lastMigrationId !== null &&
       current.lastMigrationId !== null &&

@@ -89,11 +89,18 @@ export interface AppProcessDeps {
    */
   distDir: string;
   /**
-   * The movable app folder (work tree) -> TWEAKABLE_APP_DIR: where data.db +
-   * window state live, so they survive a code apply while the CODE is airgapped
-   * in distDir.
+   * The copy's data folder -> TWEAKABLE_APP_DIR: where data.db, the app's
+   * preferences and its window state live. In the copy's core-owned store
+   * (app-data-dir.ts), so the data survives a code apply and stays out of the
+   * work tree the caged agent reads and writes.
    */
   dataDir: string;
+  /**
+   * The app folder (the work tree the agent edits) ->
+   * TWEAKABLE_APP_SOURCE_DIR, for the rare app that reads one of its own source
+   * files at run time (AGENTS.md). Never where the data is.
+   */
+  sourceDir: string;
   /**
    * The bundled-node contract the app's main process uses to spawn its own
    * backend: the backend runs on the core's bundled node (the starters'
@@ -1097,6 +1104,7 @@ export function startAppProcess(deps: AppProcessDeps): AppProcess {
       ...scrubSecretEnv(process.env),
       // The process-level env contract (read by the app's electron/main.cjs).
       TWEAKABLE_APP_DIR: deps.dataDir,
+      TWEAKABLE_APP_SOURCE_DIR: deps.sourceDir,
       TWEAKABLE_NODE_FILE: deps.nodeFile,
       TWEAKABLE_NODE_ARGS: JSON.stringify(deps.nodeArgs),
       TWEAKABLE_NODE_ENV: JSON.stringify(deps.nodeEnv),

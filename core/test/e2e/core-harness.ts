@@ -96,23 +96,25 @@ export const APP_ID = (() => {
 
 /**
  * Stage an ISOLATED copy of the app payload under `home` and return its path.
- * The core uses the app folder (KIT_APP_DIR -> appDir) as BOTH the code source
- * AND the data dir (TWEAKABLE_APP_DIR), so a running app writes its data files
- * there - window-state.json, app-prefs.json, data.db.
+ * The core uses the app folder (KIT_APP_DIR -> appDir) as the code source the
+ * assistant edits (the app's data - window-state.json, app-prefs.json, data.db
+ * - lives in the core's userData, dataDirFor).
  * Pointing the core at the real starter-app/ would dirty the source checkout
- * on every run, so each test runs against a throwaway copy. node_modules /
- * build / .svelte-kit are skipped: they are regenerable and the core rebuilds
- * its own in the dist anyway (the app folder's node_modules is never used at
- * runtime - the app runs from dist).
+ * when a spec edits it, so each test runs against a throwaway copy.
+ * node_modules / build / .svelte-kit are skipped: they are regenerable and the
+ * core rebuilds its own in the dist anyway (the app folder's node_modules is
+ * never used at runtime - the app runs from dist).
  */
 export function stageAppCopy(
   home: string,
   opts: { debug?: boolean; folder?: string; name?: string } = {},
 ): string {
   const dest = path.join(home, opts.folder ?? 'app');
-  // data.db* too: the checkout's dev database (gitignored, never shipped) would
-  // carry the dev's own notes + one-time settings (welcome seen, ideas used) -
-  // each run starts like a fresh install.
+  // The data files too: what an older dev launch left in the checkout
+  // (gitignored, never shipped) would carry the dev's own notes, one-time
+  // settings (welcome seen, ideas used), theme and window size - each run
+  // starts like a fresh install. (The core would take them out of the staged
+  // copy at every launch - app-data-dir.ts.)
   const skip = new Set([
     'node_modules',
     'build',
@@ -122,6 +124,8 @@ export function stageAppCopy(
     'data.db-wal',
     'data.db-shm',
     'data.db-journal',
+    'app-prefs.json',
+    'window-state.json',
   ]);
   fs.cpSync(APP_DIR, dest, {
     recursive: true,
@@ -260,15 +264,21 @@ export async function launchCore(
     env: coreLaunchEnv(home, appDir, opts),
     timeout: 60_000,
   });
-  // macOS takes Downloads from the user account, not HOME: without this, a
-  // safety export (or any other file defaulting to Downloads) lands in the
-  // developer's real ~/Downloads and the spec can't find it.
-  if (process.platform === 'darwin') {
-    const downloads = path.join(home, 'Downloads');
-    fs.mkdirSync(downloads, { recursive: true });
-    await app.evaluate(({ app: a }, d) => a.setPath('downloads', d), downloads);
-  }
+  await keepDownloadsInHome(app, home);
   return app;
+}
+
+/**
+ * macOS takes Downloads from the user account, not HOME: without this, a
+ * safety export (or any other file defaulting to Downloads) of a launched core
+ * lands in the developer's real ~/Downloads and the spec can't find it. For
+ * every spec that launches a core itself; nothing to do on the other systems.
+ */
+export async function keepDownloadsInHome(app: ElectronApplication, home: string): Promise<void> {
+  if (process.platform !== 'darwin') return;
+  const downloads = path.join(home, 'Downloads');
+  fs.mkdirSync(downloads, { recursive: true });
+  await app.evaluate(({ app: a }, d) => a.setPath('downloads', d), downloads);
 }
 
 /**
@@ -581,6 +591,22 @@ export function collectOutput(app: ElectronApplication): {
  */
 export function distDirFor(userData: string): string {
   return path.join(userData, 'apps', APP_ID, 'dist');
+}
+
+/**
+ * Where the launched app's DATA lives (data.db, app-prefs.json,
+ * window-state.json): its store's `data/` folder under the core's userData,
+ * never the app folder the caged agent reads and writes (app-data-dir.ts).
+ */
+export function dataDirFor(userData: string): string {
+  return path.join(userData, 'apps', APP_ID, 'data');
+}
+
+/**
+ * The same for an INSTALLED app's copy (`apps/<appSlug>/user-apps/<copy>`).
+ */
+export function installedDataDir(userData: string, appSlug: string, copy = 'main'): string {
+  return path.join(userData, 'apps', appSlug, 'user-apps', copy, 'data');
 }
 
 /**

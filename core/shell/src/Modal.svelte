@@ -149,6 +149,10 @@
   .a-settings.a-leave.a-gitc {
     width: min(920px, 100%);
   }
+  /* A data request: room for the rows it would change. */
+  .a-settings.a-leave.a-dr {
+    width: min(720px, 100%);
+  }
   .a-set-top {
     flex: 0 0 auto;
     display: flex;

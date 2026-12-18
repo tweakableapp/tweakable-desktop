@@ -136,6 +136,12 @@ export function folderProblemText(context: Translate, pr: SharedFolderProblem): 
   if (pr.reason === 'not-absolute') {
     return context.t('Choose a full folder path.', 'Choisissez un chemin de dossier complet.');
   }
+  if (pr.reason === 'data-dump') {
+    return context.t(
+      'This folder holds a copy of an app’s data (a tweakable-data folder, written by “Commit the data too”). It can’t be shared: the assistant has no access to your data, and could read it there - choose another folder.',
+      'Ce dossier contient une copie des données d’une application (un dossier tweakable-data, écrit par « Valider aussi les données »). Il ne peut pas être partagé : l’assistant n’a pas accès à vos données, et pourrait les y lire - choisissez un autre dossier.',
+    );
+  }
   if (pr.reason === 'whole-drive') {
     return context.t(
       'A whole drive can’t be shared - choose a specific folder.',

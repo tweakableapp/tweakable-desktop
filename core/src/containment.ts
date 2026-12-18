@@ -231,7 +231,9 @@ export function getContainment(raw: unknown): ContainmentRecord {
  * The shell-defined directories a level is resolved against.
  *   - installDir     : the immutable, shared CORE install dir
  *                      -> READ ONLY
- *   - appLocationDir : the ONE launched app's folder (code + data.db)
+ *   - appLocationDir : the ONE launched app's folder (its code; its DATA is
+ *                      not there but in its store, which no scope ever names
+ *                      - app-data-dir.ts)
  *                      -> READ/WRITE
  *   - scratchDir     : (optional) a shell-owned, per-app cache/HOME/TMP dir
  *                      OUTSIDE the app payload (under userData), READ/WRITE.

@@ -37,6 +37,7 @@ import {
   CORE_DIR,
   KIT_ROOT,
   FLAGS,
+  installedDataDir,
 } from './core-harness';
 import {
   tweakableKitAppTemplateDir,
@@ -221,8 +222,11 @@ test('New app: a second app of its own from the starter, opened; from a marketpl
       // ---- "As it is now": the copy's APPROVED version + its data, never an
       //      unapproved edit
       fs.writeFileSync(path.join(starterMain, 'pending-edit.txt'), 'not approved\n');
-      // the running starter's data
-      expect(fs.existsSync(path.join(starterMain, 'data.db'))).toBe(true);
+      // the running starter's data: in its store, never in its folder
+      // (app-data-dir.ts)
+      const starterData = installedDataDir(ud, 'starter-app');
+      expect(fs.existsSync(path.join(starterData, 'data.db'))).toBe(true);
+      expect(fs.existsSync(path.join(starterMain, 'data.db'))).toBe(false);
       const now = (await a.evaluate(() =>
         (window as any).shell.newApp('starter-app', 'Branch of my notes', 'current'),
       )) as { ok: boolean; slug: string };
@@ -236,8 +240,21 @@ test('New app: a second app of its own from the starter, opened; from a marketpl
       expect(fs.existsSync(path.join(nowCopy, 'approved-marker.txt'))).toBe(true);
       expect(fs.existsSync(path.join(nowTemplate, 'pending-edit.txt'))).toBe(false);
       expect(fs.existsSync(path.join(nowCopy, 'pending-edit.txt'))).toBe(false);
-      // The data goes into the new app's copy, never into its original.
-      expect(fs.statSync(path.join(nowCopy, 'data.db')).size).toBeGreaterThan(0);
+      // The data goes into the new app's copy, never into its original. The
+      // new app was opened: its first launch takes the data from its folder
+      // into its store (app-data-dir.ts) - done or not when it was stopped
+      // above, so the data is in the one or the other. The opened Core is a
+      // process of its own, with its own user-data folder somewhere under
+      // `home` (not `ud`): its store is found by its path's end.
+      const storeDb = path.relative(ud, path.join(installedDataDir(ud, now.slug), 'data.db'));
+      const nowData = [
+        ...(fs.readdirSync(home, { recursive: true }) as string[])
+          .filter((file) => file.endsWith(storeDb))
+          .map((file) => path.join(home, file)),
+        path.join(nowCopy, 'data.db'),
+      ].filter((file) => fs.existsSync(file));
+      expect(nowData.length).toBeGreaterThan(0);
+      expect(fs.statSync(nowData[0]).size).toBeGreaterThan(0);
       expect(fs.existsSync(path.join(nowTemplate, 'data.db'))).toBe(false);
       fs.rmSync(path.join(starterMain, 'pending-edit.txt'));
 
@@ -279,7 +296,7 @@ test('New app: a second app of its own from the starter, opened; from a marketpl
         }, file);
       // An export packs the APPROVED version (never a pending edit) + the data
       // files only "with my data".
-      const prefsAtSource = fs.existsSync(path.join(starterMain, 'app-prefs.json'));
+      const prefsAtSource = fs.existsSync(path.join(starterData, 'app-prefs.json'));
       const envelope = (file: string, withData: boolean, prefs = false) => {
         const dir = fs.mkdtempSync(path.join(home, 'x-'));
         extractPayload(file, dir);

@@ -22,7 +22,11 @@ import {
   writeContainment,
   readApplyMode,
   writeApplyMode,
+  readDataAccess,
+  readReproDataCopyAllowed,
   readRuntimeMode,
+  writeDataAccess,
+  writeReproDataCopyAllowed,
   writeRuntimeMode,
   readTypeCheckMode,
   writeTypeCheckMode,
@@ -104,6 +108,42 @@ test('apply mode defaults to the safe manual gate and is keyed per app', (t) => 
   assert.equal(readApplyMode('app.b'), 'manual');
   // Writing B did not flip A's gate.
   assert.equal(readApplyMode('app.a'), 'hot');
+});
+
+// What the assistant gets of an app's data without asking (data-access.ts):
+// nothing unless the user chose a wider level, for that app only.
+test('the data access level is "ask" by default, keyed per app, and unknown values are "ask"', (t) => {
+  freshCoreDb(t);
+  assert.equal(readDataAccess('app.a'), 'ask');
+  assert.equal(writeDataAccess(context, 'app.a', 'all'), 'all');
+  assert.equal(readDataAccess('app.a'), 'all');
+  // Another app is not touched.
+  assert.equal(readDataAccess('app.b'), 'ask');
+  assert.equal(writeDataAccess(context, 'app.b', 'read'), 'read');
+  assert.equal(readDataAccess('app.a'), 'all');
+  // Anything unknown is the safe level.
+  assert.equal(writeDataAccess(context, 'app.b', 'everything' as never), 'ask');
+  assert.equal(writeDataAccess(context, 'app.a', true as never), 'ask');
+  assert.equal(readDataAccess('app.a'), 'ask');
+});
+
+// "Always allow a copy of my data in the assistant's test copies": the agent
+// has no access to the app's data, so only a stored literal true lets its
+// throwaway copy start on a copy of it without asking.
+test('the data-copy permission is off by default, keyed per app, and on only for a literal true', (t) => {
+  freshCoreDb(t);
+  assert.equal(readReproDataCopyAllowed('app.a'), false);
+  assert.equal(writeReproDataCopyAllowed(context, 'app.a', true), true);
+  assert.equal(readReproDataCopyAllowed('app.a'), true);
+  // Another app is not touched.
+  assert.equal(readReproDataCopyAllowed('app.b'), false);
+  // Anything but true is a no.
+  assert.equal(writeReproDataCopyAllowed(context, 'app.b', 'yes' as never), false);
+  assert.equal(writeReproDataCopyAllowed(context, 'app.b', 1 as never), false);
+  assert.equal(readReproDataCopyAllowed('app.b'), false);
+  // Off again.
+  assert.equal(writeReproDataCopyAllowed(context, 'app.a', false), false);
+  assert.equal(readReproDataCopyAllowed('app.a'), false);
 });
 
 test('runtime mode defaults to stable, honors an env fallback, and is keyed per app', (t) => {

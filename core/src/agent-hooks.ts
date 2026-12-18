@@ -48,6 +48,13 @@
 // session's onRepro runs it (it can take minutes: a start installs + boots the
 // copy) and the answer is "ok\n" + one JSON line {"ok": <the action succeeded>,
 // "text": "..."}, "denied\n" without an onRepro.
+//
+// And the `tweakable-data` command's (data-cli.ts - what an agent may ask about
+// the app's data, data-request.ts): {"token", "event": "Data", "request":
+// {...}}, answered the same way by the session's onData. A change request
+// carries its SQL, so a Data line may be much longer than any other
+// (MAX_DATA_LINE), and its answer waits for the user (data-request.ts
+// TERMINAL_WAIT_MS).
 //==============================================================================
 
 import net from 'node:net';
@@ -66,6 +73,12 @@ export const HOOK_TOKEN_ENV = 'TWEAKABLE_HOOK_TOKEN';
  * longer is not ours.
  */
 const MAX_LINE = 8192;
+/**
+ * A Data message carries a change request's SQL (data-change.ts
+ * MAX_CHANGE_SQL_BYTES, 1 MB) as JSON, where a quote or a line break takes two
+ * characters.
+ */
+const MAX_DATA_LINE = 4 * 1024 * 1024;
 const MAX_URL = 4096;
 /**
  * agent-prompts.ts MAX_FORWARDED_PROMPT (the hook program's bound).
@@ -73,14 +86,25 @@ const MAX_URL = 4096;
 const MAX_PROMPT = MAX_FORWARDED_PROMPT;
 export const OPEN_URL_EVENT = 'OpenUrl';
 export const REPRO_EVENT = 'Repro';
+export const DATA_EVENT = 'Data';
 const CONNECTION_TIMEOUT_MS = 5000;
 /**
  * A Repro request waits for the action (app-repro.ts REPRO_START_TIMEOUT_MS +
  * the dependencies).
  */
 const REPRO_CONNECTION_TIMEOUT_MS = 210_000;
+/**
+ * A Data request waits for the user's decision on a change request
+ * (data-request.ts TERMINAL_WAIT_MS, 90 s) or for the core's read of the
+ * database.
+ */
+const DATA_CONNECTION_TIMEOUT_MS = 150_000;
 
-export type ReproHandler = (request: unknown) => Promise<{ ok: boolean; text: string }>;
+/**
+ * A command's request (`tweakable-repro`, `tweakable-data`): the answer's `ok`
+ * is the command's exit status, `text` what it prints.
+ */
+export type RequestHandler = (request: unknown) => Promise<{ ok: boolean; text: string }>;
 
 export interface HookRegistration {
   /**
@@ -108,13 +132,14 @@ export interface HookServer {
    * One registration per agent session: events carrying its token go to
    * `onEvent` (which may return a context string for the agent's turn; `prompt`
    * = the user's prompt on a UserPromptSubmit); its OpenUrl requests to
-   * `onOpenUrl` (true = opened), its Repro requests to `onRepro`. Without one,
-   * every OpenUrl / Repro is denied.
+   * `onOpenUrl` (true = opened), its Repro requests to `onRepro`, its Data
+   * requests to `onData`. Without one, every OpenUrl / Repro / Data is denied.
    */
   register(
     onEvent: (event: string, prompt?: string) => string | void,
     onOpenUrl?: (url: string) => boolean,
-    onRepro?: ReproHandler,
+    onRepro?: RequestHandler,
+    onData?: RequestHandler,
   ): HookRegistration;
   /**
    * Stop listening and remove the channel's folder.
@@ -148,7 +173,7 @@ export function parseHookMessage(
     if (typeof url !== 'string' || url.length === 0 || url.length > MAX_URL) return null;
     return { token, event, url };
   }
-  if (event === REPRO_EVENT) {
+  if (event === REPRO_EVENT || event === DATA_EVENT) {
     if (!request || typeof request !== 'object' || Array.isArray(request)) return null;
     return { token, event, request };
   }
@@ -171,7 +196,8 @@ export function startHookServer(dir: string, opts: { tcp?: boolean } = {}): Prom
   type Session = {
     onEvent: (event: string, prompt?: string) => string | void;
     onOpenUrl?: (url: string) => boolean;
-    onRepro?: ReproHandler;
+    onRepro?: RequestHandler;
+    onData?: RequestHandler;
   };
   const sessions = new Map<string, Session>();
 
@@ -184,20 +210,25 @@ export function startHookServer(dir: string, opts: { tcp?: boolean } = {}): Prom
       buf += chunk;
       const nl = buf.indexOf('\n');
       if (nl < 0) {
-        if (buf.length > MAX_LINE) sock.destroy();
+        if (buf.length > MAX_DATA_LINE) sock.destroy();
         return;
       }
       sock.removeAllListeners('data');
-      const msg = parseHookMessage(buf.slice(0, nl));
+      const parsed = parseHookMessage(buf.slice(0, nl));
+      // Only a Data message may be long.
+      const msg = parsed && (parsed.event === DATA_EVENT || nl <= MAX_LINE) ? parsed : null;
       const session = msg ? sessions.get(msg.token) : undefined;
-      if (msg?.event === REPRO_EVENT) {
-        const onRepro = session?.onRepro;
-        if (!onRepro) {
+      if (msg?.event === REPRO_EVENT || msg?.event === DATA_EVENT) {
+        const repro = msg.event === REPRO_EVENT;
+        const onRequest = repro ? session?.onRepro : session?.onData;
+        if (!onRequest) {
           sock.end('denied\n');
           return;
         }
-        sock.setTimeout(REPRO_CONNECTION_TIMEOUT_MS, () => sock.destroy());
-        void onRepro(msg.request)
+        sock.setTimeout(repro ? REPRO_CONNECTION_TIMEOUT_MS : DATA_CONNECTION_TIMEOUT_MS, () =>
+          sock.destroy(),
+        );
+        void onRequest(msg.request)
           .catch((err: unknown) => ({
             ok: false,
             text: errorText(err),
@@ -240,9 +271,9 @@ export function startHookServer(dir: string, opts: { tcp?: boolean } = {}): Prom
         dir,
         socketPath,
         port,
-        register(onEvent, onOpenUrl, onRepro) {
+        register(onEvent, onOpenUrl, onRepro, onData) {
           const token = randomBytes(32).toString('hex');
-          sessions.set(token, { onEvent, onOpenUrl, onRepro });
+          sessions.set(token, { onEvent, onOpenUrl, onRepro, onData });
           // In the TCP mode the caller adds HOOK_SOCKET_ENV (its pipe bridge's
           // path).
           const env: Record<string, string> = { [HOOK_TOKEN_ENV]: token };

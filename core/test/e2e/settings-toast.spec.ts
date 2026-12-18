@@ -82,9 +82,15 @@ test('settings: an action result is a toast that stays until closed, a section c
     await pane.evaluate((el) => (el.scrollTop = el.scrollHeight));
     expect(await pane.evaluate((el) => el.scrollTop), 'the pane scrolls').toBeGreaterThan(0);
     const paneBox = await pane.boundingBox();
+    expect(paneBox, 'the pane is laid out').toBeTruthy();
+    // The toast slides in from above: measured once it has settled.
+    await expect
+      .poll(async () => (await toast.boundingBox())?.y ?? -1, {
+        message: 'at the top of the visible pane',
+        timeout: 5_000,
+      })
+      .toBeGreaterThanOrEqual(paneBox!.y);
     const toastBox = await toast.boundingBox();
-    expect(paneBox && toastBox, 'both are laid out').toBeTruthy();
-    expect(toastBox!.y, 'at the top of the visible pane').toBeGreaterThanOrEqual(paneBox!.y);
     expect(toastBox!.y + toastBox!.height).toBeLessThan(paneBox!.y + 80);
     await pane.evaluate((el) => (el.scrollTop = 0));
 

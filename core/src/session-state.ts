@@ -184,6 +184,14 @@ export interface SessionState {
   cloneSlug: string | null;
   storeKey: string;
   appStoreDir: string;
+  /**
+   * Where this copy's DATA lives (data.db, app-prefs.json, window-state.json):
+   * `<appStoreDir>/data`, outside the app folder the caged agent reads and
+   * writes - the app gets it as TWEAKABLE_APP_DIR (app-data-dir.ts). Set at
+   * launch by the adoption; it is the app folder only when that failed (the
+   * data then stays where an older Kit kept it).
+   */
+  dataDir: string;
   activeScope: ContainmentScope | null;
   /**
    * The shell's egress broker - the confined agent's only web path. One per
@@ -345,6 +353,7 @@ export const session: SessionState = {
   cloneSlug: null,
   storeKey: 'app',
   appStoreDir: '',
+  dataDir: '',
   activeScope: null,
   egressBroker: null,
   egressBridge: null,

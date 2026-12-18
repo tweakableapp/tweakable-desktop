@@ -24,6 +24,10 @@ import {
   copyTreeNoFollow,
   createReproChannel,
   createReproController,
+  dataCopyTooBig,
+  DATA_COPY_REFUSED,
+  placeDataCopy,
+  REPRO_MAX_COPY_BYTES,
   manifestDevCommand,
   parseKeyCombo,
   parseReproRequest,
@@ -569,7 +573,10 @@ function fixture(opts: { sameLock?: boolean; devCommand?: boolean } = {}) {
   const dist = path.join(root, 'dist');
   const store = path.join(root, 'store');
   const tmpRoot = path.join(root, 'tmp');
-  for (const d of [work, dist, store, tmpRoot, path.join(dist, 'node_modules', 'dep')]) {
+  // The app's data: in the copy's store, never in the work tree
+  // (app-data-dir.ts).
+  const data = path.join(store, 'data');
+  for (const d of [work, dist, store, data, tmpRoot, path.join(dist, 'node_modules', 'dep')]) {
     fs.mkdirSync(d, { recursive: true });
   }
   fs.writeFileSync(
@@ -577,7 +584,9 @@ function fixture(opts: { sameLock?: boolean; devCommand?: boolean } = {}) {
     JSON.stringify(opts.devCommand === false ? {} : { dev: { command: 'vite dev' } }),
   );
   fs.writeFileSync(path.join(work, 'package-lock.json'), '{"v":1}');
-  fs.writeFileSync(path.join(work, 'data.db'), 'DATA');
+  fs.writeFileSync(path.join(data, 'data.db'), 'DATA');
+  fs.writeFileSync(path.join(data, 'app-prefs.json'), '{"theme":"dark"}');
+  fs.writeFileSync(path.join(data, 'window-state.json'), '{"width":900}');
   fs.writeFileSync(path.join(work, 'main.js'), 'code');
   fs.writeFileSync(
     path.join(dist, 'package-lock.json'),
@@ -586,7 +595,7 @@ function fixture(opts: { sameLock?: boolean; devCommand?: boolean } = {}) {
   fs.writeFileSync(path.join(dist, 'node_modules', 'dep', 'index.js'), 'dep');
   const driver = path.join(root, 'fake-driver.cjs');
   fs.writeFileSync(driver, FAKE_DRIVER);
-  return { root, work, dist, store, tmpRoot, driver };
+  return { root, work, dist, store, data, tmpRoot, driver };
 }
 
 function controllerFor(
@@ -598,11 +607,13 @@ function controllerFor(
   installs: string[];
   confined: ContainmentScope[];
   readers: ContainmentScope[];
+  asks: { count: number };
 } {
   const spawned: { file: string; args: string[]; opts: SpawnOptions; child: ChildProcess }[] = [];
   const installs: string[] = [];
   const confined: ContainmentScope[] = [];
   const readers: ContainmentScope[] = [];
+  const asks = { count: 0 };
   const deps: ReproDeps = {
     // The host's own: the controller's fd 3 + kill differ per platform (WIN
     // below).
@@ -611,6 +622,14 @@ function controllerFor(
     workTree: () => f.work,
     distDir: () => f.dist,
     storeDir: () => f.store,
+    dataDir: () => f.data,
+    // The unit stand-in for SQLite's backup.
+    snapshotDb: async (src, dest) => fs.copyFileSync(src, dest, fs.constants.COPYFILE_EXCL),
+    // The user says no unless a test says otherwise.
+    allowDataCopy: async () => {
+      asks.count++;
+      return false;
+    },
     tmpRoot: () => f.tmpRoot,
     sourceFiles: async () => new Set(['tweakable.json', 'package-lock.json', 'main.js']),
     scope: () => ({
@@ -673,12 +692,12 @@ function controllerFor(
     },
     ...over,
   };
-  return { deps, spawned, installs, confined, readers };
+  return { deps, spawned, installs, confined, readers, asks };
 }
 
 test('controller: start copies the work tree + approved deps, runs caged, acts, stops and cleans up', async () => {
   const f = fixture();
-  const { deps, spawned, installs, confined, readers } = controllerFor(f);
+  const { deps, spawned, installs, confined, readers, asks } = controllerFor(f);
   const c = createReproController(deps);
   assert.equal(c.unavailable(), null);
   const none = await c.handle({ action: 'click', text: 'x' });
@@ -699,7 +718,11 @@ test('controller: start copies the work tree + approved deps, runs caged, acts, 
   const copy = env.TWEAKABLE_APP_DIR;
   assert.ok(copy.startsWith(path.join(f.store, 'repro', 'r-')));
   assert.ok(s.args.includes(`--run-app-dist=${copy}`));
-  assert.equal(fs.readFileSync(path.join(copy, 'data.db'), 'utf8'), 'DATA');
+  // No data by default (a first launch), and the user is not asked anything.
+  assert.match(started.text, /no data \(like a first launch\)/);
+  assert.equal(fs.existsSync(path.join(copy, 'data.db')), false);
+  assert.equal(fs.existsSync(path.join(copy, 'app-prefs.json')), false);
+  assert.equal(asks.count, 0);
   assert.equal(fs.readFileSync(path.join(copy, 'node_modules', 'dep', 'index.js'), 'utf8'), 'dep');
   assert.equal(env.TWEAKABLE_RUNTIME, 'dev');
   assert.ok(env[TMP_VAR].startsWith(path.join(f.tmpRoot, 'twk-repro-')));
@@ -735,9 +758,167 @@ test('controller: start copies the work tree + approved deps, runs caged, acts, 
   assert.equal(c.running, false);
   assert.equal(fs.existsSync(instance), false);
   assert.equal(fs.existsSync(tmpDir), false);
-  // The user's own files are as they were.
-  assert.equal(fs.readFileSync(path.join(f.work, 'data.db'), 'utf8'), 'DATA');
+  // The user's own data is as it was.
+  assert.equal(fs.readFileSync(path.join(f.data, 'data.db'), 'utf8'), 'DATA');
   fs.rmSync(f.root, { recursive: true, force: true });
+});
+
+// The agent has no access to the app's data (app-data-dir.ts): a copy of it in
+// the throwaway copy is the USER's to give, asked at every start.
+test('controller: data "copy" asks the user; a yes puts a copy of the data in the instance', async () => {
+  const f = fixture();
+  // An entry of that name in the work tree (the agent made it): never the data.
+  fs.writeFileSync(path.join(f.work, 'data.db'), 'PLANTED');
+  const asked = { count: 0 };
+  const { deps, spawned } = controllerFor(f, {
+    allowDataCopy: async () => {
+      asked.count++;
+      return true;
+    },
+  });
+  const c = createReproController(deps);
+  const started = await c.handle({ action: 'start', data: 'copy' });
+  assert.equal(started.ok, true, started.text);
+  assert.equal(asked.count, 1);
+  assert.match(started.text, /with a copy of its data/);
+  const copy = (spawned[0].opts.env as Record<string, string>).TWEAKABLE_APP_DIR;
+  assert.equal(fs.readFileSync(path.join(copy, 'data.db'), 'utf8'), 'DATA');
+  assert.equal(fs.readFileSync(path.join(copy, 'app-prefs.json'), 'utf8'), '{"theme":"dark"}');
+  // The window geometry is per window: not part of a copy of the data.
+  assert.equal(fs.existsSync(path.join(copy, 'window-state.json')), false);
+  const logs = await c.handle({ action: 'logs' });
+  assert.match(
+    logs.text,
+    /a copy of the app's data, allowed by the user: data\.db, app-prefs\.json/,
+  );
+  await c.stop();
+  // The user's data: read, never changed.
+  assert.equal(fs.readFileSync(path.join(f.data, 'data.db'), 'utf8'), 'DATA');
+  fs.rmSync(f.root, { recursive: true, force: true });
+});
+
+test('controller: data "copy" the user says no to starts nothing, and the running copy stays', async () => {
+  const f = fixture();
+  const { deps, spawned, asks } = controllerFor(f);
+  const c = createReproController(deps);
+  const first = await c.handle({ action: 'start' });
+  assert.equal(first.ok, true, first.text);
+  const refused = await c.handle({ action: 'start', data: 'copy' });
+  assert.equal(refused.ok, false);
+  assert.equal(refused.text, DATA_COPY_REFUSED);
+  assert.equal(asks.count, 1);
+  assert.equal(spawned.length, 1); // no second copy was started
+  assert.equal(c.running, true); // the one that ran keeps running
+  // Only that one instance exists: nothing of the data was copied anywhere.
+  const instances = fs.readdirSync(path.join(f.store, 'repro')).filter((n) => !n.includes('.'));
+  assert.equal(instances.length, 1);
+  assert.equal(fs.existsSync(path.join(f.store, 'repro', instances[0], 'app', 'data.db')), false);
+  await c.stop();
+  fs.rmSync(f.root, { recursive: true, force: true });
+});
+
+test('controller: at the Unconfined level a copy of the data is not asked for (nothing is kept from the agent)', async () => {
+  const f = fixture();
+  const { deps, spawned, asks } = controllerFor(f, {
+    scope: () => ({
+      level: 'unconfined',
+      unconfined: true,
+      read: [],
+      write: [],
+      hosts: ['*'],
+      grants: [],
+    }),
+    broker: () => null,
+  });
+  const c = createReproController(deps);
+  const started = await c.handle({ action: 'start', data: 'copy' });
+  assert.equal(started.ok, true, started.text);
+  assert.equal(asks.count, 0);
+  const copy = (spawned[0].opts.env as Record<string, string>).TWEAKABLE_APP_DIR;
+  assert.equal(fs.readFileSync(path.join(copy, 'data.db'), 'utf8'), 'DATA');
+  await c.stop();
+  fs.rmSync(f.root, { recursive: true, force: true });
+});
+
+test('controller: data still in the work tree (an adoption that failed) comes with its copy, as before', async () => {
+  const f = fixture();
+  fs.writeFileSync(path.join(f.work, 'data.db'), 'IN THE WORK TREE');
+  const { deps, spawned, asks } = controllerFor(f, { dataDir: () => null });
+  const c = createReproController(deps);
+  const started = await c.handle({ action: 'start', data: 'copy' });
+  assert.equal(started.ok, true, started.text);
+  assert.equal(asks.count, 0); // the agent reads that folder already
+  const copy = (spawned[0].opts.env as Record<string, string>).TWEAKABLE_APP_DIR;
+  assert.equal(fs.readFileSync(path.join(copy, 'data.db'), 'utf8'), 'IN THE WORK TREE');
+  await c.stop();
+  fs.rmSync(f.root, { recursive: true, force: true });
+});
+
+test('controller: a failed copy of the data starts nothing and leaves no instance', async () => {
+  const f = fixture();
+  const { deps, spawned } = controllerFor(f, {
+    allowDataCopy: async () => true,
+    snapshotDb: async () => {
+      throw new Error('database is locked');
+    },
+  });
+  const c = createReproController(deps);
+  const started = await c.handle({ action: 'start', data: 'copy' });
+  assert.equal(started.ok, false);
+  assert.match(started.text, /Could not copy the app's data: database is locked/);
+  assert.equal(spawned.length, 0);
+  const left = fs.readdirSync(path.join(f.store, 'repro'));
+  assert.deepEqual(left, []);
+  fs.rmSync(f.root, { recursive: true, force: true });
+});
+
+test('controller: data too big for a copy is refused before the user is asked', async () => {
+  const f = fixture();
+  // A sparse file: over the cap without writing it.
+  fs.truncateSync(path.join(f.data, 'data.db'), REPRO_MAX_COPY_BYTES + 1);
+  const { deps, spawned, asks } = controllerFor(f, { allowDataCopy: async () => true });
+  const c = createReproController(deps);
+  const started = await c.handle({ action: 'start', data: 'copy' });
+  assert.equal(started.ok, false);
+  assert.match(started.text, /too big for a copy \(1024 MB, the limit is 1024 MB\)/);
+  assert.equal(asks.count, 0);
+  assert.equal(spawned.length, 0);
+  fs.rmSync(f.root, { recursive: true, force: true });
+});
+
+test('dataCopyTooBig counts the database, its WAL and the preferences', () => {
+  const root = tmp();
+  assert.equal(dataCopyTooBig(root), null); // no data yet
+  fs.writeFileSync(path.join(root, 'data.db'), 'x');
+  assert.equal(dataCopyTooBig(root), null);
+  // A sparse WAL: with the database's one byte, just over the cap.
+  fs.writeFileSync(path.join(root, 'data.db-wal'), '');
+  fs.truncateSync(path.join(root, 'data.db-wal'), REPRO_MAX_COPY_BYTES);
+  assert.match(dataCopyTooBig(root) ?? '', /too big/);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('placeDataCopy: only what is there, plain files only, replacing an entry of the same name', async () => {
+  const root = tmp();
+  const data = path.join(root, 'data');
+  const inst = path.join(root, 'instance');
+  fs.mkdirSync(data);
+  fs.mkdirSync(inst);
+  const snap = async (src: string, dest: string) =>
+    fs.copyFileSync(src, dest, fs.constants.COPYFILE_EXCL);
+  assert.deepEqual(await placeDataCopy(data, inst, snap), []);
+  fs.writeFileSync(path.join(data, 'app-prefs.json'), '{}');
+  assert.deepEqual(await placeDataCopy(data, inst, snap), ['app-prefs.json']);
+  fs.writeFileSync(path.join(data, 'data.db'), 'REAL');
+  // What the work tree's copy left there: a folder of that name, stale
+  // sidecars.
+  fs.rmSync(path.join(inst, 'app-prefs.json'));
+  fs.mkdirSync(path.join(inst, 'data.db'));
+  fs.writeFileSync(path.join(inst, 'data.db-wal'), 'stale');
+  assert.deepEqual(await placeDataCopy(data, inst, snap), ['data.db', 'app-prefs.json']);
+  assert.equal(fs.readFileSync(path.join(inst, 'data.db'), 'utf8'), 'REAL');
+  assert.equal(fs.existsSync(path.join(inst, 'data.db-wal')), false);
+  fs.rmSync(root, { recursive: true, force: true });
 });
 
 test('controller: data "empty" copies the tracked files only; a changed lockfile installs in the cage', async () => {
@@ -1010,7 +1191,8 @@ test('controller (Windows, the real cage): the copy runs caged, reaches only the
   const f = fixture();
   t.after(() => fs.rmSync(f.root, { recursive: true, force: true, maxRetries: 10 }));
   // The driver travels with the work tree (the cage reads only the core + the
-  // instance).
+  // instance), as one of the app's source files: a copy without the user's
+  // data holds only those.
   fs.copyFileSync(f.driver, path.join(f.work, 'fake-driver.cjs'));
   const secret = path.join(f.root, 'secret.txt');
   fs.writeFileSync(secret, 'SECRET');
@@ -1027,6 +1209,8 @@ test('controller (Windows, the real cage): the copy runs caged, reaches only the
   const { deps } = controllerFor(f, {
     platform: 'win32',
     installDir: coreRoot,
+    sourceFiles: async () =>
+      new Set(['tweakable.json', 'package-lock.json', 'main.js', 'fake-driver.cjs']),
     cageUsable: () => winGuiCageUsable(coreRoot),
     broker: () => ({
       port,

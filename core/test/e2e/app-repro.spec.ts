@@ -25,7 +25,6 @@ import { DatabaseSync } from 'node:sqlite';
 import {
   launchCore,
   collectOutput,
-  stagedAppDir,
   assistantPage,
   killStrays,
   freePort,
@@ -34,6 +33,7 @@ import {
   poll,
   closeCore,
   APP_ID,
+  dataDirFor,
 } from './core-harness';
 
 type Bridge = { assistant: { setConfig: (p: Record<string, unknown>) => Promise<unknown> } };
@@ -63,7 +63,7 @@ interface ToolResult {
  * The fake API: streams a tool_use for the next SCRIPT step (or the closing
  * text), and records the tool_result the model received for each step.
  */
-function startFakeAnthropic(): Promise<{
+function startFakeAnthropic(script: Record<string, unknown>[] = SCRIPT): Promise<{
   url: string;
   results: ToolResult[];
   close: () => void;
@@ -130,14 +130,14 @@ function startFakeAnthropic(): Promise<{
           usage: { input_tokens: 1, output_tokens: 1 },
         },
       });
-      if (step < SCRIPT.length) {
+      if (step < script.length) {
         ev('content_block_start', {
           index: 0,
           content_block: { type: 'tool_use', id: `toolu_${step}`, name: 'app_repro', input: {} },
         });
         ev('content_block_delta', {
           index: 0,
-          delta: { type: 'input_json_delta', partial_json: JSON.stringify(SCRIPT[step]) },
+          delta: { type: 'input_json_delta', partial_json: JSON.stringify(script[step]) },
         });
         ev('content_block_stop', { index: 0 });
         ev('message_delta', {
@@ -234,7 +234,7 @@ test('the assistant starts, sees, drives and stops a throwaway copy of the app',
     expect(r[7].text, steps).toMatch(/\[repro\] the page settled after \d+ ms/);
     expect(r[8].text).toContain('Stopped the app copy');
     // ...and never in the user's own data.
-    const db = new DatabaseSync(path.join(stagedAppDir(home), 'data.db'), { readOnly: true });
+    const db = new DatabaseSync(path.join(dataDirFor(userData), 'data.db'), { readOnly: true });
     try {
       const row = db.prepare('select count(*) as n from notes where title = ?').get(NOTE) as {
         n: number;
@@ -256,6 +256,145 @@ test('the assistant starts, sees, drives and stops a throwaway copy of the app',
     }
     const tmpRoot = process.platform === 'darwin' ? '/tmp' : os.tmpdir();
     expect(fs.readdirSync(tmpRoot).filter((n) => n.startsWith('twk-repro-'))).toEqual([]);
+  } finally {
+    await appBrowser?.close().catch(() => {});
+    await closeCore(app);
+    if (userData) killStrays(userData);
+    fake.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+/**
+ * The assistant has no access to the app's data (app-data-dir.ts): its copy
+ * starts empty, and a copy of the data is the USER's to give, asked in a native
+ * box at every start.
+ */
+const PRIVATE_NOTE = 'e2e private note';
+const DATA_SCRIPT: Record<string, unknown>[] = [
+  { action: 'start', data: 'copy' }, // the user says no
+  { action: 'start', data: 'copy' }, // the user says yes
+  { action: 'logs' },
+];
+
+test('a copy of the data in the throwaway copy: only with the user yes, asked each time', async () => {
+  test.skip(
+    process.platform !== 'linux' && process.platform !== 'win32' && process.platform !== 'darwin',
+    'the throwaway app copy runs on Linux, Windows and macOS',
+  );
+  test.setTimeout(240_000);
+  const fake = await startFakeAnthropic(DATA_SCRIPT);
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tw-app-repro-data-'));
+  const debugPort = await freePort();
+  const app: ElectronApplication = await launchCore(home, {
+    debugPort,
+    env: { TWEAKABLE_DEV_ANTHROPIC_BASE_URL: fake.url },
+  });
+  const { sawMarker, dump } = collectOutput(app);
+  let userData = '';
+  let appBrowser: Browser | null = null;
+  try {
+    expect(await sawMarker('[app] window shown', 90_000), dump()).toBe(true);
+    userData = await app.evaluate(({ app: a }) => a.getPath('userData'));
+    // The user's own data: a note only their database holds.
+    const userDb = new DatabaseSync(path.join(dataDirFor(userData), 'data.db'));
+    try {
+      userDb
+        .prepare(
+          'insert into notes (title, color, board_w, created_at, updated_at) values (?, ?, ?, ?, ?)',
+        )
+        .run(PRIVATE_NOTE, 'yellow', 200, Date.now(), Date.now());
+    } finally {
+      userDb.close();
+    }
+    // The "copy of your data?" box: the user says no the first time, yes the
+    // second (button 1 = Allow once), never "always".
+    await app.evaluate(({ dialog }) => {
+      const g = globalThis as unknown as { e2eDataAsks: string[] };
+      g.e2eDataAsks = [];
+      (dialog as unknown as { showMessageBox: unknown }).showMessageBox = async (
+        ...args: unknown[]
+      ) => {
+        const opts = (args.length > 1 ? args[1] : args[0]) as { message?: string };
+        g.e2eDataAsks.push(opts.message ?? '');
+        return { response: g.e2eDataAsks.length === 1 ? 0 : 1, checkboxChecked: false };
+      };
+    });
+
+    const conn = await connectAppPage(debugPort);
+    appBrowser = conn.browser;
+    await conn.page.locator('.tb-assistant').click({ timeout: 15_000 });
+    expect(await poll(async () => (await visibleWindowCount(app)) >= 1, 15_000), dump()).toBe(true);
+    const a = await assistantPage(app);
+    await a.evaluate(() =>
+      (window as unknown as Bridge).assistant.setConfig({
+        billing: 'key',
+        provider: 'anthropic',
+        key: 'sk-e2e-test-key',
+        techLevel: 'developer',
+      }),
+    );
+    await a.reload();
+    const composer = a.locator('textarea.a-composebox');
+    await expect(composer).toBeVisible({ timeout: 15_000 });
+    await composer.fill('My notes look wrong - can you check with my data?');
+    await composer.press('Enter');
+    await expect(a.getByText('I reproduced it in a throwaway copy.')).toBeVisible({
+      timeout: 180_000,
+    });
+
+    const r = fake.results;
+    const steps = r.map((x, i) => `#${i} ${x.text.slice(0, 600)}`).join('\n---\n');
+    expect(r.length, steps).toBe(DATA_SCRIPT.length);
+    // No: nothing starts, and the agent is told to go on without the data.
+    expect(r[0].text, steps).toContain('The user did not allow a copy of their data');
+    // Yes: the copy runs on a copy of the data.
+    expect(r[1].text, steps).toContain('Started a throwaway copy of the app');
+    expect(r[1].text, steps).toContain('with a copy of its data');
+    expect(r[2].text, steps).toContain("a copy of the app's data, allowed by the user: data.db");
+    // Asked both times, in the core's own box.
+    const asks = await app.evaluate(
+      () => (globalThis as unknown as { e2eDataAsks: string[] }).e2eDataAsks,
+    );
+    expect(asks.length, steps).toBe(2);
+    expect(asks[0]).toContain('copy of your data');
+
+    // The running copy holds the note - in ITS database, a copy made by the
+    // core: the agent's own folder (the work tree) still has no data file.
+    const reproRoot = path.join(userData, 'apps', APP_ID, 'repro');
+    const instances = fs.readdirSync(reproRoot).filter((n) => /^r-[0-9a-f]+$/.test(n));
+    expect(instances.length, steps).toBe(1);
+    const copyDb = new DatabaseSync(path.join(reproRoot, instances[0], 'app', 'data.db'), {
+      readOnly: true,
+    });
+    try {
+      const row = copyDb
+        .prepare('select count(*) as n from notes where title = ?')
+        .get(PRIVATE_NOTE) as { n: number };
+      expect(row.n).toBe(1);
+    } finally {
+      copyDb.close();
+    }
+    for (const name of ['data.db', 'app-prefs.json', 'window-state.json'])
+      expect(fs.existsSync(path.join(home, 'app', name)), name).toBe(false);
+
+    // The per-app "always allow": off by default, kept once set, and only the
+    // assistant window (the shell) can set it.
+    type ShellData = {
+      getReproDataCopy(): Promise<boolean>;
+      setReproDataCopy(on: boolean): Promise<boolean>;
+    };
+    expect(
+      await a.evaluate(() => (window as unknown as { shell: ShellData }).shell.getReproDataCopy()),
+    ).toBe(false);
+    expect(
+      await a.evaluate(() =>
+        (window as unknown as { shell: ShellData }).shell.setReproDataCopy(true),
+      ),
+    ).toBe(true);
+    expect(
+      await a.evaluate(() => (window as unknown as { shell: ShellData }).shell.getReproDataCopy()),
+    ).toBe(true);
   } finally {
     await appBrowser?.close().catch(() => {});
     await closeCore(app);

@@ -56,6 +56,7 @@ import {
   assistantPage,
   closeCore,
   devKitSigningKey,
+  keepDownloadsInHome,
   killStrays,
   CORE_DIR,
   KIT_ROOT,
@@ -224,6 +225,7 @@ function scenario(home: string, slug: string = SLUG) {
         env,
         timeout: 60_000,
       });
+      await keepDownloadsInHome(s.core, home);
       s.out = collectOutput(s.core);
       expect(await s.out.sawMarker('[app] window shown', 180_000), s.out.dump()).toBe(true);
     },

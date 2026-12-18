@@ -433,12 +433,12 @@ const MAC_SYSTEM_DENY = ['/private/etc', '/private/var/db/dslocal'];
  * before opening it - notably node:sqlite / SQLite's VFS, via realpath - can
  * resolve it. WHY macOS-only (this helper feeds macProfile): SQLite stats each
  * ancestor of a db file at open; Linux/Landlock does not mediate `stat`, so an
- * in-scope `data.db` opens fine there, but macOS Seatbelt with `(deny default)`
- * refuses stat of the scoped paths' ancestors (/Users, /Users/<user>, ...), so
- * `new DatabaseSync(appDir + '/data.db')` fails with SQLITE_CANTOPEN(14) even
- * though the db file itself is readable (`/` + the app dir stat OK, every
- * ancestor in between = EPERM). Granting file-read-METADATA on just these
- * literals fixes it.
+ * in-scope database (a test's, the agent's own) opens fine there, but macOS
+ * Seatbelt with `(deny default)` refuses stat of the scoped paths' ancestors
+ * (/Users, /Users/<user>, ...), so `new DatabaseSync(appDir + '/test.db')`
+ * fails with SQLITE_CANTOPEN(14) even though the db file itself is readable
+ * (`/` + the app dir stat OK, every ancestor in between = EPERM). Granting
+ * file-read-METADATA on just these literals fixes it.
  */
 function macAncestorDirs(paths: string[]): string[] {
   const seen = new Set<string>();
@@ -554,7 +554,7 @@ export function macProfile(scope: ContainmentScope, opts: HelperNetOpts = {}): s
     lines.push(`(allow file-write* file-read* (subpath "${sbplPath(p)}"))`);
   // Ancestor stat: let path canonicalization (realpath) traverse the scoped
   // paths so tools that resolve a file's path before opening it work - notably
-  // node:sqlite (SQLITE_CANTOPEN(14) on an in-scope data.db otherwise;
+  // node:sqlite (SQLITE_CANTOPEN(14) on an in-scope database otherwise;
   // Linux/Landlock doesn't gate stat, so it needs no such rule). METADATA ONLY
   // on the exact ancestor literals: this grants `stat`, NOT contents and NOT
   // directory listing (`ls`/read of these dirs stays denied - that needs

@@ -39,6 +39,7 @@ import {
   CORE_DIR,
   KIT_ROOT,
   FLAGS,
+  installedDataDir,
 } from './core-harness';
 import {
   tweakableKitAppTemplateDir,
@@ -203,15 +204,19 @@ test('Replace with "also replace the data": a safety export first, then the file
     const locals = fs.readdirSync(appsRoot).filter((n) => n.startsWith('local-'));
     expect(locals).toHaveLength(1);
     localSlug = locals[0];
-    const localDb = path.join(mainOf(localSlug), 'data.db');
-    expect(markerOf(localDb)).toBe('A');
+    // A fresh install places the file's data in the copy's folder; the copy's
+    // first launch takes it into its store (app-data-dir.ts), where it lives
+    // from then on.
+    const localFolderDb = path.join(mainOf(localSlug), 'data.db');
+    const localDb = path.join(installedDataDir(ud, localSlug), 'data.db');
+    expect(markerOf(localFolderDb)).toBe('A');
     accept(localSlug);
 
     // ---- Install #2 over it, copy CLOSED: replace without the data keeps it
     //      ...
-    setMarker(localDb, 'B');
+    setMarker(localFolderDb, 'B');
     let log = install(['--replace']);
-    expect(markerOf(localDb)).toBe('B');
+    expect(markerOf(localFolderDb)).toBe('B');
     expect(readUpdatePending(storeOf(localSlug))?.data).toBe(false);
     expect(safetyFiles()).toHaveLength(0);
     // ... and with the data: "B" saved first (where the last export went), "A"
@@ -221,7 +226,7 @@ test('Replace with "also replace the data": a safety export first, then the file
     expect(safetyFiles(), log).toHaveLength(1);
     expect(markerInExport(path.join(exportsDir, safetyFiles()[0]), home)).toBe('B');
     expect(readUpdatePending(storeOf(localSlug))?.data).toBe(true);
-    expect(markerOf(localDb), 'nothing changes before the copy runs').toBe('B');
+    expect(markerOf(localFolderDb), 'nothing changes before the copy runs').toBe('B');
 
     // ---- Its launch: the data is swapped in before the app starts ----
     core = await electron.launch({
@@ -234,6 +239,7 @@ test('Replace with "also replace the data": a safety export first, then the file
     // (The swap runs before the output is collected - collectOutput misses
     // early lines: check the files.)
     expect(markerOf(localDb), out.dump()).toBe('A');
+    expect(fs.existsSync(localFolderDb), 'no database is left in the copy folder').toBe(false);
     expect(readUpdatePending(storeOf(localSlug)), 'the marker is consumed').toBe(null);
     expect(fs.existsSync(path.join(storeOf(localSlug), 'pending-data')), out.dump()).toBe(false);
 

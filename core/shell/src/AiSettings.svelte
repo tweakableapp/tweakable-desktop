@@ -4,12 +4,12 @@
 <!--
   Settings > AI: which AI the assistant uses - the provider (a rich dropdown),
   its billing (an API key, or a terminal agent: Claude Code, Codex, Grok Build,
-  Antigravity), the model (+ effort), the server URL of a custom endpoint -
-  and each terminal agent's version card. Most choices save at once; the key, the server URL and a typed
-  model wait for their button, so the leave guard asks about them
-  (guardSection). The terminal agents' state and what the choice makes of the
-  panel (terminalMode) live in ai.svelte.ts; App.svelte owns the Pro dialog, the
-  Claude Code admin dialog and the "Connect an AI" screen.
+  Antigravity), the model (+ effort), the server URL of a custom endpoint - and
+  each terminal agent's version card. Most choices save at once; the key, the
+  server URL and a typed model wait for their button, so the leave guard asks
+  about them (guardSection). The terminal agents' state and what the choice
+  makes of the panel (terminalMode) live in ai.svelte.ts; App.svelte owns the
+  Pro dialog, the Claude Code admin dialog and the "Connect an AI" screen.
 -->
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
