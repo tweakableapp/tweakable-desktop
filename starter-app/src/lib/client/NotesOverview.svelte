@@ -3,8 +3,11 @@
   // NotesOverview.svelte - the "Notes overview" tab of the top pane: the notes
   // at a glance (how many, how many this week, how many of each color - counted
   // by the database, see getStats in lib/server/notes/notesService.ts) and the
-  // most recently edited notes (click one to open it), as two compact cards
-  // side by side (they wrap on a narrow pane).
+  // most recently edited notes (click one to open it), laid straight on the
+  // pane like a page of a notebook: a big serif count on the left with the
+  // week's and the colors' figures under it, the recent notes on the right
+  // (under it when the pane is narrow). The serif face is the system's own
+  // (`--font-serif` in ui.css).
   //============================================================================
 
   import { onMount } from 'svelte';
@@ -50,140 +53,133 @@
     const c = NOTE_COLORS.find((x) => x.id === id);
     return c ? context.t(c.en, c.fr) : id;
   };
+
+  /**
+   * "Yellow: 2 notes" - a color's count in words (its tooltip, and what a
+   * screen reader says: on screen it is only a dot and a number).
+   */
+  const colorCount = (id: string, count: number) => {
+    const noun = count === 1 ? context.t('note', 'note') : context.t('notes', 'notes');
+    return context.t(`${colorName(id)}: ${count} ${noun}`, `${colorName(id)} : ${count} ${noun}`);
+  };
 </script>
 
 <div class="overview">
-  <section
-    class="glance"
-    aria-label={context.t('Your notes at a glance', 'Vos notes en un coup d’œil')}
-  >
-    <h3 class="label">{context.t('Your notes', 'Vos notes')}</h3>
-    <div class="headline">
-      <span class="count">{stats.total}</span>
-      <span class="count-label">
-        {stats.total === 1 ? context.t('note', 'note') : context.t('notes', 'notes')}
-      </span>
-      {#if stats.lastWeek > 0}
-        <span class="week">
-          {context.t(`+${stats.lastWeek} this week`, `+${stats.lastWeek} cette semaine`)}
+  <div class="page">
+    <section aria-label={context.t('Your notes at a glance', 'Vos notes en un coup d’œil')}>
+      <p class="headline">
+        <span class="count">{stats.total}</span>
+        <span class="count-label">
+          {stats.total === 1 ? context.t('note', 'note') : context.t('notes', 'notes')}
         </span>
-      {/if}
-    </div>
-
-    {#if stats.perColor.length > 0}
-      <ul class="chips">
-        {#each stats.perColor as c (c.color)}
-          <li class="chip" style={noteColorVars(c.color)}>
-            <span class="dot" aria-hidden="true"></span>
-            {colorName(c.color)}
-            <strong>{c.count}</strong>
-          </li>
-        {/each}
-      </ul>
-    {/if}
-  </section>
-
-  <section class="glance recent-card">
-    {#if recent.length > 0}
-      <h3 class="label">{context.t('Recently edited', 'Modifiées récemment')}</h3>
-      <ul class="recent">
-        {#each recent as note (note.id)}
-          <li>
-            <button class="recent-row" type="button" onclick={() => onSelect(note.id)}>
-              <span class="dot" style={noteColorVars(note.color)} aria-hidden="true"></span>
-              <span class="recent-title">{note.title}</span>
-              <span class="recent-when">{ago(note.updated_at)}</span>
-            </button>
-          </li>
-        {/each}
-      </ul>
-    {:else}
-      <p class="empty">
-        {context.t(
-          'Add a note on the left to get started.',
-          'Ajoutez une note à gauche pour commencer.',
-        )}
       </p>
-    {/if}
-  </section>
+      {#if stats.lastWeek > 0}
+        <p class="week">
+          {context.t(
+            `${stats.lastWeek} new this week`,
+            stats.lastWeek === 1
+              ? '1 nouvelle cette semaine'
+              : `${stats.lastWeek} nouvelles cette semaine`,
+          )}
+        </p>
+      {/if}
+      {#if stats.perColor.length > 0}
+        <ul class="colors">
+          {#each stats.perColor as c (c.color)}
+            <li
+              style={noteColorVars(c.color)}
+              title={colorCount(c.color, c.count)}
+              aria-label={colorCount(c.color, c.count)}
+            >
+              <span class="dot" aria-hidden="true"></span>
+              {c.count}
+            </li>
+          {/each}
+        </ul>
+      {/if}
+    </section>
+
+    <section>
+      {#if recent.length > 0}
+        <h3 class="label">{context.t('Recently edited', 'Modifiées récemment')}</h3>
+        <ul class="recent">
+          {#each recent as note (note.id)}
+            <li>
+              <button class="recent-row" type="button" onclick={() => onSelect(note.id)}>
+                <span class="recent-title">{note.title}</span>
+                <span class="recent-when">{ago(note.updated_at)}</span>
+              </button>
+            </li>
+          {/each}
+        </ul>
+      {:else}
+        <p class="empty">
+          {context.t(
+            'Add a note on the left to get started.',
+            'Ajoutez une note à gauche pour commencer.',
+          )}
+        </p>
+      {/if}
+    </section>
+  </div>
 </div>
 
 <style>
-  .overview {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 14px;
-    align-items: stretch;
-  }
   /*
-   * A card: compact (capped, never stretched to the pane's width), on the
-   * surface color. It shrinks a little before wrapping, so the two stay side by
-   * side in a narrower window.
+   * The two columns are laid out by the PANE's width (a container query), not
+   * the window's: the left panel is resizable, so the pane can be narrow in a
+   * wide window.
    */
-  .glance {
-    box-sizing: border-box;
-    flex: 1 1 220px;
-    max-width: 270px;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    padding: 12px 14px;
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 10px;
+  .overview {
+    container-type: inline-size;
   }
-  .glance.recent-card {
-    flex-basis: 260px;
-    max-width: 340px;
+  .page {
+    display: grid;
+    grid-template-columns: minmax(0, 230px) minmax(0, 400px);
+    gap: 18px 36px;
+    padding: 2px 2px 0;
+  }
+  @container (max-width: 440px) {
+    .page {
+      grid-template-columns: minmax(0, 1fr);
+    }
   }
   .headline {
+    margin: 0;
     display: flex;
     align-items: baseline;
-    gap: 6px;
-    flex-wrap: wrap;
+    gap: 10px;
+    font-family: var(--font-serif);
   }
   .count {
-    font-size: 2rem;
-    font-weight: 700;
-    line-height: 1;
+    font-size: 3.6rem;
+    line-height: 0.95;
     color: var(--heading);
-    font-variant-numeric: tabular-nums;
   }
   .count-label {
-    font-size: 0.95rem;
-    color: var(--text);
+    font-size: 1.3rem;
+    font-style: italic;
+    color: var(--muted);
   }
   .week {
-    margin-left: 6px;
-    padding: 1px 8px;
-    font-size: 0.75rem;
-    font-weight: 600;
-    color: var(--ok);
-    background: color-mix(in srgb, var(--ok) 12%, transparent);
-    border-radius: 999px;
+    margin: 10px 0 0;
+    font-size: 0.82rem;
+    color: var(--muted);
   }
-  .chips {
+  .colors {
     list-style: none;
-    margin: 0;
+    margin: 7px 0 0;
     padding: 0;
     display: flex;
     flex-wrap: wrap;
-    gap: 6px;
+    gap: 4px 12px;
+    font-size: 0.82rem;
+    color: var(--muted);
   }
-  .chip strong {
-    font-weight: 600;
-  }
-  .chip {
+  .colors li {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    padding: 2px 10px 2px 6px;
-    font-size: 0.8rem;
-    font-variant-numeric: tabular-nums;
-    background: var(--bg);
-    border: 1px solid var(--border);
-    border-radius: 999px;
+    gap: 5px;
   }
   .dot {
     flex: 0 0 auto;
@@ -194,11 +190,11 @@
     border: 1px solid rgba(0, 0, 0, 0.25);
   }
   .label {
-    margin: 0;
-    font-size: 0.7rem;
-    font-weight: 600;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
+    margin: 4px 0 6px;
+    font-family: var(--font-serif);
+    font-size: 1rem;
+    font-style: italic;
+    font-weight: 400;
     color: var(--muted);
   }
   .recent {
@@ -206,34 +202,38 @@
     margin: 0;
     padding: 0;
   }
+  /* A recent note: its title, its age at the end of the line, a dotted rule. */
   .recent-row {
     width: 100%;
     display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 5px 6px;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 5px 0;
     font: inherit;
-    font-size: 0.86rem;
     text-align: left;
     color: var(--text);
     background: transparent;
     border: none;
-    border-radius: var(--radius);
+    border-bottom: 1px dotted var(--border-strong);
     cursor: pointer;
   }
-  .recent-row:hover {
-    background: var(--hover);
+  .recent-row:hover .recent-title {
+    text-decoration: underline;
+    text-underline-offset: 3px;
   }
   .recent-title {
-    flex: 1 1 auto;
     min-width: 0;
+    font-family: var(--font-serif);
+    font-size: 1rem;
+    line-height: 1.2;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
   .recent-when {
     flex: 0 0 auto;
-    font-size: 0.75rem;
+    font-size: 0.78rem;
     color: var(--muted);
   }
   .empty {

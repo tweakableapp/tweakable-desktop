@@ -3,8 +3,10 @@
   // NotesBoard.svelte - the bottom pane: every note as a card on a board. Drag
   // a card to move it, drag its bottom-right grip to resize it (double-click
   // the grip: height fits the text again) - position + size are saved in the
-  // app database. Click a card to edit it in the top pane, click the empty
-  // board to close it again (the top pane goes back to its tab).
+  // app database. Click a card to highlight its note (in the list too), click
+  // the empty board to clear that. Double-click a card - or click the pencil
+  // that shows on it under the pointer or the keyboard focus - to edit its
+  // note.
   //
   // The pane is zoomable (CSS zoom on a parent), so a drag converts the
   // pointer's screen movement into board pixels by dividing by `zoom`.
@@ -21,6 +23,10 @@
      */
     zoom: number;
     onSelect: (id: number | null) => void;
+    /**
+     * Open this note in the editor (a double-click on its card, or its pencil).
+     */
+    onOpen: (id: number) => void;
     onMove: (id: number, x: number, y: number) => void;
     /**
      * A null height means "fits its text".
@@ -31,7 +37,7 @@
      */
     onMenu: (e: MouseEvent, id: number) => void;
   }
-  const { notes, selectedId, zoom, onSelect, onMove, onResize, onMenu }: Props = $props();
+  const { notes, selectedId, zoom, onSelect, onOpen, onMove, onResize, onMenu }: Props = $props();
 
   const context = getAppContext();
 
@@ -159,12 +165,32 @@
     );
   }
 
+  /**
+   * On a card with the keyboard focus: Space highlights its note, Enter opens
+   * it in the editor (like a double-click).
+   */
   function onKey(e: KeyboardEvent, note: Note) {
-    if (e.key === 'Enter' || e.key === ' ') {
+    if (e.target !== e.currentTarget) return; // a key on the card's own buttons
+    if (e.key === ' ') {
       e.preventDefault();
       onSelect(note.id);
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      onOpen(note.id);
     }
   }
+
+  /**
+   * The highlighted note's card comes into view (a note picked in the list may
+   * be on a part of the board that is scrolled away).
+   */
+  let boardEl: HTMLDivElement | undefined = $state();
+  $effect(() => {
+    if (selectedId === null) return;
+    boardEl
+      ?.querySelector(`[data-note-id="${selectedId}"]`)
+      ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  });
 </script>
 
 {#if notes.length === 0}
@@ -175,11 +201,12 @@
     )}
   </p>
 {:else}
-  <!-- Clicking the empty board (not a card) closes the open note. -->
+  <!-- Clicking the empty board (not a card) clears the highlighted note. -->
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <div
     class="board"
     style="width: {size.w}px; height: {size.h}px"
+    bind:this={boardEl}
     onclick={(e) => e.target === e.currentTarget && onSelect(null)}
   >
     {#each stacked as note (note.id)}
@@ -193,13 +220,30 @@
         tabindex="0"
         aria-label={note.title}
         aria-pressed={note.id === selectedId}
+        data-note-id={note.id}
         style="left: {g.x}px; top: {g.y}px; width: {g.w}px; {g.h === null
           ? `min-height: ${NOTE_CARD.height}px`
           : `height: ${g.h}px`}; {noteColorVars(note.color)}"
         onpointerdown={(e) => startMove(e, note)}
+        ondblclick={() => onOpen(note.id)}
         onkeydown={(e) => onKey(e, note)}
         oncontextmenu={(e) => onMenu(e, note.id)}
       >
+        <!-- The pencil: shown while the pointer is on the card or the keyboard
+             focus in it. Its own press must not start a drag of the card. -->
+        <button
+          class="card-edit"
+          type="button"
+          aria-label={context.t('Edit the note', 'Modifier la note')}
+          title={context.t('Edit the note', 'Modifier la note')}
+          onpointerdown={(e) => e.stopPropagation()}
+          ondblclick={(e) => e.stopPropagation()}
+          onclick={() => onOpen(note.id)}
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true"
+            ><path d="M4 20l1-4L16.5 4.5a2.1 2.1 0 0 1 3 3L8 19l-4 1zM14.5 6.5l3 3" /></svg
+          >
+        </button>
         <strong class="card-title">{note.title}</strong>
         {#if note.body}
           <p class="card-body">{note.body}</p>
@@ -273,6 +317,47 @@
     font-size: 0.9rem;
     overflow-wrap: anywhere;
   }
+  /*
+   * The pencil in the card's top-right corner, on a patch of the card's own
+   * color so it reads over the title.
+   */
+  .card-edit {
+    position: absolute;
+    top: 5px;
+    right: 5px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 1px solid rgba(0, 0, 0, 0.14);
+    border-radius: 6px;
+    background: var(--note-bg);
+    color: inherit;
+    cursor: pointer;
+    opacity: 0;
+  }
+  .card:hover .card-edit,
+  .card:focus .card-edit,
+  .card-edit:focus-visible {
+    opacity: 1;
+  }
+  .card.dragging .card-edit {
+    opacity: 0;
+  }
+  .card-edit:hover {
+    background: color-mix(in srgb, var(--note-bg) 86%, #000);
+  }
+  .card-edit svg {
+    width: 14px;
+    height: 14px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
   .card-body {
     margin: 0;
     font-size: 0.8rem;
@@ -320,6 +405,13 @@
       background: var(--note-bg-dark);
       color: #f0f0f2;
       border-color: rgba(255, 255, 255, 0.08);
+    }
+    .card-edit {
+      background: var(--note-bg-dark);
+      border-color: rgba(255, 255, 255, 0.18);
+    }
+    .card-edit:hover {
+      background: color-mix(in srgb, var(--note-bg-dark) 82%, #fff);
     }
   }
 </style>

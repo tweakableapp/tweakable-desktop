@@ -17,8 +17,14 @@
     <ul>
       <li>
         {context.t(
-          'Add a note from the left panel; click it to edit its title, text and color.',
-          'Ajoutez une note depuis le panneau de gauche ; cliquez dessus pour modifier son titre, son texte et sa couleur.',
+          'Add a note from the left panel. Click a note to highlight it in the list and on the board; double-click it, or click the pencil that shows on it, to edit its title, text and color.',
+          'Ajoutez une note depuis le panneau de gauche. Cliquez sur une note pour la mettre en évidence dans la liste et sur le tableau ; double-cliquez dessus, ou cliquez sur le crayon qui apparaît dessus, pour modifier son titre, son texte et sa couleur.',
+        )}
+      </li>
+      <li>
+        {context.t(
+          'Search your notes with the magnifier above the list (Escape closes the search).',
+          'Recherchez dans vos notes avec la loupe au-dessus de la liste (Échap ferme la recherche).',
         )}
       </li>
       <li>
@@ -29,8 +35,8 @@
       </li>
       <li>
         {context.t(
-          'Right-click a note (in the list or on the board) to open, duplicate or delete it.',
-          'Faites un clic droit sur une note (dans la liste ou sur le tableau) pour l’ouvrir, la dupliquer ou la supprimer.',
+          'Right-click a note (in the list or on the board) to edit, duplicate or delete it.',
+          'Faites un clic droit sur une note (dans la liste ou sur le tableau) pour la modifier, la dupliquer ou la supprimer.',
         )}
       </li>
       <li>

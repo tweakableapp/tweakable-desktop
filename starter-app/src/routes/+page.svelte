@@ -6,10 +6,12 @@
   //     reorder (NotesList).
   //   - TOP (resizable): tabs - Notes overview (NotesOverview), App help
   //     (AppHelp), Try asking the Assistant (AskIdeas), Tweakable help
-  //     (TweakableHelp), + the open note's own tab with its editor
-  //     (NoteEditor).
+  //     (TweakableHelp).
   //   - BOTTOM (zoomable): the notes as cards on a board you can drag around
   //     (NotesBoard).
+  // A click on a note (in the list or on the board) HIGHLIGHTS it in both
+  // (selectedId); a double-click, or the pencil on it, OPENS it in the editor,
+  // a dialog over the page (editingId, NoteEditor).
   // This page owns the data: it talks to the app's own backend (/api/notes,
   // through notesApi) and hands the notes to the components, which only display
   // them and report what the user did.
@@ -20,13 +22,7 @@
   //============================================================================
 
   import { getAppContext } from '$lib/common/context.svelte';
-  import {
-    noteColorVars,
-    type Note,
-    type NoteInput,
-    type NoteStats,
-    type SkippedFile,
-  } from '$lib/common/notes';
+  import { type Note, type NoteInput, type NoteStats, type SkippedFile } from '$lib/common/notes';
   import { notesApi } from '$lib/client/notesApi';
   import { appearancePrefs, followAppearancePrefs } from '$lib/client/appearancePrefs.svelte';
   import NotesList from '$lib/client/NotesList.svelte';
@@ -76,8 +72,22 @@
   let notes: Note[] = $state(data.notes);
   // svelte-ignore state_referenced_locally
   let stats: NoteStats = $state(data.stats);
+  /**
+   * The highlighted note (in the list and on the board), and the one open in
+   * the editor dialog. Opening a note highlights it too.
+   */
   let selectedId: number | null = $state(null);
-  const selected = $derived(notes.find((n) => n.id === selectedId) ?? null);
+  let editingId: number | null = $state(null);
+  const editing = $derived(notes.find((n) => n.id === editingId) ?? null);
+
+  function openNote(id: number) {
+    selectedId = id;
+    editingId = id;
+  }
+  /**
+   * Whether the left panel's search box shows (the magnifier in its header).
+   */
+  let notesSearch = $state(false);
   // svelte-ignore state_referenced_locally
   let showWelcome = $state(!data.welcomeSeen);
   let errorMsg = $state('');
@@ -103,7 +113,7 @@
     try {
       const note = await notesApi.create(lang(), { title });
       notes = [note, ...notes];
-      selectedId = note.id;
+      openNote(note.id);
       errorMsg = '';
       void refreshStats();
       return true;
@@ -191,7 +201,7 @@
       const result = await notesApi.importFiles(lang(), paths);
       if (result.notes.length) {
         notes = [...result.notes, ...notes];
-        selectedId = result.notes[0].id;
+        openNote(result.notes[0].id);
         void refreshStats();
       }
       errorMsg = skippedMessage(result.skipped);
@@ -256,7 +266,7 @@
 
   function noteMenuItems(note: Note, onBoard: boolean): MenuItem[] {
     return [
-      { label: context.t('Open', 'Ouvrir'), onSelect: () => (selectedId = note.id) },
+      { label: context.t('Edit', 'Modifier'), onSelect: () => openNote(note.id) },
       { label: context.t('Duplicate', 'Dupliquer'), onSelect: () => void duplicateNote(note) },
       ...(onBoard
         ? [
@@ -282,16 +292,16 @@
       await notesApi.remove(lang(), id);
       notes = notes.filter((n) => n.id !== id);
       if (selectedId === id) selectedId = null;
+      if (editingId === id) editingId = null;
       void refreshStats();
     } catch (e) {
       fail(e);
     }
   }
 
-  // --- The top pane's tabs: four fixed views + the open note's own tab ---
+  // --- The top pane's tabs ---
   /**
-   * Opening a note (from the list, the board or the overview) shows its tab;
-   * clicking a fixed tab closes the note.
+   * The four fixed views of the top pane.
    */
   type TopTab = 'overview' | 'ideas' | 'app-help' | 'tweakable-help';
   let tab = $state<TopTab>('overview');
@@ -305,15 +315,9 @@
     { id: 'tweakable-help' as const, label: context.t('Tweakable help', 'Aide Tweakable') },
   ]);
   /**
-   * The tab shown when no note is open (back to the overview if the chosen one
-   * went away).
+   * The tab shown (back to the overview if the chosen one went away).
    */
   const activeTab = $derived<TopTab>(topTabs.some((t) => t.id === tab) ? tab : 'overview');
-
-  function showTab(id: TopTab) {
-    tab = id;
-    selectedId = null;
-  }
 
   /**
    * Left/Right arrows move between the tabs (the usual tab-list keyboard
@@ -466,13 +470,30 @@
   <section class="left" style="width:{leftW}px" bind:this={leftEl}>
     <header class="section-head">
       <h2 class="section-title">{context.t('My notes', 'Mes notes')}</h2>
+      {#if notes.length > 0}
+        <button
+          class="ui-icon-btn search-toggle"
+          type="button"
+          aria-pressed={notesSearch}
+          aria-label={context.t('Search notes', 'Rechercher des notes')}
+          title={context.t('Search notes', 'Rechercher des notes')}
+          onclick={() => (notesSearch = !notesSearch)}
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true"
+            ><circle cx="11" cy="11" r="7" /><line x1="16.5" y1="16.5" x2="21" y2="21" /></svg
+          >
+        </button>
+      {/if}
     </header>
     <div class="section-body">
       <NotesList
         {notes}
         {selectedId}
+        searchOpen={notesSearch}
+        onSearchClose={() => (notesSearch = false)}
         onAdd={addNote}
         onSelect={(id) => (selectedId = id)}
+        onOpen={openNote}
         onRemove={(id) => void removeNote(id)}
         onReorder={(ids) => void reorderNotes(ids)}
         onMenu={(e, id) => openNoteMenu(e, id, false)}
@@ -489,8 +510,7 @@
 
   <section class="right">
     <div class="pane-top" style="height:{topH}px" bind:this={topEl}>
-      <!-- Tabs: the four fixed views, plus the open note's own tab (with its
-           close button). -->
+      <!-- Tabs: the four fixed views. -->
       <header class="section-head tabs-head">
         <div
           class="tabs"
@@ -500,7 +520,7 @@
           onkeydown={onTabsKey}
         >
           {#each topTabs as t (t.id)}
-            {@const active = !selected && activeTab === t.id}
+            {@const active = activeTab === t.id}
             <button
               class="tab"
               type="button"
@@ -508,59 +528,20 @@
               id="tab-{t.id}"
               aria-selected={active}
               tabindex={active ? 0 : -1}
-              onclick={() => showTab(t.id)}>{t.label}</button
+              onclick={() => (tab = t.id)}>{t.label}</button
             >
           {/each}
-          {#if selected}
-            <!-- The note's tab carries its close button, so both sit in one
-                 tab shape. -->
-            <div class="tab note-tab active" role="presentation">
-              <button
-                class="note-tab-btn"
-                type="button"
-                role="tab"
-                id="tab-note"
-                aria-selected="true"
-                tabindex="0"
-                title={selected.title}
-              >
-                <span class="tab-dot" style={noteColorVars(selected.color)} aria-hidden="true"
-                ></span>
-                <span class="tab-text">{selected.title}</span>
-              </button>
-              <button
-                class="ui-icon-btn tab-close"
-                type="button"
-                aria-label={context.t('Close the note', 'Fermer la note')}
-                title={context.t('Close the note', 'Fermer la note')}
-                onclick={() => (selectedId = null)}>&times;</button
-              >
-            </div>
-          {/if}
         </div>
       </header>
-      <div
-        class="section-body"
-        role="tabpanel"
-        aria-labelledby={selected ? 'tab-note' : `tab-${activeTab}`}
-      >
-        {#if selected}
-          {#key selected.id}
-            <NoteEditor
-              note={selected}
-              onSave={(patch) => saveNote(selected.id, patch)}
-              onRemove={() => void removeNote(selected.id)}
-              onClose={() => (selectedId = null)}
-            />
-          {/key}
-        {:else if activeTab === 'ideas'}
+      <div class="section-body" role="tabpanel" aria-labelledby="tab-{activeTab}">
+        {#if activeTab === 'ideas'}
           <AskIdeas />
         {:else if activeTab === 'app-help'}
           <AppHelp />
         {:else if activeTab === 'tweakable-help'}
           <TweakableHelp onShowWelcome={() => (showWelcome = true)} />
         {:else}
-          <NotesOverview {stats} {notes} onSelect={(id) => (selectedId = id)} />
+          <NotesOverview {stats} {notes} onSelect={openNote} />
         {/if}
       </div>
       <div
@@ -608,6 +589,7 @@
             {selectedId}
             zoom={boardZoom}
             onSelect={(id) => (selectedId = id)}
+            onOpen={openNote}
             onMove={(id, x, y) => void changeCard(id, { board_x: x, board_y: y })}
             onResize={(id, w, h) => void changeCard(id, { board_w: w, board_h: h })}
             onMenu={(e, id) => openNoteMenu(e, id, true)}
@@ -616,6 +598,17 @@
       </div>
     </div>
   </section>
+
+  {#if editing}
+    {#key editing.id}
+      <NoteEditor
+        note={editing}
+        onSave={(patch) => saveNote(editing.id, patch)}
+        onRemove={() => void removeNote(editing.id)}
+        onClose={() => (editingId = null)}
+      />
+    {/key}
+  {/if}
 
   {#if errorMsg}
     <!-- Keyed on the message: each new one slides in again. -->
@@ -718,6 +711,19 @@
     padding: 0 8px 0 12px;
     background: var(--surface);
     border-bottom: 1px solid var(--border);
+  }
+  /* The magnifier in the left panel's header: shows / hides the search box. */
+  .search-toggle svg {
+    width: 15px;
+    height: 15px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2.2;
+    stroke-linecap: round;
+  }
+  .search-toggle[aria-pressed='true'] {
+    background: var(--hover);
+    color: var(--text);
   }
   .section-title {
     margin: 0;
@@ -885,57 +891,13 @@
     color: var(--text);
     background: color-mix(in srgb, var(--surface) 97%, var(--heading));
   }
-  .tab[aria-selected='true'],
-  .tab.active {
+  .tab[aria-selected='true'] {
     color: var(--heading);
     font-weight: 600;
     background: var(--bg);
     border-color: var(--border-strong);
     border-bottom-color: var(--bg);
     box-shadow: inset 0 2px 0 var(--accent);
-  }
-  .note-tab {
-    flex: 0 1 auto;
-    min-width: 60px;
-    max-width: 260px;
-    padding: 0 3px 0 0;
-    cursor: default;
-  }
-  /*
-   * The note tab's own button: the tab's look comes from its .note-tab shell.
-   */
-  .note-tab-btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    min-width: 0;
-    height: 100%;
-    padding: 0 6px 0 12px;
-    font: inherit;
-    color: inherit;
-    background: none;
-    border: 0;
-    border-radius: inherit;
-    cursor: default;
-  }
-  .tab-text {
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .tab-dot {
-    flex: 0 0 auto;
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: var(--note-bg);
-    border: 1px solid rgba(0, 0, 0, 0.25);
-  }
-  .tab-close {
-    flex: 0 0 auto;
-    align-self: center;
-    width: 20px;
-    height: 20px;
-    font-weight: 400;
   }
 
   /*

@@ -282,10 +282,13 @@ export async function seedSampleNotesOnce(context: ContextServer): Promise<void>
       color: 'blue',
     },
     {
-      title: context.t('Click a note to edit it', 'Cliquez sur une note pour la modifier'),
+      title: context.t(
+        'Double-click a note to edit it',
+        'Double-cliquez sur une note pour la modifier',
+      ),
       body: context.t(
-        'Its title, text and color appear in the panel above. Changes save on their own.',
-        "Son titre, son texte et sa couleur s'affichent dans le panneau du haut. Les modifications s'enregistrent toutes seules.",
+        'Or click the pencil that shows on it. Its title, text and color open in a small window. Changes save on their own.',
+        "Ou cliquez sur le crayon qui apparaît dessus. Son titre, son texte et sa couleur s'ouvrent dans une petite fenêtre. Les modifications s'enregistrent toutes seules.",
       ),
       color: 'green',
     },

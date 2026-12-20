@@ -43,28 +43,47 @@ test('adds, edits and deletes a note (browser -> backend -> SQLite -> back)', as
   await page.goto('/');
   const title = `e2e note ${Date.now()}`;
 
-  // Add it through the UI, exactly as a user would: it opens in the editor.
+  const editor = page.getByRole('dialog', { name: 'Edit note' });
+  const inList = page
+    .getByRole('list', { name: 'Notes list' })
+    .getByRole('button', { name: title });
+
+  // Add it through the UI, exactly as a user would: it opens in the editor, a
+  // dialog over the page.
   await page.getByPlaceholder('New note title…').fill(title);
   await page.getByRole('button', { name: 'Add', exact: true }).click();
-  await expect(page.getByRole('tab', { name: title })).toHaveAttribute('aria-selected', 'true');
+  await expect(editor).toBeVisible();
+  await expect(editor.getByLabel('Title')).toHaveValue(title);
 
-  // Edit its text: it saves on its own, and survives a reload (it is in the
-  // database).
-  await page.getByLabel('Text').fill('Written by the e2e test');
+  // Edit its text (the cursor is already in it): it saves on its own, and
+  // survives a reload (it is in the database).
+  await expect(editor.getByLabel('Text')).toBeFocused();
+  await page.keyboard.type('Written by the e2e test');
   await expect(page.getByText('Saved', { exact: true })).toBeVisible();
   await page.reload();
-  await page.getByRole('button', { name: title }).first().click();
-  await expect(page.getByLabel('Text')).toHaveValue('Written by the e2e test');
+  await expect(editor).toHaveCount(0);
+  await inList.dblclick();
+  await expect(editor.getByLabel('Text')).toHaveValue('Written by the e2e test');
 
-  // Close closes the editor (back to a fixed tab), then reopen the note.
-  await page.getByText('Close', { exact: true }).click(); // the editor's button (not the window's)
-  await expect(page.getByLabel('Text')).toHaveCount(0);
-  await expect(page.getByRole('tab', { name: title })).toHaveCount(0);
-  await page.getByRole('button', { name: title }).first().click();
+  // Close and Escape both close the editor; the pencil on the note reopens it.
+  await editor.getByText('Close', { exact: true }).click();
+  await expect(editor).toHaveCount(0);
+  await inList.hover();
+  await page
+    .getByRole('list', { name: 'Notes list' })
+    .getByRole('listitem')
+    .filter({ hasText: title })
+    .getByRole('button', { name: 'Edit the note' })
+    .click();
+  await expect(editor).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(editor).toHaveCount(0);
+  await inList.dblclick();
 
   // Delete it and confirm it left the list.
-  await page.getByRole('button', { name: 'Delete', exact: true }).last().click();
-  await expect(page.getByRole('button', { name: title })).toHaveCount(0);
+  await editor.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(editor).toHaveCount(0);
+  await expect(inList).toHaveCount(0);
 });
 
 test('a clicked "Try asking the Assistant" idea stays listed', async ({ page }) => {
@@ -137,13 +156,73 @@ test('a note is dragged to a new place in the list, and keeps it', async ({ page
   await page.mouse.move(welcome.x + 20, welcome.y + 2, { steps: 8 });
   await page.mouse.up();
   await expect.poll(async () => (await titles())[0]).toContain('Zoom in and out');
-  // A drag is not a click: the note did not open.
-  await expect(page.getByRole('tab', { name: 'Zoom in and out' })).toHaveCount(0);
+  // A drag is not a click: the note was not highlighted.
+  await expect(list.getByRole('button', { name: 'Zoom in and out' })).not.toHaveAttribute(
+    'aria-current',
+    'true',
+  );
 
   // Saved in the database: the order survives a reload.
   await page.reload();
   expect((await titles())[0]).toContain('Zoom in and out');
   expect((await titles())[1]).toContain('Welcome!');
+});
+
+test('a click highlights a note in the list and on the board; a double-click or the pencil opens it', async ({
+  page,
+}) => {
+  await page.goto('/');
+  const editor = page.getByRole('dialog', { name: 'Edit note' });
+  const inList = page
+    .getByRole('list', { name: 'Notes list' })
+    .getByRole('button', { name: 'Drag me around' });
+  const card = page.locator('[role="button"][aria-label="Drag me around"]');
+
+  // One click in the list: highlighted in both places, not opened.
+  await inList.click();
+  await expect(inList).toHaveAttribute('aria-current', 'true');
+  await expect(card).toHaveAttribute('aria-pressed', 'true');
+  await expect(editor).toHaveCount(0);
+
+  // One click on another card moves the highlight, still without opening.
+  const welcome = page.locator('[role="button"][aria-label="Welcome!"]');
+  await welcome.click();
+  await expect(welcome).toHaveAttribute('aria-pressed', 'true');
+  await expect(card).toHaveAttribute('aria-pressed', 'false');
+  await expect(editor).toHaveCount(0);
+
+  // The pencil that shows on the card under the pointer opens the editor.
+  await card.hover();
+  await card.getByRole('button', { name: 'Edit the note' }).click();
+  await expect(editor.getByLabel('Title')).toHaveValue('Drag me around');
+  await page.keyboard.press('Escape');
+  await expect(editor).toHaveCount(0);
+
+  // So does a double-click on a card.
+  await welcome.dblclick();
+  await expect(editor.getByLabel('Title')).toHaveValue('Welcome!');
+  await editor.getByRole('button', { name: 'Close the note' }).first().click();
+  await expect(editor).toHaveCount(0);
+});
+
+test('the magnifier above the list opens the search, Escape closes it', async ({ page }) => {
+  await page.goto('/');
+  const items = page.getByRole('list', { name: 'Notes list' }).getByRole('listitem');
+  const search = page.getByRole('searchbox', { name: 'Search notes' });
+  const all = await items.count();
+  await expect(search).toHaveCount(0);
+
+  // The search looks in the titles and the texts.
+  await page.getByRole('button', { name: 'Search notes' }).click();
+  await expect(search).toBeFocused();
+  await search.fill('drag me around');
+  await expect(items).toHaveCount(1);
+  await expect(items).toContainText('Drag me around');
+
+  // Escape closes the box and brings the full list back.
+  await search.press('Escape');
+  await expect(search).toHaveCount(0);
+  await expect(items).toHaveCount(all);
 });
 
 test('the notes API answers over HTTP', async ({ request }) => {
@@ -183,8 +262,9 @@ test('turns a .txt file opened with the app into a note, and names a file it can
     await page.goto('/');
 
     // The new note opens in the editor, with the file's text.
-    await expect(page.getByRole('tab', { name: title })).toHaveAttribute('aria-selected', 'true');
-    await expect(page.getByLabel('Text')).toHaveValue('Text from a file on disk');
+    const editor = page.getByRole('dialog', { name: 'Edit note' });
+    await expect(editor.getByLabel('Title')).toHaveValue(title);
+    await expect(editor.getByLabel('Text')).toHaveValue('Text from a file on disk');
     // The other file is named, with why it did not become a note.
     await expect(page.getByRole('alert')).toContainText(
       'Only .txt and .md files become notes: picture.png.',
@@ -201,8 +281,8 @@ test('turns a .txt file opened with the app into a note, and names a file it can
     expect([403, 415]).toContain(forged.status());
 
     // Leave the shared database as it was.
-    await page.getByRole('button', { name: 'Delete', exact: true }).last().click();
-    await expect(page.getByRole('tab', { name: title })).toHaveCount(0);
+    await editor.getByRole('button', { name: 'Delete', exact: true }).click();
+    await expect(editor).toHaveCount(0);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

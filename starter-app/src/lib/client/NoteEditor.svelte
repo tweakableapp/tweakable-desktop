@@ -1,16 +1,19 @@
 <script lang="ts">
   //============================================================================
-  // NoteEditor.svelte - the top pane while a note is selected: edit its title,
-  // text and color, on a "paper" in the note's own color (like its card on the
-  // board), with Delete + Close below.
+  // NoteEditor.svelte - the dialog a note is edited in: its title, text and
+  // color, on a "paper" in the note's own color (like its card on the board),
+  // with Delete + Close below. It opens with the cursor at the end of the
+  // note's text, ready to type; a pencil at the end of the title line shows the
+  // paper is there to be written on (a click on it puts the cursor in the
+  // title). Escape, the x, Close or a click outside the dialog closes it.
   //
   // Changes save on their own: typing waits for a short pause, then calls
   // onSave with what changed (a color click saves at once). The home page keys
-  // this component on the note id, so picking another note mounts a fresh
+  // this component on the note id, so opening another note mounts a fresh
   // editor; a save still waiting is flushed when it unmounts.
   //============================================================================
 
-  import { onDestroy } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import { getAppContext } from '$lib/common/context.svelte';
   import { NOTE_COLORS, noteColorVars, type Note, type NoteInput } from '$lib/common/notes';
 
@@ -23,8 +26,7 @@
     onSave: (patch: NoteInput) => Promise<void>;
     onRemove: () => void;
     /**
-     * Close the editor (back to the tab shown before); a save still waiting is
-     * flushed.
+     * Close the editor; a save still waiting is flushed.
      */
     onClose: () => void;
   }
@@ -85,6 +87,23 @@
   onDestroy(flush);
 
   /**
+   * The note opens ready to type: the cursor goes to the end of its text. (This
+   * editor is re-created per note, so it runs for each note opened.)
+   */
+  let bodyEl: HTMLTextAreaElement | undefined = $state();
+  onMount(() => {
+    if (bodyEl) {
+      bodyEl.focus({ preventScroll: true });
+      bodyEl.setSelectionRange(bodyEl.value.length, bodyEl.value.length);
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  });
+
+  /**
    * The save state, shown after the creation date.
    */
   const statusText = $derived(
@@ -107,81 +126,137 @@
   );
 </script>
 
-<div class="editor" style={noteColorVars(note.color)}>
-  <div class="paper">
-    <input
-      class="title"
-      class:invalid={titleMissing}
-      aria-label={context.t('Title', 'Titre')}
-      placeholder={context.t('Title', 'Titre')}
-      bind:value={title}
-      oninput={onInput}
-    />
-    <textarea
-      class="body"
-      aria-label={context.t('Text', 'Texte')}
-      placeholder={context.t('Write something…', 'Écrivez quelque chose…')}
-      bind:value={body}
-      oninput={onInput}></textarea>
-  </div>
-
-  <div class="bar">
-    <div class="colors" role="radiogroup" aria-label={context.t('Color', 'Couleur')}>
-      {#each NOTE_COLORS as c (c.id)}
-        <button
-          class="swatch"
-          type="button"
-          role="radio"
-          aria-checked={note.color === c.id}
-          aria-label={context.t(c.en, c.fr)}
-          title={context.t(c.en, c.fr)}
-          style={noteColorVars(c.id)}
-          onclick={() => pickColor(c.id)}
-        ></button>
-      {/each}
-    </div>
-    <span class="meta">
-      {context.t('Created', 'Créée le')}
-      {created}
-      <span
-        class="status"
-        class:err={status === 'error' || titleMissing}
-        class:shown={statusText !== ''}
-        aria-live="polite">{statusText}</span
-      >
-    </span>
-    <div class="actions">
-      <button class="ui-btn danger" type="button" onclick={onRemove}>
-        <svg viewBox="0 0 24 24" aria-hidden="true"
-          ><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" /></svg
-        >
-        {context.t('Delete', 'Supprimer')}
-      </button>
+<!-- A press on the dimmed area around the dialog (not in it) closes it. -->
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div class="scrim" onpointerdown={(e) => e.target === e.currentTarget && onClose()}>
+  <div
+    class="editor"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="note-editor-title"
+    tabindex="-1"
+    style={noteColorVars(note.color)}
+  >
+    <header class="head">
+      <h2 id="note-editor-title">{context.t('Edit note', 'Modifier la note')}</h2>
       <button
-        class="ui-btn"
+        class="ui-icon-btn"
         type="button"
         aria-label={context.t('Close the note', 'Fermer la note')}
-        onclick={onClose}
+        title={context.t('Close the note', 'Fermer la note')}
+        onclick={onClose}>&times;</button
       >
-        {context.t('Close', 'Fermer')}
-      </button>
+    </header>
+    <div class="paper">
+      <label class="title-line" class:invalid={titleMissing}>
+        <input
+          class="title"
+          aria-label={context.t('Title', 'Titre')}
+          placeholder={context.t('Title', 'Titre')}
+          bind:value={title}
+          oninput={onInput}
+        />
+        <svg class="pencil" viewBox="0 0 24 24" aria-hidden="true"
+          ><path d="M4 20l1-4L16.5 4.5a2.1 2.1 0 0 1 3 3L8 19l-4 1zM14.5 6.5l3 3" /></svg
+        >
+      </label>
+      <textarea
+        class="body"
+        aria-label={context.t('Text', 'Texte')}
+        placeholder={context.t('Write something…', 'Écrivez quelque chose…')}
+        bind:value={body}
+        bind:this={bodyEl}
+        oninput={onInput}></textarea>
+    </div>
+
+    <div class="bar">
+      <div class="colors" role="radiogroup" aria-label={context.t('Color', 'Couleur')}>
+        {#each NOTE_COLORS as c (c.id)}
+          <button
+            class="swatch"
+            type="button"
+            role="radio"
+            aria-checked={note.color === c.id}
+            aria-label={context.t(c.en, c.fr)}
+            title={context.t(c.en, c.fr)}
+            style={noteColorVars(c.id)}
+            onclick={() => pickColor(c.id)}
+          ></button>
+        {/each}
+      </div>
+      <span class="meta">
+        {context.t('Created', 'Créée le')}
+        {created}
+        <span
+          class="status"
+          class:err={status === 'error' || titleMissing}
+          class:shown={statusText !== ''}
+          aria-live="polite">{statusText}</span
+        >
+      </span>
+      <div class="actions">
+        <button class="ui-btn danger" type="button" onclick={onRemove}>
+          <svg viewBox="0 0 24 24" aria-hidden="true"
+            ><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" /></svg
+          >
+          {context.t('Delete', 'Supprimer')}
+        </button>
+        <button
+          class="ui-btn"
+          type="button"
+          aria-label={context.t('Close the note', 'Fermer la note')}
+          onclick={onClose}
+        >
+          {context.t('Close', 'Fermer')}
+        </button>
+      </div>
     </div>
   </div>
 </div>
 
 <style>
+  .scrim {
+    position: fixed;
+    /*
+     * Start below the app's 32px titlebar, so the Assistant button there stays
+     * visible + clickable (same as the Settings modal).
+     */
+    inset: 32px 0 0 0;
+    z-index: 900;
+    display: grid;
+    place-items: center;
+    padding: 16px;
+    background: rgba(0, 0, 0, 0.45);
+  }
   .editor {
-    height: 100%;
-    min-height: 160px;
-    max-width: 860px;
+    width: min(620px, 100%);
+    max-height: 100%;
+    overflow: auto;
+    box-sizing: border-box;
     display: flex;
     flex-direction: column;
+    gap: 12px;
+    padding: 14px 18px 16px;
+    background: var(--bg);
+    color: var(--text);
+    border: 1px solid var(--border-strong);
+    border-radius: 10px;
+    box-shadow: 0 16px 50px rgba(0, 0, 0, 0.45);
+  }
+  .head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
     gap: 10px;
+  }
+  .head h2 {
+    margin: 0;
+    font-size: 1rem;
+    color: var(--heading);
   }
   /* The note itself: a sheet in its color, like its card on the board. */
   .paper {
-    flex: 1 1 auto;
-    min-height: 0;
+    flex: 0 0 auto;
     display: flex;
     flex-direction: column;
     gap: 4px;
@@ -192,7 +267,7 @@
     border-radius: 10px;
     box-shadow: var(--shadow);
   }
-  /* Borderless fields on the paper; a soft ring shows the one being edited. */
+  /* Borderless fields on the paper; a lighter patch shows the one in use. */
   .title,
   .body {
     box-sizing: border-box;
@@ -201,31 +276,58 @@
     padding: 4px 6px;
     font: inherit;
     color: inherit;
-    background: transparent;
-    border: 1px solid transparent;
+    background-color: transparent;
+    border: none;
     border-radius: var(--radius);
   }
   .title:focus,
   .body:focus {
     outline: none;
-    background: rgba(255, 255, 255, 0.35);
-    border-color: rgba(0, 0, 0, 0.12);
+    background-color: rgba(255, 255, 255, 0.4);
   }
   .title::placeholder,
   .body::placeholder {
     color: inherit;
     opacity: 0.45;
   }
+  /* The title line: the title, then a pencil - "this is yours to write". */
+  .title-line {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding-right: 6px;
+    border: 1px solid transparent;
+    border-radius: var(--radius);
+    cursor: text;
+  }
+  .title-line.invalid {
+    border-color: var(--danger);
+  }
   .title {
+    flex: 1 1 auto;
+    min-width: 0;
     font-size: 1.1rem;
     font-weight: 700;
   }
-  .title.invalid {
-    border-color: var(--danger);
+  .pencil {
+    flex: 0 0 auto;
+    width: 17px;
+    height: 17px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.9;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    opacity: 0.5;
+  }
+  .title-line:hover .pencil,
+  .title-line:focus-within .pencil {
+    opacity: 0.85;
   }
   .body {
-    flex: 1 1 auto;
-    min-height: 40px;
+    flex: 0 0 auto;
+    height: 210px;
     resize: none;
     font-size: 0.92rem;
     line-height: 1.55;
@@ -299,8 +401,7 @@
     }
     .title:focus,
     .body:focus {
-      background: rgba(0, 0, 0, 0.18);
-      border-color: rgba(255, 255, 255, 0.14);
+      background-color: rgba(0, 0, 0, 0.2);
     }
   }
 </style>
