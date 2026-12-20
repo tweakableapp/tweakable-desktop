@@ -20,6 +20,16 @@
 // Routing through makeScopeGate canonicalizes the real on-disk target and
 // refuses one that resolves outside the app folder, exactly as for
 // write_file/read_file.
+//
+// WHICH AGENTS.md the agents get (effectiveAppInstructions): never the one in
+// the folder the agent writes in. An agent steered by outside text
+// (outside-text.ts) could write its orders there, and have them as
+// "instructions" at its next turn, in every later conversation, before anyone
+// reviewed them. So the prompt is built from the last APPLIED version (the
+// dist tree, which only an Apply writes) - a change an AI makes to AGENTS.md,
+// or to an app file it imports, takes effect once the user applied it - or
+// from the text the USER saved in Settings since then (theirs: in force at
+// once). The settings editor keeps showing the file in the app folder.
 //==============================================================================
 
 import fs from 'node:fs';
@@ -82,6 +92,12 @@ const FENCE_LINE = /^[ \t]*(```|~~~)/;
 export interface InstructionImportScope {
   appDir: string;
   /**
+   * The applied tree to read the app's own files from, when not `appDir`
+   * itself (AppInstructionsSource). The paths shown to the agent stay those of
+   * `appDir`, the folder it works in.
+   */
+  appliedDir?: string | null;
+  /**
    * The user's read-only shared folders (the ACTIVE containment scope's
    * grants).
    */
@@ -105,16 +121,41 @@ export function expandInstructionImports(
   text: string,
   scope: InstructionImportScope,
 ): ExpandedInstructions {
+  const realOf = (dir: string): string => {
+    try {
+      return fs.realpathSync(path.resolve(dir));
+    } catch {
+      // keep it lexical
+      return path.resolve(dir);
+    }
+  };
+  // Where the app's own files are read (`appReal`), and the folder the agent
+  // knows them in (`shownReal`): the same, unless the applied tree is read.
+  const readDir = scope.appliedDir || scope.appDir;
   const gate = makeScopeGate({
-    appRoot: scope.appDir,
-    scope: { read: [scope.appDir, ...scope.grants], write: [], grants: [...scope.grants] },
+    appRoot: readDir,
+    scope: { read: [readDir, ...scope.grants], write: [], grants: [...scope.grants] },
   });
-  let appReal = path.resolve(scope.appDir);
-  try {
-    appReal = fs.realpathSync(appReal);
-  } catch {
-    // keep it lexical
-  }
+  const appReal = realOf(readDir);
+  const shownReal = scope.appliedDir ? realOf(scope.appDir) : appReal;
+  const inside = (file: string, dir: string): string | null => {
+    const rel = path.relative(dir, file);
+    return rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? rel : null;
+  };
+  // A path given as the agent's folder's reads the applied tree's file; a file
+  // read there is named as the agent's folder's. The agent may spell its folder
+  // either way: as given or resolved (macOS: /var is /private/var).
+  const shownGiven = path.resolve(scope.appDir);
+  const toRead = (file: string): string => {
+    if (shownReal === appReal) return file;
+    const wanted = path.resolve(file);
+    const rel = inside(wanted, shownReal) ?? inside(wanted, shownGiven);
+    return rel === null ? file : path.join(appReal, rel);
+  };
+  const toShow = (file: string): string => {
+    const rel = shownReal === appReal ? null : inside(file, appReal);
+    return rel === null ? file : path.join(shownReal, rel);
+  };
 
   const imports: string[] = [];
   const expand = (body: string, baseDir: string, stack: string[], top: boolean): string => {
@@ -135,10 +176,11 @@ export function expandInstructionImports(
     const notLoaded = (why: string) => `[Not loaded: \`@${target}\` - ${why}]`;
     if (stack.length > MAX_IMPORT_DEPTH)
       return notLoaded(`imports nest deeper than ${MAX_IMPORT_DEPTH}`);
-    const wanted =
+    const wanted = toRead(
       target === '~' || target.startsWith('~/')
         ? path.join(scope.homeDir, target.slice(1))
-        : path.resolve(baseDir, target);
+        : path.resolve(baseDir, target),
+    );
     const why = (err: unknown) =>
       (err as NodeJS.ErrnoException).code === 'ENOENT' ? 'no such file' : (err as Error).message;
     let file: string;
@@ -158,9 +200,10 @@ export function expandInstructionImports(
       return notLoaded(why(err));
     }
     const inner = expand(content, path.dirname(file), [...stack, file], false);
+    const shown = toShow(file);
     return (
-      `[Imported from \`${file}\` - a relative link in it is relative to that file's folder]\n` +
-      `${inner}\n[End of \`${file}\`]`
+      `[Imported from \`${shown}\` - a relative link in it is relative to that file's folder]\n` +
+      `${inner}\n[End of \`${shown}\`]`
     );
   };
 
@@ -169,16 +212,52 @@ export function expandInstructionImports(
 }
 
 /**
- * The app's instructions as the agent's PROMPT gets them: AGENTS.md (gated,
- * like readAppInstructions) with its `@<path>` imports expanded. The settings
- * editor keeps reading the raw file.
+ * Where an agent's prompt takes the app's instructions from (see the header).
+ */
+export interface AppInstructionsSource {
+  /**
+   * The app folder: the tree the agent works - and writes - in.
+   */
+  appDir: string;
+  /**
+   * The last APPLIED tree (the dist tree). null = `appDir` itself is read (a
+   * test with no applied tree): always given, so no caller falls back to an
+   * unreviewed AGENTS.md by leaving it out.
+   */
+  appliedDir: string | null;
+  /**
+   * The text the user saved in Settings and has not applied yet, or null.
+   */
+  userText?: string | null;
+}
+
+/**
+ * AGENTS.md as it is IN FORCE for the agents: the user's own saved text when
+ * there is one, else the applied version - never an unreviewed change.
+ */
+export function effectiveAppInstructions(source: AppInstructionsSource): string {
+  if (!source.appliedDir) return readAppInstructions(source.appDir);
+  if (typeof source.userText === 'string') return source.userText.trim();
+  return readAppInstructions(source.appliedDir);
+}
+
+/**
+ * The app's instructions as the agent's PROMPT gets them: AGENTS.md in force
+ * (effectiveAppInstructions; gated, like readAppInstructions) with its
+ * `@<path>` imports expanded - an imported file of the app from the applied
+ * tree too. The settings editor keeps reading the raw file.
  */
 export function readAppInstructionsForPrompt(
-  appDir: string,
+  source: AppInstructionsSource,
   grants: readonly string[],
   homeDir: string,
 ): ExpandedInstructions {
-  const raw = readAppInstructions(appDir);
+  const raw = effectiveAppInstructions(source);
   if (!raw) return { text: '', imports: [] };
-  return expandInstructionImports(raw, { appDir, grants, homeDir });
+  return expandInstructionImports(raw, {
+    appDir: source.appDir,
+    appliedDir: source.appliedDir,
+    grants,
+    homeDir,
+  });
 }

@@ -23,6 +23,10 @@ import {
   readApplyMode,
   writeApplyMode,
   readDataAccess,
+  readOutsideGuard,
+  readUserInstructions,
+  writeOutsideGuard,
+  writeUserInstructions,
   readReproDataCopyAllowed,
   readRuntimeMode,
   writeDataAccess,
@@ -288,6 +292,49 @@ test('clearBaselineStateForAllClones: wipes an app + ALL its clones, never anoth
   assert.equal(readLastGoodOid('app.b/main'), 'good.b.main');
 });
 
+test('the outside-text guard: what it keeps per app, and the instructions the user saved', (t) => {
+  freshCoreDb(t);
+  const nothing = { text: false, data: false };
+  // Never written: nothing held.
+  assert.deepEqual(readOutsideGuard('app.a'), { hotHeld: false, terminal: nothing });
+  // A part is written, the rest kept.
+  assert.deepEqual(writeOutsideGuard(context, 'app.a', { hotHeld: true }), {
+    hotHeld: true,
+    terminal: nothing,
+  });
+  writeOutsideGuard(context, 'app.a', { terminal: { text: true, data: false } });
+  assert.deepEqual(readOutsideGuard('app.a'), {
+    hotHeld: true,
+    terminal: { text: true, data: false },
+  });
+  writeOutsideGuard(context, 'app.a', { hotHeld: false });
+  assert.deepEqual(readOutsideGuard('app.a'), {
+    hotHeld: false,
+    terminal: { text: true, data: false },
+  });
+  // Per app; a stored value that is not the shape reads as nothing.
+  assert.deepEqual(readOutsideGuard('app.b'), { hotHeld: false, terminal: nothing });
+  writeOutsideGuard(context, 'app.b', {
+    hotHeld: 'yes' as unknown as boolean,
+    terminal: { text: 1, data: true } as unknown as { text: boolean; data: boolean },
+  });
+  assert.deepEqual(readOutsideGuard('app.b'), {
+    hotHeld: false,
+    terminal: { text: false, data: true },
+  });
+
+  // The instructions the user saved and has not applied yet: a text (an empty
+  // one too: they emptied them), or none.
+  assert.equal(readUserInstructions('app.a'), null);
+  writeUserInstructions(context, 'app.a', 'Use tabs.\n');
+  writeUserInstructions(context, 'app.b', '');
+  assert.equal(readUserInstructions('app.a'), 'Use tabs.\n');
+  assert.equal(readUserInstructions('app.b'), '');
+  writeUserInstructions(context, 'app.a', null);
+  assert.equal(readUserInstructions('app.a'), null);
+  assert.equal(readUserInstructions('app.b'), '');
+});
+
 test('forgetAppState: forgets every per-app record of an app + its clones, never another app', (t) => {
   freshCoreDb(t);
   // `--remove-app <appId>` deletes the app for good, so every store-keyed map
@@ -315,7 +362,21 @@ test('forgetAppState: forgets every per-app record of an app + its clones, never
     fromTemplateVersion: null,
   });
   writeAppBinding(context, path.join(root, '..', '..', 'app.b', '1', 'user-apps', 'main'), 'app.b');
+  // What the user allowed the assistant on this app's data, and what the
+  // outside-text guard kept: a later app of the same id starts clean.
+  writeDataAccess(context, 'app.a/main', 'all');
+  writeReproDataCopyAllowed(context, 'app.a/main', true);
+  writeOutsideGuard(context, 'app.a/main', { hotHeld: true });
+  writeUserInstructions(context, 'app.a/main', 'Use tabs.');
+  writeDataAccess(context, 'app.b/main', 'read');
+  writeUserInstructions(context, 'app.b/main', 'Use spaces.');
   forgetAppState(context, 'app.a', root);
+  assert.equal(readDataAccess('app.a/main'), 'ask');
+  assert.equal(readReproDataCopyAllowed('app.a/main'), false);
+  assert.equal(readOutsideGuard('app.a/main').hotHeld, false);
+  assert.equal(readUserInstructions('app.a/main'), null);
+  assert.equal(readDataAccess('app.b/main'), 'read');
+  assert.equal(readUserInstructions('app.b/main'), 'Use spaces.');
   assert.equal(readAppliedOid('app.a/main'), null);
   assert.equal(readLastGoodOid('app.a/main'), null);
   assert.equal(readApplyMode('app.a/main'), 'manual');

@@ -75,6 +75,9 @@ import {
  *   context          - prints context markers: a text on several lines, an
  *                      over-long one, a non-string (ignored), an empty one
  *                      (cleared), then a log line.
+ *   deaf             - like alive, but closes its stdin at once: what the core
+ *                      writes there fails (EPIPE), as it does for an app that
+ *                      died a moment before a command.
  *   chunky           - like alive, but writes its log lines + markers in ONE
  *                      chunk, with the open-license marker cut in two (its tail
  *                      comes in a second chunk).
@@ -113,6 +116,7 @@ if (MODE === 'stopping' || MODE === 'stopping-mute') {
   });
 }
 if (MODE === 'exit-before-show') { process.exit(4); }
+if (MODE === 'deaf') { require('fs').closeSync(0); }
 if (MODE === 'polite') {
   process.on('SIGTERM', () => { console.log('[app] quitting'); process.exit(0); });
 }
@@ -173,7 +177,7 @@ if (MODE === 'draft') {
   console.log('[app] open license ' + JSON.stringify({ x: 10, y: 20, width: 800, height: 600 }));
 }
 let buf = '';
-process.stdin.on('data', (d) => {
+(MODE === 'deaf' ? new (require('events'))() : process.stdin).on('data', (d) => {
   buf += d.toString('utf8');
   let i;
   while ((i = buf.indexOf('\\n')) >= 0) {
@@ -483,6 +487,29 @@ test('a context marker reports what the user is looking at (one line, capped, cl
     c.logs.some((m) => m.includes('[app] context')),
     false,
   );
+  await app.stop();
+});
+
+test('a command written to an app that no longer reads its stdin is dropped, never an uncaught error', async (t) => {
+  // An app killed a moment before a command: the write fails later, as an
+  // 'error' on the pipe. With no listener there, Node throws it as an uncaught
+  // exception - in the core, Electron's blocking error box, which freezes it.
+  const c = collector();
+  const app = supervise(t, c.deps(makeStub(t, 'deaf')));
+  await c.waitFor(() => c.state.windowShownCount >= 1);
+  const uncaught: unknown[] = [];
+  const onUncaught = (err: unknown): void => void uncaught.push(err);
+  process.on('uncaughtException', onUncaught);
+  t.after(() => void process.off('uncaughtException', onUncaught));
+  // Several writes over a moment: the first can still land in the pipe's
+  // buffer, a later one meets the closed end.
+  for (let i = 0; i < 10; i++) {
+    app.setPending(i);
+    await new Promise((r) => setTimeout(r, 30));
+  }
+  await new Promise((r) => setTimeout(r, 100));
+  assert.deepEqual(uncaught, []);
+  assert.deepEqual(c.state.exits, []); // the app itself is still up
   await app.stop();
 });
 

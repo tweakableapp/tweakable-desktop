@@ -172,6 +172,7 @@ import {
   readAppInstructions,
   readAppInstructionsForPrompt,
   writeAppInstructions,
+  type AppInstructionsSource,
 } from './app-instructions';
 import { ContextServer } from './context-server';
 export { APP_INSTRUCTIONS_FILENAME, readAppInstructions, writeAppInstructions };
@@ -294,11 +295,15 @@ export function applyModeContext(mode: ApplyMode): string {
  * AGENTS.md under a clear header so the model treats it as this app's
  * instructions.
  */
-function buildSystemPrompt(appDir: string, applyMode: ApplyMode, grants: string[]): string {
+function buildSystemPrompt(
+  app: AppInstructionsSource,
+  applyMode: ApplyMode,
+  grants: string[],
+): string {
   const builtIn = readBuiltInInstructions();
   const modeCtx = applyModeContext(applyMode);
   const audience = techLevelPrompt(readConfig().assistantTechLevel);
-  const appInstructions = readAppInstructionsForPrompt(appDir, grants, os.homedir()).text;
+  const appInstructions = readAppInstructionsForPrompt(app, grants, os.homedir()).text;
   // The user's read-only shared folders (Extended), from the ACTIVE scope.
   const shared = sharedFoldersPrompt(grants);
   const head = `${builtIn}\n\n${modeCtx}\n\n${audience}${shared ? `\n\n${shared}` : ''}`;
@@ -325,6 +330,22 @@ export function claudeCodeApplyModeUpdate(mode: ApplyMode): string {
 }
 
 /**
+ * A note added to the result of an edit by the built-in Assistant, when the
+ * apply mode it was told at its turn's start no longer holds: the outside-text
+ * guard began to hold "hot" with this edit (outside-guard.ts), or the user
+ * changed the mode in Settings. Without it the model would close its turn
+ * saying the change is live while it waits for the user's review (or the
+ * reverse).
+ */
+export function applyModeChangedNote(mode: ApplyMode): string {
+  return (
+    "[Note from Tweakable, not part of the tool's output] The app's apply mode changed during " +
+    'this turn; this replaces the apply mode given in your instructions, from this change on. ' +
+    applyModeContext(mode)
+  );
+}
+
+/**
  * The instruction blocks of the core's own commands on a terminal agent's
  * PATH, each '' (or left out) when its command is not offered: `repro` = the
  * throwaway app copy (app-repro.ts reproPrompt, where the copy can run), `data`
@@ -337,7 +358,7 @@ export interface AgentCommandBlocks {
 }
 
 export function buildClaudeCodePrompt(
-  appDir: string,
+  app: AppInstructionsSource,
   applyMode: ApplyMode,
   grants: string[],
   appLogFile = '',
@@ -351,7 +372,7 @@ export function buildClaudeCodePrompt(
     appLog: appLogPrompt(appLogFile),
     repro: commands.repro,
     data: commands.data,
-    appInstructions: readAppInstructionsForPrompt(appDir, grants, os.homedir()).text,
+    appInstructions: readAppInstructionsForPrompt(app, grants, os.homedir()).text,
   });
 }
 
@@ -365,14 +386,14 @@ export function buildClaudeCodePrompt(
  * hook).
  */
 export function buildCodexPrompt(
-  appDir: string,
+  app: AppInstructionsSource,
   applyMode: ApplyMode,
   grants: string[],
   appLogFile = '',
   commands: AgentCommandBlocks = {},
   builtIn: string = readCodexInstructions(),
 ): string {
-  const { imports } = readAppInstructionsForPrompt(appDir, grants, os.homedir());
+  const { imports } = readAppInstructionsForPrompt(app, grants, os.homedir());
   return claudeCodeSystemPrompt({
     builtIn,
     applyMode: applyModeContext(applyMode),
@@ -396,13 +417,13 @@ export function buildCodexPrompt(
  * call (agent-turn.ts createDeferredTurnContext).
  */
 export function buildGrokPrompt(
-  appDir: string,
+  app: AppInstructionsSource,
   applyMode: ApplyMode,
   grants: string[],
   appLogFile = '',
   commands: AgentCommandBlocks = {},
 ): string {
-  return buildCodexPrompt(appDir, applyMode, grants, appLogFile, commands, readGrokInstructions());
+  return buildCodexPrompt(app, applyMode, grants, appLogFile, commands, readGrokInstructions());
 }
 
 /**
@@ -418,19 +439,22 @@ export function buildGrokPrompt(
  * during its session reaches it through its prompt hook, as Claude Code's.
  */
 export function buildAntigravityRules(
-  appDir: string,
+  app: AppInstructionsSource,
   applyMode: ApplyMode,
   grants: string[],
   appLogFile = '',
   commands: AgentCommandBlocks = {},
 ): { contract: string; session: AntigravitySessionRules } {
   const contract = readAntigravityInstructions();
-  const { imports } = readAppInstructionsForPrompt(appDir, grants, os.homedir());
+  const { imports } = readAppInstructionsForPrompt(app, grants, os.homedir());
   const session = antigravitySessionRules(
     [
       applyModeContext(applyMode),
       techLevelPrompt(readConfig().assistantTechLevel),
-      antigravityAppInstructionsNote(readAppInstructions(appDir)),
+      // Antigravity reads the file in the app folder itself: its length there.
+      antigravityAppInstructionsNote(
+        readAppInstructions(typeof app === 'string' ? app : app.appDir),
+      ),
       sharedFoldersPrompt(grants),
       appLogPrompt(appLogFile),
       commands.data ?? '',
@@ -836,6 +860,18 @@ export function startChat(
     uiMessages: unknown[];
     appDir: string;
     /**
+     * Where the app's instructions (AGENTS.md) are read for the prompt: the
+     * last applied tree, never an unreviewed change in `appDir`
+     * (app-instructions.ts effectiveAppInstructions).
+     */
+    appInstructions: AppInstructionsSource;
+    /**
+     * The outside-text guard (outside-guard.ts): every tool's answer, as the
+     * model gets it, so main.ts keeps what its blocks say the agent now holds.
+     * Called BEFORE onEdit for the same tool.
+     */
+    onToolOutput?: (tool: string, output: string) => void;
+    /**
      * The per-session dir where attached files are staged (main.ts). When set,
      * attachments are written here for the run and a save_upload tool is
      * offered; cleared in the finally.
@@ -910,9 +946,10 @@ export function startChat(
      * Called after a successful file-mutating tool (write_file / edit_file /
      * run), so the core can rebuild + reload the app. This is the RELIABLE
      * live-reload trigger: the agent's edits run in-process, so we know exactly
-     * when they happen (no fs.watch guesswork).
+     * when they happen (no fs.watch guesswork). A text it returns is a note to
+     * the model, added to that tool's result (applyModeChangedNote).
      */
-    onEdit?: () => void;
+    onEdit?: () => string | void | Promise<string | void>;
     /**
      * Format-on-write: run the app's OWN Prettier over the files this turn
      * touched. Injected by main.ts (keeps this module free of the
@@ -1026,13 +1063,25 @@ export function startChat(
             execute: async (input, { abortSignal }) => {
               // Forward the turn's abort signal so a long-running tool (`run`)
               // stops its child the instant the user hits Stop.
-              const out = await spec.execute(input, abortSignal);
+              let out: string;
+              try {
+                out = await spec.execute(input, abortSignal);
+              } catch (err) {
+                // A failure's text reaches the model too (the copy's last
+                // output, a page's error).
+                opts.onToolOutput?.(spec.name, errorText(err));
+                throw err;
+              }
+              opts.onToolOutput?.(spec.name, out);
               // Signal a successful edit so the core can live-reload the app -
               // but NOT when the user hit Stop while this tool ran: a mutation
               // that lands after Stop must not kick off a rebuild the user did
               // not ask for. The edit still sits on disk, so it is captured for
               // review/history like any other pending change.
-              if (MUTATING_TOOLS.has(spec.name) && !abortSignal?.aborted) opts.onEdit?.();
+              if (MUTATING_TOOLS.has(spec.name) && !abortSignal?.aborted) {
+                const note = await opts.onEdit?.();
+                if (note) out = `${out}\n\n${note}`;
+              }
               // Remember which files to format at turn end. Only when the edit
               // actually landed (not after Stop), so post-Stop writes are
               // neither reloaded nor formatted.
@@ -1056,7 +1105,7 @@ export function startChat(
       const cached = withPromptCaching(
         call.provider,
         buildSystemPrompt(
-          opts.appDir,
+          opts.appInstructions,
           opts.applyMode ?? DEFAULT_APPLY_MODE,
           opts.scope?.unconfined ? [] : (opts.scope?.grants ?? []),
         ),
@@ -1158,7 +1207,7 @@ export function startChat(
       if (!controller.signal.aborted && touchedPaths.size > 0 && opts.formatFiles) {
         try {
           await opts.formatFiles(Array.from(touchedPaths));
-          if (!controller.signal.aborted) opts.onEdit?.();
+          if (!controller.signal.aborted) await opts.onEdit?.();
         } catch {
           /* best-effort: formatting must never break a turn */
         }

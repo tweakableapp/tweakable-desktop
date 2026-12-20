@@ -904,6 +904,18 @@ export function portAlive(port: number, timeoutMs = 1000): Promise<boolean> {
  * The core's review state, as the Assistant reads it (shell getApplyState).
  */
 export interface ApplyState {
+  /**
+   * The mode in force: "manual" too while the outside-text guard holds "hot".
+   */
+  mode: 'hot' | 'manual';
+  /**
+   * The mode the user chose in Settings.
+   */
+  chosen: 'hot' | 'manual';
+  /**
+   * The outside-text guard holds the chosen "hot" back.
+   */
+  held: boolean;
   pending: boolean;
   count: number;
   applying: boolean;

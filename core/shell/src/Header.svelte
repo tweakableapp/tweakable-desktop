@@ -11,7 +11,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { getAssistantContext } from './context.svelte';
-  import { net } from './containment.svelte';
+  import { net, outsideGuard } from './containment.svelte';
+  import { guardHolds, guardTitle } from './outside-guard-text';
   import { license } from './license.svelte';
   import { GLYPH_PATH } from './icons.svelte';
   import { isMac } from './platform';
@@ -201,6 +202,24 @@
                 `Trial - ${license.info.badge.trialDaysLeft ?? 0}d`,
                 `Essai - ${license.info.badge.trialDaysLeft ?? 0}j`,
               )}</span>
+      </button>
+    {/if}
+    {#if outsideGuard.state && guardHolds(outsideGuard.state)}
+      <!-- The outside-text guard holds something back (core outside-guard.ts):
+           the assistant has read text a stranger may have written. Its
+           tooltip says what waits and until when. -->
+      <button
+        class="a-netpill a-guardpill"
+        type="button"
+        data-kind="warn"
+        onclick={onnet}
+        title={guardTitle(context, outsideGuard.state)}>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 3 4 6v6c0 4.5 3.2 8 8 9 4.8-1 8-4.5 8-9V6l-8-3Z" />
+          <path d="M12 9v4" />
+          <path d="M12 16h.01" />
+        </svg>
+        <span>{context.t('Careful mode', 'Mode prudent')}</span>
       </button>
     {/if}
     {#if showNetPill && net.info}

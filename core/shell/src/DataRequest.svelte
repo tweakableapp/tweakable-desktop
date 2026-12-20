@@ -31,11 +31,13 @@
   import {
     actionFailureText,
     effectSummary,
+    hiddenText,
     readCountText,
     requesterInSentence,
     requesterName,
     tableEffectText,
   } from './data-request-text';
+  import { changeGuardedText } from './outside-guard-text';
   import type {
     DataCell,
     DataChangeDone,
@@ -343,6 +345,9 @@
               )}
             </span>
           {/if}
+          {#if read.result.hidden}
+            <span class="a-dr-more a-dr-hidden">{hiddenText(context, read.result.hidden)}</span>
+          {/if}
         </div>
       {/if}
 
@@ -395,6 +400,12 @@
           "L'assistant ne peut ni ouvrir ni modifier vos données lui-même. Il a écrit cette demande : rien ne change tant que vous ne l'exécutez pas.",
         )}
       </p>
+      {#if change.guarded}
+        <!-- Asked although the user lets changes run without asking: its agent
+             has read text a stranger may have written (core
+             outside-guard.ts). -->
+        <p class="a-warn a-dr-guarded" role="note">{changeGuardedText(context)}</p>
+      {/if}
 
       {@render aiWords(change)}
 

@@ -232,10 +232,12 @@ test('edit-mode composes with both apply gates: manual keeps the gate + HMRs on 
       findAppMainPid(distDir),
       'a hot HMR apply must not respawn the app process' + dump(),
     ).toBe(pidBefore);
-    // Hot mode leaves nothing pending.
-    expect((await sh.getApplyState()).pending, 'hot mode leaves nothing pending' + dump()).toBe(
-      false,
-    );
+    // Hot mode leaves nothing pending. Polled: the change is in dist a moment
+    // before the core marks it applied.
+    expect(
+      await poll(async () => !(await sh.getApplyState()).pending, 15_000),
+      'hot mode leaves nothing pending' + dump(),
+    ).toBe(true);
   } finally {
     await closeCore(app);
     if (userData) killStrays(userData);

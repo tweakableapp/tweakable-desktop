@@ -42,7 +42,7 @@ This app is written in TypeScript. Source is .ts and .svelte with <script lang="
 
 Comments follow the lint rules too (eslint.comment-rules.mjs): a comment on something a developer can hover - a top-level function / class / constant / type, a class or interface member, a property of a top-level object - is a JSDoc block on several lines (/**, * text, */; never /** text */ on one line), so the editor shows it wherever the name is used. Inside a function, and for a section comment, use //. Keep comment lines within 80 characters (code stays at Prettier's 100). Leave a blank line above each function (above its comment when it has one).
 
-- electron/main.cjs - the app's Electron main process: creates the frameless window, spawns + supervises the backend, and owns the native surface (window zoom, nativeTheme theme, the About channel, the system tray). Reshape it freely; add any Electron capability you need (notifications, dialogs, global shortcuts, ...).
+- electron/main.cjs - the app's Electron main process: creates the frameless window, spawns + supervises the backend, and owns the native surface (window zoom, nativeTheme theme, the About channel, the system tray). Reshape it freely; add any Electron capability you need (notifications, dialogs, ...). electron/global-shortcuts.cjs - the app's global shortcuts (see GLOBAL SHORTCUTS below); electron/desktop-shortcuts.cjs + electron/dbus.cjs - how the Linux desktop holds them under Wayland.
 
 - electron/preload.cjs - the app's own preload (contextIsolation + sandbox). It bridges the few things the renderer needs from the main process onto window.tweakable.* (window controls, zoom, theme, info, the Assistant summon). Grow it as needed - it is plain Electron IPC you fully control, not a core allowlist.
 
@@ -156,7 +156,17 @@ src/lib/client/AppSettings.svelte (mounted once in src/routes/+layout.svelte) is
 
 NATIVE CAPABILITIES (THE TRAY, AND ADDING MORE)
 
-The app owns a real system tray in electron/main.cjs (setupTray / buildTrayMenu: Show / Assistant / Quit) - reshape the menu, change the icon by app state, or add close-to-tray, all as plain Electron. The same goes for any native power: notifications (new Notification(...)), file dialogs (dialog.showOpenDialog), badges (app.setBadgeCount), global shortcuts (globalShortcut.register), a custom menu bar, window defaults (edit the BrowserWindow options) - call the Electron API in main.cjs and, if the renderer needs it, expose it through electron/preload.cjs. There are no core "doors" to go through. (What you cannot touch: the assistant window, the assistant affordance, the license gate, and the core's apply/approval gate - those are guaranteed.)
+The app owns a real system tray in electron/main.cjs (setupTray / buildTrayMenu: Show / Assistant / Quit) - reshape the menu, change the icon by app state, or add close-to-tray, all as plain Electron. The same goes for any native power: notifications (new Notification(...)), file dialogs (dialog.showOpenDialog), badges (app.setBadgeCount), a custom menu bar, window defaults (edit the BrowserWindow options) - call the Electron API in main.cjs and, if the renderer needs it, expose it through electron/preload.cjs. There are no core "doors" to go through. (What you cannot touch: the assistant window, the assistant affordance, the license gate, and the core's apply/approval gate - those are guaranteed.)
+
+GLOBAL SHORTCUTS (KEYS THAT WORK FROM ANYWHERE)
+
+A global shortcut works even while another app has the focus. NEVER call Electron's globalShortcut.register() yourself: on Linux under Wayland such a key also reaches the app in front, or does not come at all. Use electron/global-shortcuts.cjs, already wired in electron/main.cjs as globalShortcuts:
+
+- To add one, call globalShortcuts.define({ id, label, key, run }) in electron/main.cjs, next to where globalShortcuts is created. id: stable, never shown. label: a function returning t('English', 'Français'), shown in Settings. key: the default key, in Electron's accelerator syntax ('Control+Alt+N'). run: optional, what it does in the main process.
+- A press also reaches the page: window.tweakable.shortcuts.onPressed((id) => ...) (it returns an unsubscribe function). A shortcut whose effect is in the page needs no run.
+- Every defined shortcut shows by itself in Settings > Shortcuts (src/lib/client/ShortcutsSettings.svelte), where the user changes, removes or resets its key. The section appears as soon as the app has one shortcut. The user's keys are kept in the app's preferences (prefs.shortcuts), not in the database.
+- On Linux under Wayland the DESKTOP can hold the keys (electron/desktop-shortcuts.cjs, over electron/dbus.cjs), but it asks the user in a window of its own. That window must never come out of the blue: it is only asked from Settings > Shortcuts ("Confirm with the system", or a changed key once the system holds keys). Until then a key is the app's own grab (status 'shared'). Do not add code that asks the desktop at launch.
+- A shortcut for the page only while the app has the focus is NOT a global shortcut: handle its keydown in the page.
 
 
 TESTS
@@ -166,6 +176,8 @@ This app ships example tests you can copy to test your own changes. There are tw
 - Unit tests (Vitest) - fast, in-process, no browser. The example is src/lib/server/notes/notesService.test.ts: it drives the real service + repository + runInTransaction against a throwaway SQLite database (it points TWEAKABLE_APP_DIR at a temp folder so it never touches the real data.db). Config: vitest.config.ts (runs src/**/*.test.ts).
 
 - End-to-end tests (Playwright) - a real browser driving the running app, so they cover the whole stack (front-end -> the app's own backend -> SQLite -> back). The example is e2e/home.spec.ts; config is playwright.config.ts (it builds the app and starts the real adapter-node server on a throwaway database).
+
+The Electron-side shortcut files have their own unit tests under src/lib/electron/ (they load electron/*.cjs; on Linux they talk through a private dbus-daemon to a stand-in portal).
 
 Writing tests. Mirror the examples:
 

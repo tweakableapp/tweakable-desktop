@@ -54,7 +54,7 @@
     type RunResult,
   } from './assistant-requests';
   import AiSettings from './AiSettings.svelte';
-  import { net } from './containment.svelte';
+  import { net, outsideGuard } from './containment.svelte';
   import { license, loadLicensing } from './license.svelte';
   import { apps, importFinished, loadApps } from './apps.svelte';
   import VcsSettings from './VcsSettings.svelte';
@@ -263,6 +263,8 @@
    */
   let applyState = $state<ApplyState>({
     mode: 'manual',
+    chosen: 'manual',
+    held: false,
     pending: false,
     count: 0,
     applying: false,
@@ -341,7 +343,7 @@
     try {
       // Optimistic: the push (onApplyState) will confirm/adjust (e.g. clear
       // pending if switching to hot applied the waiting changes).
-      applyState = { ...applyState, mode };
+      applyState = { ...applyState, mode, chosen: mode, held: false };
       await window.shell.setApplyMode(mode);
       flashSaved(context, 
         mode === 'hot'
@@ -1347,6 +1349,11 @@
     // can't be fully confined) + subscribe to live changes (e.g. right after
     // the user approves it).
     void window.shell.getContainment().then((c) => (net.info = c.net));
+    // The outside-text guard: what is held back right now (the titlebar mark).
+    void window.shell.getOutsideGuard().then((g) => (outsideGuard.state = g));
+    offs.push(window.shell.onOutsideGuard((g) => {
+      outsideGuard.state = g;
+    }));
     offs.push(window.shell.onNetConfinement((s) => {
       net.info = s;
     }));
@@ -1502,6 +1509,7 @@
     composer?.clearAttachments();
     currentConversationId = null;
     currentTitle = '';
+    window.shell.outsideGuardConversationChanged();
     clearCheckPill();
     clearGitOffer();
     void refreshGitOffer(); // back right away when the folder has something to commit
@@ -1755,6 +1763,7 @@
     chat.clearError();
     currentConversationId = conv.id;
     currentTitle = conv.title;
+    window.shell.outsideGuardConversationChanged();
     chatList?.collapseTools();
     input = '';
     composer?.clearAttachments();
@@ -1776,6 +1785,7 @@
     chat.clearError();
     currentConversationId = null;
     currentTitle = '';
+    window.shell.outsideGuardConversationChanged();
   }
 
 </script>
@@ -1797,6 +1807,9 @@
   bind:crashState
   {aiReady}
   {connectShown}
+  hotHeld={applyState.held && applyState.pending}
+  reviewBusy={agentBusy || applyState.applying}
+  onreview={openReview}
   onaisettings={openAiSettings}
   onguidedsetup={openGuidedSetup}
   onassistupdate={(brief) => {

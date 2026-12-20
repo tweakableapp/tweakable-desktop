@@ -15,12 +15,18 @@ import { test } from 'node:test';
 import {
   claimShortcutHolder,
   clearShortcutRecording,
+  clearShortcutStatus,
+  formatShortcutSignal,
   isPidAlive,
   markShortcutRecording,
+  parseShortcutSignal,
   readShortcutHolder,
+  readShortcutPublished,
   releaseShortcutHolder,
   shortcutRecordingByOther,
+  writeShortcutStatus,
   SHORTCUT_HOLDER_FILE,
+  SHORTCUT_STATUS_FILE,
 } from '../src/shortcut-holder.ts';
 
 function tmpDir(t: { after: (fn: () => void) => void }): string {
@@ -100,4 +106,111 @@ test("another live core's recording makes the holder stand aside until it ends o
   assert.equal(shortcutRecordingByOther(dir, 100, 1000, live), true, 'only the recorder clears it');
   clearShortcutRecording(dir, 200);
   assert.equal(shortcutRecordingByOther(dir, 100, 1000, live), false, 'cleared');
+});
+
+test("the holder's state is published for the other cores, and only the holder's counts", (t) => {
+  const dir = tmpDir(t);
+  assert.equal(readShortcutPublished(dir, 100).system, null, 'nothing published');
+  const shared = { status: 'shared' as const, key: '', canConfigure: false };
+  writeShortcutStatus(dir, 100, shared);
+  assert.deepEqual(readShortcutPublished(dir, 100).system, shared);
+  assert.equal(
+    readShortcutPublished(dir, 200).system,
+    null,
+    "another core's state is not the holder's",
+  );
+
+  const ok = { status: 'ok' as const, key: 'Ctrl+Alt+Shift+A', canConfigure: true };
+  assert.equal(writeShortcutStatus(dir, 100, ok), true, 'a change is written');
+  assert.deepEqual(readShortcutPublished(dir, 100).system, ok);
+  // The same state again is not written again (no change to tell the others).
+  const file = path.join(dir, SHORTCUT_STATUS_FILE);
+  const before = fs.statSync(file).mtimeMs;
+  fs.utimesSync(file, new Date(1000), new Date(1000));
+  assert.equal(writeShortcutStatus(dir, 100, ok), false);
+  assert.equal(fs.statSync(file).mtimeMs, 1000);
+  assert.notEqual(before, 1000);
+
+  // The desktop has no part in it: null.
+  writeShortcutStatus(dir, 100, null);
+  assert.equal(readShortcutPublished(dir, 100).system, null);
+
+  writeShortcutStatus(dir, 100, ok);
+  clearShortcutStatus(dir, 200);
+  assert.deepEqual(readShortcutPublished(dir, 100).system, ok, 'only the holder clears it');
+  clearShortcutStatus(dir, 100);
+  assert.equal(fs.existsSync(file), false);
+  clearShortcutStatus(dir, 100);
+});
+
+test('the holder also says when the desktop cannot hold the key', (t) => {
+  const dir = tmpDir(t);
+  const file = path.join(dir, SHORTCUT_STATUS_FILE);
+  assert.equal(readShortcutPublished(dir, 100).waylandFallback, false, 'nothing published');
+  // The desktop can hold it, or has no part in it: no fallback.
+  writeShortcutStatus(dir, 100, { status: 'shared', key: '', canConfigure: false });
+  assert.equal(readShortcutPublished(dir, 100).waylandFallback, false);
+  writeShortcutStatus(dir, 100, null);
+  assert.equal(readShortcutPublished(dir, 100).waylandFallback, false);
+
+  // The holder's own grab in a Wayland session without a usable portal.
+  writeShortcutStatus(dir, 100, null, true);
+  assert.equal(readShortcutPublished(dir, 100).waylandFallback, true);
+  assert.equal(readShortcutPublished(dir, 100).system, null, 'the desktop still has no part in it');
+  assert.equal(
+    readShortcutPublished(dir, 200).waylandFallback,
+    false,
+    "another core's state is not the holder's",
+  );
+
+  // Only a real `true` of the holder counts.
+  const read = (data: unknown) => {
+    fs.writeFileSync(file, typeof data === 'string' ? data : JSON.stringify(data));
+    return readShortcutPublished(dir, 100).waylandFallback;
+  };
+  assert.equal(read('not json'), false);
+  assert.equal(read({ pid: 100 }), false);
+  assert.equal(read({ pid: 100, system: null, waylandFallback: 'true' }), false);
+  assert.equal(read({ pid: '100', system: null, waylandFallback: true }), false);
+  assert.equal(read({ pid: 100, system: null, waylandFallback: true }), true);
+
+  clearShortcutStatus(dir, 100);
+  assert.equal(readShortcutPublished(dir, 100).waylandFallback, false);
+});
+
+test('a published state that is not one is ignored', (t) => {
+  const dir = tmpDir(t);
+  const file = path.join(dir, SHORTCUT_STATUS_FILE);
+  const read = (data: unknown) => {
+    fs.writeFileSync(file, typeof data === 'string' ? data : JSON.stringify(data));
+    return readShortcutPublished(dir, 100).system;
+  };
+  assert.equal(read('not json'), null);
+  assert.equal(read({ pid: 100 }), null);
+  assert.equal(read({ pid: 100, system: 'ok' }), null);
+  assert.equal(read({ pid: 100, system: { status: 'held' } }), null);
+  assert.equal(read({ pid: '100', system: { status: 'ok' } }), null);
+  assert.deepEqual(read({ pid: 100, system: { status: 'pending', key: 7, canConfigure: 1 } }), {
+    status: 'pending',
+    key: '',
+    canConfigure: false,
+  });
+  assert.equal(read({ pid: 100, system: { status: 'ok', key: 'x'.repeat(500) } })?.key.length, 100);
+});
+
+test('the signal line says who signalled and what it asks of the holder', () => {
+  assert.equal(formatShortcutSignal(42, 1000), '42:1000\n');
+  assert.equal(formatShortcutSignal(42, 1000, 'ask'), '42:1000:ask\n');
+  assert.deepEqual(parseShortcutSignal('42:1000\n'), { from: 42, request: '' });
+  assert.deepEqual(parseShortcutSignal(formatShortcutSignal(42, 1000, 'ask')), {
+    from: 42,
+    request: 'ask',
+  });
+  assert.deepEqual(parseShortcutSignal('42:1000:configure'), { from: 42, request: 'configure' });
+  // Anything else asks for nothing more than a re-read.
+  assert.deepEqual(parseShortcutSignal('42:1000:quit'), { from: 42, request: '' });
+  assert.deepEqual(parseShortcutSignal('42'), { from: 42, request: '' });
+  assert.equal(parseShortcutSignal(''), null);
+  assert.equal(parseShortcutSignal('abc:1000:ask'), null);
+  assert.equal(parseShortcutSignal('-3:1000'), null);
 });

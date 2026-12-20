@@ -84,6 +84,7 @@ export async function startEgressBroker(): Promise<void> {
     session.egressBroker = await startEgress({
       scope: session.activeScope ?? undefined,
       unixSocketPath,
+      heldTo: () => session.networkHeldTo(false),
     });
     const s = session.egressBroker.status();
     console.log(
@@ -125,7 +126,13 @@ export async function startEgressBroker(): Promise<void> {
 function egressGet(): unknown {
   if (!session.egressBroker) return { running: false };
   const s = session.egressBroker.status();
-  return { running: true, address: s.address, hosts: s.hosts, unconfined: s.unconfined };
+  return {
+    running: true,
+    address: s.address,
+    hosts: s.hosts,
+    unconfined: s.unconfined,
+    held: s.held,
+  };
 }
 
 /**

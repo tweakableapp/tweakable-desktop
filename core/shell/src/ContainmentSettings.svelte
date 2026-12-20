@@ -46,6 +46,7 @@
     levelShort,
     levelTitle,
   } from './containment-text';
+  import { changesGuardNote, networkGuardNote } from './outside-guard-text';
 
   let {
     terminalMode,
@@ -924,6 +925,9 @@
             "Attention : avec tous les hôtes autorisés, une mauvaise instruction glissée dans ce que lit l'assistant pourrait envoyer les fichiers de cette application vers n'importe quel site. Le bac à sable des fichiers bloque toujours l'accès hors de ce dossier d'application.",
           )}
         </div>
+        <span class="a-help a-net-guard" data-held={egress?.held ? 'true' : 'false'}>
+          {networkGuardNote(context, !!egress?.held)}
+        </span>
       {/if}
     </div>
   {/if}
@@ -1031,6 +1035,7 @@
           'its changes run at once too: rows added, changed and deleted. Your data is saved before each change; you are told afterwards, and you can undo.',
           'ses modifications sont exécutées tout de suite aussi : des lignes ajoutées, modifiées et supprimées. Vos données sont sauvegardées avant chaque modification ; on vous le dit ensuite, et vous pouvez annuler.',
         )}
+        {changesGuardNote(context)}
       </span>
     </label>
   </div>

@@ -47,6 +47,19 @@ export interface SessionState {
   agentBroker: EgressBroker | null;
   agentEgressHosts: (scopeHosts: readonly string[]) => string[];
   /**
+   * The outside-text guard's hold on the network (outside-guard.ts; main.ts
+   * sets it): while an agent holds the user's data, the hosts a broker with an
+   * OPEN list falls back to - the app's broker, or the terminal agent's (its
+   * own vendor hosts added) - else null. Every broker asks it at each request
+   * (egress-broker.ts `heldTo`).
+   */
+  networkHeldTo: (agentBroker: boolean) => string[] | null;
+  /**
+   * The network settings changed live ("Allow all network requests", the
+   * allowed hosts): main.ts tells the titlebar's guard mark again.
+   */
+  onNetworkPolicyChanged: () => void;
+  /**
    * Whether the last caged agent start got its own empty network namespace
    * (null = none yet):
    * Settings > Containment notes when it did not (UDP open - netConfinement
@@ -77,6 +90,14 @@ export interface SessionState {
    * never flip its own gate.
    */
   applyMode: ApplyMode;
+  /**
+   * The outside-text guard's hold on that mode (outside-guard.ts): an agent
+   * that had read text a stranger may have written changed the app, so in
+   * 'hot' those changes wait for Apply like in 'manual' - until the user
+   * applies or discards them. Persisted (shell-config.ts), so a restart does
+   * not apply them. What the gate uses is gateApplyMode().
+   */
+  hotHeld: boolean;
   /**
    * In manual mode, whether the agent has written changes NOT yet applied (the
    * running backend is still on the last-approved code) - surfaced in the panel
@@ -334,12 +355,15 @@ export const session: SessionState = {
   terminalBusy: false,
   agentBroker: null,
   agentEgressHosts: claudeEgressHosts,
+  networkHeldTo: () => null,
+  onNetworkPolicyChanged: () => {},
   lastAgentNetns: null,
   assistantWin: null,
   appDir: '',
   manifest: {},
   appProcess: null,
   applyMode: 'manual',
+  hotHeld: false,
   pendingApply: false,
   applying: false,
   appRelaunchInFlight: false,
@@ -385,3 +409,19 @@ export const appRepo = (): RepoRef => ({
   gitdir: session.historyDir,
   keepInTreeGit: session.appDirIsDevTree,
 });
+
+/**
+ * The apply mode the GATE goes by: the user's own, or 'manual' while the
+ * outside-text guard holds a 'hot' one (session.hotHeld).
+ */
+export function gateApplyMode(): ApplyMode {
+  return session.hotHeld ? 'manual' : session.applyMode;
+}
+
+/**
+ * Does the outside-text guard hold the user's 'hot' mode right now (what the
+ * settings and the titlebar mark say)?
+ */
+export function hotHoldActive(): boolean {
+  return session.hotHeld && session.applyMode === 'hot';
+}

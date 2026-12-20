@@ -69,7 +69,6 @@ import {
   isWindowEntryFor,
   customLauncherIconName,
   syncedDesktopEntry,
-  desktopEntryKey,
   DESKTOP_ORIGINAL_ICON_KEY,
   isCustomLauncherIconFile,
   type WindowsShortcutFolder,
@@ -91,6 +90,7 @@ import {
   isOwnMacLauncher,
   MAX_LAUNCHER_ICON_BYTES,
 } from './launcher-sync';
+import { desktopEntryKey, xdgDataDirs } from './desktop-entry';
 import {
   licenseAcceptedStorePath,
   isLicenseTextAcceptedByAny,
@@ -648,11 +648,7 @@ function linuxDeclaredMimeTypes(
   const dataHome = xdgDataHome(process.env, os.homedir());
   const texts: string[] = [];
   if (extensions.length) {
-    const dirs = [
-      dataHome,
-      ...(process.env.XDG_DATA_DIRS || '/usr/local/share:/usr/share').split(':'),
-    ];
-    for (const d of dirs.filter((x) => path.isAbsolute(x))) {
+    for (const d of xdgDataDirs(process.env, os.homedir())) {
       try {
         texts.push(fs.readFileSync(path.join(d, 'mime', 'globs2'), 'utf8'));
       } catch {

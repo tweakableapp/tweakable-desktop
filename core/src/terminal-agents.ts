@@ -208,7 +208,8 @@ import {
   winInboundPath,
   winProfileName,
 } from './sandbox';
-import { session } from './session-state';
+import { gateApplyMode, session } from './session-state';
+import { readUserInstructions } from './shell-config';
 import { appLogFile, logShell } from './shell-log';
 import {
   parseClipboardFiles,
@@ -1868,6 +1869,7 @@ async function agentLinuxLaunchCommand(o: {
     // port> to it).
     session.agentBroker = await startEgress({
       scope: { hosts: o.cageScope.hosts, unconfined: false },
+      heldTo: () => session.networkHeldTo(true),
       unixSocketPath: linuxEgressSocketPath('claude-egress.sock'),
     });
     console.log(
@@ -2243,6 +2245,7 @@ async function agentMacLaunchCommand(o: {
   if (!session.agentBroker) {
     session.agentBroker = await startEgress({
       scope: { hosts: o.cageScope.hosts, unconfined: false },
+      heldTo: () => session.networkHeldTo(true),
     });
     console.log(
       `[egress] terminal agent broker ready on port ${session.agentBroker.address.port} ` +
@@ -2578,6 +2581,7 @@ async function agentWinLaunchCommand(opts: {
   if (!session.agentBroker) {
     session.agentBroker = await startEgress({
       scope: { hosts: cageScope.hosts, unconfined: false },
+      heldTo: () => session.networkHeldTo(true),
     });
     console.log(
       `[egress] terminal agent broker ready on port ${session.agentBroker.address.port} ` +
@@ -2666,8 +2670,14 @@ export interface TerminalStart {
  */
 function instructionArgs(withRepro: boolean, withData: boolean) {
   return [
-    session.appDir,
-    session.applyMode,
+    // AGENTS.md as it is in force: the applied one, or the user's own saved
+    // text (app-instructions.ts effectiveAppInstructions).
+    {
+      appDir: session.appDir,
+      appliedDir: session.distDir,
+      userText: readUserInstructions(session.storeKey),
+    },
+    gateApplyMode(),
     session.activeScope?.grants ?? [],
     appLogFile(),
     { repro: reproPrompt(withRepro), data: dataPrompt(withData) },

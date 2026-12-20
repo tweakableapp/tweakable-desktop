@@ -25,6 +25,7 @@ import {
   writeAppInstructions,
   chatHistoryMax,
 } from './assistant';
+import { effectiveAppInstructions } from './app-instructions';
 import { isShellSender } from './assistant-channel';
 import { listComposeHistory, addComposeEntry } from './compose-history';
 import { ContextServer } from './context-server';
@@ -38,6 +39,7 @@ import {
 } from './conversations';
 import { KIT_SLUG } from './kit-identity';
 import { session } from './session-state';
+import { readUserInstructions, writeUserInstructions } from './shell-config';
 import { logShell } from './shell-log';
 import { siteUrl, webLinkUrl } from './web-links';
 
@@ -180,17 +182,30 @@ export function registerAiSettingsIpc(): void {
     } satisfies Record<typeof billing, () => string>;
     return read[billing]();
   };
-  ipcMain.handle('assistant:get-instructions', () => ({
-    builtIn: shownBuiltIn(ContextServer.createBasic()),
-    app: readAppInstructions(session.appDir),
-  }));
+  // What the editor shows is the file in the app folder; what the agents GET
+  // is the applied version, or the text saved here since (app-instructions.ts
+  // effectiveAppInstructions): a change an AI made to the file waits for the
+  // review. `waiting` = the two differ - Save accepts the shown text at once.
+  const shownInstructions = (context: ContextServer) => {
+    const app = readAppInstructions(session.appDir);
+    const inForce = effectiveAppInstructions({
+      appDir: session.appDir,
+      appliedDir: session.distDir,
+      userText: readUserInstructions(session.storeKey),
+    });
+    return { builtIn: shownBuiltIn(context), app, waiting: app !== inForce };
+  };
+  ipcMain.handle('assistant:get-instructions', () =>
+    shownInstructions(ContextServer.createBasic()),
+  );
   ipcMain.handle('assistant:set-instructions', (e, content: string) => {
     if (!isShellSender(e)) throw new Error('instructions can only be edited from the shell');
+    const context = ContextServer.createBasic();
     writeAppInstructions(session.appDir, typeof content === 'string' ? content : '');
-    return {
-      builtIn: shownBuiltIn(ContextServer.createBasic()),
-      app: readAppInstructions(session.appDir),
-    };
+    // The user wrote (or accepted) this text: the agents get it from now on,
+    // before any Apply.
+    writeUserInstructions(context, session.storeKey, readAppInstructions(session.appDir));
+    return shownInstructions(context);
   });
 }
 

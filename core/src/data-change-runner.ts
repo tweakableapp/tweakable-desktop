@@ -154,6 +154,12 @@ export type ReadOutcome =
        */
       cut: 'rows' | 'bytes' | null;
       /**
+       * A row kept holds a TEXT of the database. Without one (numbers, dates
+       * as numbers, empty values, a blob's size) the rows hold nothing a
+       * stranger wrote to steer an AI (outside-guard.ts).
+       */
+      hasText: boolean;
+      /**
        * A text was cut (to the job's `maxText`).
        */
       textsCut: boolean;
@@ -470,6 +476,10 @@ export function runReadJob(job: ReadJob): ReadOutcome {
     stmt.setReturnArrays(true);
     stmt.setReadBigInts(true);
     let textsCut = false;
+    // A text of the database among the rows kept (never a number written as
+    // text, nor a blob's size): `hasText`.
+    let sawText = false;
+    let hasText = false;
     const cell = (v: unknown): CellValue => {
       if (v === null || v === undefined) return null;
       if (typeof v === 'bigint')
@@ -479,6 +489,7 @@ export function runReadJob(job: ReadJob): ReadOutcome {
       if (typeof v === 'number') return v;
       if (v instanceof Uint8Array) return `(binary, ${v.byteLength} bytes)`;
       const text = String(v);
+      sawText = true;
       if (text.length <= job.maxText) return text;
       textsCut = true;
       return `${text.slice(0, job.maxText)}...`;
@@ -491,6 +502,7 @@ export function runReadJob(job: ReadJob): ReadOutcome {
       for (const raw of stmt.iterate()) {
         found++;
         if (!cut) {
+          sawText = false;
           const row = (raw as unknown as unknown[]).map(cell);
           const size = Buffer.byteLength(JSON.stringify(row), 'utf8') + 1;
           if (rows.length >= job.maxRows) cut = 'rows';
@@ -498,6 +510,7 @@ export function runReadJob(job: ReadJob): ReadOutcome {
           else {
             rows.push(row);
             bytes += size;
+            if (sawText) hasText = true;
           }
         }
         if (found > job.countUpTo) break;
@@ -512,6 +525,7 @@ export function runReadJob(job: ReadJob): ReadOutcome {
       total: found > job.countUpTo ? null : found,
       cut,
       textsCut,
+      hasText,
     };
   } catch (err) {
     return { ok: false, code: 'error', error: message(err) };

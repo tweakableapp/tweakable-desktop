@@ -22,6 +22,7 @@ import {
   grantProblem,
   enforcedLevel,
   computeScope,
+  DEFAULT_HOSTS,
   planWinCageGrants,
   type WinCageGrant,
   LEVELS,
@@ -149,6 +150,16 @@ function scopeDirs(): ScopeDirs {
     appLocationDir: session.appDir,
     scratchDir: session.runScratchDir || null,
   };
+}
+
+/**
+ * The hosts the user listed (the registry + "Allowed hosts"), whatever "Allow
+ * all network requests" says: what the brokers fall back to while the
+ * outside-text guard suspends an open list (outside-guard.ts).
+ */
+export function listedHosts(): string[] {
+  if (!activeContainment) return [...DEFAULT_HOSTS];
+  return computeScope({ ...activeContainment, networkAllowAll: false }, scopeDirs()).hosts;
 }
 
 // --- Shared folders (Extended, READ-ONLY): the folders the user shares with
@@ -542,6 +553,7 @@ export function containmentSetNetwork(context: ContextServer, allow: boolean): u
     `[containment] networkAllowAll saved for "${session.appId}": ${next.networkAllowAll}` +
       (applied ? ' (applied live)' : ' (saved; applies on next launch)'),
   );
+  session.onNetworkPolicyChanged();
   return { networkAllowAll: next.networkAllowAll, applied };
 }
 
@@ -579,6 +591,7 @@ export function containmentSetHosts(context: ContextServer, hosts: unknown): unk
     `[containment] allowed hosts saved for "${session.appId}": [${next.extraHosts.join(', ')}]` +
       (applied ? ' (applied live)' : ' (saved; applies on next launch)'),
   );
+  session.onNetworkPolicyChanged();
   return { extraHosts: next.extraHosts, applied };
 }
 

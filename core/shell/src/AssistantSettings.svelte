@@ -33,12 +33,19 @@
    */
   let instructionsSaved = $state('');
   let instructionsLoaded = $state(false);
+  /**
+   * The file holds a change the assistant is NOT told yet (its own edit, an
+   * import): it gets the applied version until the change is applied, or
+   * saved here (core app-instructions.ts).
+   */
+  let instructionsWaiting = $state(false);
 
   async function loadInstructions() {
     const i = await window.assistant.getInstructions();
     builtInInstructions = i.builtIn;
     instructionsDraft = i.app;
     instructionsSaved = i.app;
+    instructionsWaiting = i.waiting;
     instructionsLoaded = true;
   }
   /**
@@ -69,6 +76,26 @@
     shortcut = await window.assistant.shortcut.recording(false);
   }
 
+  /**
+   * Linux under Wayland: the desktop can hold the key itself, once the user
+   * confirmed it in the system's own window (never shown unasked - this button
+   * asks for it). Its answer comes back through shortcut.onChanged.
+   */
+  async function confirmShortcut() {
+    shortcut = await window.assistant.shortcut.confirm();
+  }
+
+  /**
+   * The key shown: the one the desktop really uses when it holds the shortcut
+   * and names it (the user may have changed it there), else ours.
+   */
+  const shownShortcut = $derived(
+    !shortcut
+      ? ''
+      : (shortcut.system?.status === 'ok' && shortcut.system.key) ||
+          displayAccelerator(shortcut.accelerator, shortcut.platform),
+  );
+
   async function onShortcutKey(e: KeyboardEvent) {
     e.preventDefault();
     e.stopPropagation();
@@ -95,6 +122,7 @@
     builtInInstructions = i.builtIn;
     instructionsDraft = i.app;
     instructionsSaved = i.app;
+    instructionsWaiting = i.waiting;
     flashSaved(context);
   }
 
@@ -119,8 +147,8 @@
         if (instructionsLoaded && instructionsDraft !== instructionsSaved) await saveInstructions();
       },
     });
-    // The summon shortcut changed in another app's assistant (or this core took
-    // it over).
+    // The summon shortcut changed in another app's assistant, this core took it
+    // over, or the desktop answered about the key.
     const offShortcut = window.assistant.shortcut.onChanged(() => {
       if (!recordingShortcut) void window.assistant.shortcut.get().then((st) => (shortcut = st));
     });
@@ -204,7 +232,7 @@
           onkeydown={onShortcutKey}
           onblur={cancelShortcutRecording} />
       {:else}
-        <kbd class="a-kbd">{displayAccelerator(shortcut.accelerator, shortcut.platform)}</kbd>
+        <kbd class="a-kbd">{shownShortcut}</kbd>
         <button class="a-btn a-btn-ghost" type="button" onclick={startShortcutRecording}
           >{context.t('Change', 'Modifier')}</button>
         {#if shortcut.accelerator !== shortcut.defaultAccelerator}
@@ -233,6 +261,61 @@
         )}
       </p>
     {/if}
+    {#if !recordingShortcut && shortcut.system}
+      {#if shortcut.system.status === 'unset'}
+        <p class="a-error">
+          {context.t(
+            "No key is set for it in the system's keyboard settings.",
+            'Aucune touche ne lui est attribuée dans les réglages de clavier du système.',
+          )}
+        </p>
+      {:else}
+        <p class="a-help">
+          {#if shortcut.system.status === 'shared'}
+            {context.t(
+              'Not confirmed by the system. On this desktop the system can hold this shortcut, so that nothing else reacts to it. Until it has confirmed it, the keys may also act in the program in front, or not come through at all. The system will show its own window to confirm it.',
+              "Non confirmé par le système. Sur ce bureau, le système peut détenir ce raccourci, pour que rien d'autre n'y réagisse. Tant qu'il ne l'a pas confirmé, les touches peuvent aussi agir dans le programme au premier plan, ou ne pas passer du tout. Le système affichera sa propre fenêtre pour le confirmer.",
+            )}
+          {:else if shortcut.system.status === 'pending'}
+            {context.t(
+              'Waiting for the system to confirm this shortcut...',
+              'En attente de la confirmation de ce raccourci par le système...',
+            )}
+          {:else}
+            {context.t(
+              'On this desktop the system holds this shortcut: it asks you to confirm a new one, and it can also be changed in its own keyboard settings.',
+              "Sur ce bureau, c'est le système qui détient ce raccourci : il vous demande d'en confirmer un nouveau, et il peut aussi être changé dans ses propres réglages de clavier.",
+            )}
+          {/if}
+        </p>
+      {/if}
+      {#if shortcut.system.status === 'shared' || shortcut.system.canConfigure}
+        <div class="a-shortcut-row">
+          {#if shortcut.system.status === 'shared'}
+            <button class="a-btn" type="button" onclick={confirmShortcut}
+              >{context.t('Confirm with the system', 'Confirmer avec le système')}</button>
+          {/if}
+          {#if shortcut.system.canConfigure}
+            <button
+              class="a-btn a-btn-ghost"
+              type="button"
+              onclick={() => window.assistant.shortcut.configure()}
+              >{context.t(
+                "Open the system's keyboard settings",
+                'Ouvrir les réglages de clavier du système',
+              )}</button>
+          {/if}
+        </div>
+      {/if}
+    {/if}
+    {#if !recordingShortcut && shortcut.waylandFallback}
+      <p class="a-help a-shortcut-fallback">
+        {context.t(
+          'On this desktop, this shortcut may not work while another program is in front.',
+          "Sur ce bureau, ce raccourci peut ne pas fonctionner lorsqu'un autre programme est au premier plan.",
+        )}
+      </p>
+    {/if}
   {/if}
 </div>
 
@@ -240,8 +323,8 @@
 <h2 class="a-subhead">{context.t('Instructions', 'Instructions')}</h2>
 <p class="a-help">
   {context.t(
-    "What the assistant is told at the start of every conversation. The built-in part ships with the core and cannot be changed. This app's instructions are yours to edit - the assistant can change them too, when you ask it to.",
-    "Ce qui est dit à l'assistant au début de chaque conversation. La partie intégrée est fournie avec le core et ne peut pas être modifiée. Les instructions de cette application vous appartiennent - l'assistant peut aussi les modifier, si vous le lui demandez.",
+    "What the assistant is told at the start of every conversation. The built-in part ships with the core and cannot be changed. This app's instructions are yours to edit - the assistant can change them too, when you ask it to: its change takes effect once you have applied it.",
+    "Ce qui est dit à l'assistant au début de chaque conversation. La partie intégrée est fournie avec le core et ne peut pas être modifiée. Les instructions de cette application vous appartiennent - l'assistant peut aussi les modifier, si vous le lui demandez : sa modification prend effet une fois que vous l'avez appliquée.",
   )}
 </p>
 
@@ -256,6 +339,14 @@
       "Décrivez cette application à l'assistant - sa pile technique, sa structure et vos conventions.",
     )}
     bind:value={instructionsDraft}></textarea>
+  {#if instructionsWaiting}
+    <p class="a-help a-instructions-waiting" role="status">
+      {context.t(
+        'These instructions hold a change that is not applied yet: the assistant still follows the applied version. Read it before you accept it - apply the pending changes, or save here to accept this text now.',
+        "Ces instructions contiennent une modification qui n'est pas encore appliquée : l'assistant suit toujours la version appliquée. Lisez-la avant de l'accepter - appliquez les changements en attente, ou enregistrez ici pour accepter ce texte maintenant.",
+      )}
+    </p>
+  {/if}
   <button class="a-btn" type="button" onclick={saveInstructions}
     >{context.t('Save instructions', 'Enregistrer les instructions')}</button>
 </div>

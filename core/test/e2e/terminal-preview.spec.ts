@@ -20,8 +20,9 @@
 // The real Claude Code (~240 MB download) is not used: a tiny FAKE `claude`
 // script is placed at the exact path the core resolves for the installed copy
 // (claude-code.ts), so the core's real "installed" path runs it. It records its
-// env + cwd, then exits with the code the test types. Unix only (a script
-// cannot stand in for claude.exe on Windows).
+// env + cwd, then exits with the code the test types. Windows: a script cannot
+// stand in for claude.exe, so a compiled claude.exe runs the same fake in node
+// (fakes/claude-fake.ts).
 //==============================================================================
 
 import { test, expect, type ElectronApplication, type Browser } from '@playwright/test';
@@ -35,6 +36,7 @@ import {
   collectOutput,
   assistantPage,
   killStrays,
+  coreDataRoot,
   freePort,
   connectAppPage,
   visibleWindowCount,
@@ -47,14 +49,22 @@ import {
   expectAgentNetns,
   devNetnsGatedByAppArmor,
 } from './core-harness';
-import { tweakableDataRoot } from '../../src/app-location';
 import {
   CLAUDE_CODE_VERSION,
   claudeBinaryPath,
   claudeCodePaths,
+  claudeTrustKey,
   currentClaudePlatform,
 } from '../../src/claude-code';
 import { nodeRuntimeDir } from '../../src/node-runtime';
+import { CLAUDE_ESCAPE_FILE, installFakeClaudeWin } from './fakes/claude-fake';
+
+const win = process.platform === 'win32';
+
+/**
+ * Where the fake's `escape` command tries to write: outside the cage.
+ */
+const ESCAPE_FILE = win ? CLAUDE_ESCAPE_FILE : '/tmp/fake-tw-cage-escape.txt';
 
 /**
  * The dev crash reporter's minidumps (the harness points them at
@@ -84,8 +94,9 @@ function listDumps(home: string): string[] {
  * (`tweakable-repro status`) answers + its exit code, `data` the same for
  * `tweakable-data schema` (what it may ask about the app's data), `datachange`
  * for a change request to that data (which waits for the user), `dataread` for
- * a read request (the user sees the rows, then shares them), `escape` tries
- * to write
+ * a read request (the user sees the rows, then shares them), `datatext` for
+ * a read whose row holds text, `edit2` writes a second file outside src/,
+ * `escape` tries to write
  * OUTSIDE the cage (in /tmp) and records ALLOWED / DENIED, `kill` starts a
  * command, stops it and records KILLED / REFUSED, `readable <path>`
  * records whether it can read / write that file, a number exits with that code,
@@ -133,6 +144,10 @@ while read line; do
     dataread) tweakable-data read --title 'How many notes' --explanation 'A read from the terminal.' --sql 'SELECT count(*) AS n FROM notes' > fake-agent-read.tmp 2>&1
       printf 'exit %s\\n' "$?" >> fake-agent-read.tmp
       mv fake-agent-read.tmp fake-agent-read.txt ;;
+    datatext) tweakable-data read --title 'A line of text' --explanation 'A read of text from the terminal.' --sql "SELECT 'call me back' AS message" > fake-agent-text.tmp 2>&1
+      printf 'exit %s\\n' "$?" >> fake-agent-text.tmp
+      mv fake-agent-text.tmp fake-agent-text.txt ;;
+    edit2) printf 'edited after outside text\\n' > fake-outside-src-2.txt ;;
     browse) "$BROWSER" 'https://claude.com/cai/oauth/authorize?code=true&state=fake'
       printf '%s\\n' "$?" > fake-browse-ok.txt ;;
     browsebad) "$BROWSER" 'https://example.com/cai/oauth/authorize?code=true'
@@ -164,8 +179,8 @@ const TINY_PNG =
   'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR42mP4z8CAFTEMLQkAKP8/wc53yE8AAAAASUVORK5CYII=';
 
 test('terminal preview: Settings > AI "Claude Code terminal" runs Claude Code in the app folder', async () => {
-  test.skip(process.platform === 'win32', 'the fake claude is a shell script');
-  test.setTimeout(150_000);
+  // (Windows: one more app build, below.)
+  test.setTimeout(win ? 300_000 : 150_000);
   // The Claude Code terminal is a Pro feature (ai-pro.ts): the core runs with a
   // dev Pro serial.
   const serial = devProSerial();
@@ -176,7 +191,9 @@ test('terminal preview: Settings > AI "Claude Code terminal" runs Claude Code in
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tw-terminal-e2e-'));
   // Where the core (HOME=home, the runner's other env) installs Claude Code +
   // keeps its config.
-  const cc = claudeCodePaths(tweakableDataRoot(process.platform, process.env, home));
+  const cc = claudeCodePaths(coreDataRoot(home));
+  // (The fake goes there: never over the machine's real Claude Code.)
+  expect(cc.toolsDir.startsWith(home), cc.toolsDir).toBe(true);
   const plat = currentClaudePlatform();
   expect(plat).not.toBeNull();
   const debugPort = await freePort();
@@ -239,15 +256,22 @@ test('terminal preview: Settings > AI "Claude Code terminal" runs Claude Code in
     await assistant
       .getByRole('button', { name: 'Download and install Claude Code' })
       .click({ trial: true, timeout: 10_000 });
-    expect(fs.existsSync(cc.toolsDir)).toBe(false);
+    expect(
+      fs.existsSync(cc.toolsDir),
+      `nothing downloaded: ${fs.existsSync(cc.toolsDir) ? fs.readdirSync(cc.toolsDir).join(', ') : ''}`,
+    ).toBe(false);
 
     // "Install" the fake at the path the core resolves, then start it: the core
     // launches it. The first time through the toolbar's New chat (the consent
     // card has no Start button), then through the Start button the panel shows
     // over a stopped agent.
-    const bin = claudeBinaryPath(cc.installDir, plat!);
-    fs.mkdirSync(path.dirname(bin), { recursive: true });
-    fs.writeFileSync(bin, FAKE_CLAUDE, { mode: 0o755 });
+    if (win) {
+      installFakeClaudeWin(cc.installDir, plat!);
+    } else {
+      const bin = claudeBinaryPath(cc.installDir, plat!);
+      fs.mkdirSync(path.dirname(bin), { recursive: true });
+      fs.writeFileSync(bin, FAKE_CLAUDE, { mode: 0o755 });
+    }
     const envFile = path.join(stagedAppDir(home), 'fake-agent-env.txt');
     const running = assistant.locator('.a-term[data-running="true"]');
     const startBtn = assistant.locator('.a-term-start');
@@ -274,7 +298,13 @@ test('terminal preview: Settings > AI "Claude Code terminal" runs Claude Code in
     expect(env).toContain('TERM=xterm-256color\n');
     expect(env).toMatch(/^TWEAKABLE_HOOK_SOCKET=.+$/m);
     expect(env).toMatch(/^TWEAKABLE_HOOK_TOKEN=[0-9a-f]{64}$/m);
-    expect(env).toMatch(/^PATH=[^\n]*tweakable-hooks-[^/\n]+\/bin:/m);
+    // (Windows: our bin folder, then the bundled node.exe's; its env names it
+    // Path.)
+    expect(env).toMatch(
+      win
+        ? /^PATH=[^\n]*tweakable-hooks-[^\\\n]+\\bin;[^\n]*\\node\\win-[^\\\n]+\\bin;/im
+        : /^PATH=[^\n]*tweakable-hooks-[^/\n]+\/bin:/m,
+    );
     // In the cage (Linux): its only network path is its egress broker, its HOME
     // / TMP the agent's run scratch (the user's home is outside the cage), and
     // the panel shows no "not sandboxed" warning.
@@ -330,6 +360,52 @@ test('terminal preview: Settings > AI "Claude Code terminal" runs Claude Code in
     expect(fs.existsSync(cc.configDir)).toBe(true);
     await assistant.screenshot({ path: path.join(__dirname, 'artifacts', 'terminal-preview.png') });
 
+    // Windows: the cage's grant of the app folder at each start rewrites its
+    // access lists, which the src/ watcher sees as a change of every file: the
+    // core snapshots the work tree once, which can catch the records the fake
+    // just wrote beside src/ (the real Claude Code writes nothing there). Those
+    // are applied here, so the turn below starts with nothing pending, as on
+    // Linux. On a slower machine (the ARM64 VM: the fake claude.exe runs as x64
+    // there) the fake writes its start records after that snapshot, and only
+    // the snapshot that follows an apply catches them: apply until both were
+    // applied and nothing is left.
+    if (win) {
+      expect(await sawMarker('[apply] manual mode:', 20_000), dump()).toBe(true);
+      const pendingFiles = async () =>
+        (
+          await assistant.evaluate(() =>
+            (
+              window as unknown as {
+                shell: { getPendingChanges: () => Promise<{ files: { path: string }[] }> };
+              }
+            ).shell.getPendingChanges(),
+          )
+        ).files.map((f) => f.path);
+      const records = ['fake-agent-env.txt', 'fake-agent-args.txt'];
+      const applied = new Set<string>();
+      for (let round = 0; ; round++) {
+        expect(
+          await poll(
+            async () =>
+              (await applyState(assistant)).pending || records.every((r) => applied.has(r)),
+            15_000,
+          ),
+          "the fake's start records are snapshotted" + dump(),
+        ).toBe(true);
+        const files = await pendingFiles();
+        if (files.length === 0) break;
+        expect(round, "apply the fake's first records" + dump()).toBeLessThan(3);
+        for (const f of files) applied.add(f);
+        const start = await assistant.evaluate(() =>
+          (
+            window as unknown as { shell: { restartApp: () => Promise<{ ok: boolean }> } }
+          ).shell.restartApp(),
+        );
+        expect(start.ok, "apply the fake's first records" + dump()).toBe(true);
+      }
+      expect((await applyState(assistant)).pending).toBe(false);
+    }
+
     // The agent's turn hooks (agent-hooks.ts + agent-turn.ts) reach the core: a
     // turn makes the core busy, an edit OUTSIDE src/ (no watcher) only becomes
     // pending when the turn's Stop hook arrives, and while a turn runs Review
@@ -344,9 +420,10 @@ test('terminal preview: Settings > AI "Claude Code terminal" runs Claude Code in
     const claudeJson = JSON.parse(
       fs.readFileSync(path.join(cc.configDir, '.claude.json'), 'utf8'),
     ) as { projects: Record<string, { hasTrustDialogAccepted?: boolean }> };
-    expect(claudeJson.projects[fs.realpathSync(stagedAppDir(home))]?.hasTrustDialogAccepted).toBe(
-      true,
-    );
+    expect(
+      claudeJson.projects[claudeTrustKey(fs.realpathSync(stagedAppDir(home)))]
+        ?.hasTrustDialogAccepted,
+    ).toBe(true);
     // While the agent shows a first-run screen (no SessionStart yet), whose
     // menu would swallow a paste, an app's request is HELD, with Settings open
     // or not, and the user pastes it.
@@ -430,13 +507,13 @@ test('terminal preview: Settings > AI "Claude Code terminal" runs Claude Code in
     expect(await promptContext()).toContain('auto-apply (hot)');
     await setMode('manual');
     // The cage holds: a write outside the app folder is refused.
-    fs.rmSync('/tmp/fake-tw-cage-escape.txt', { force: true });
+    fs.rmSync(ESCAPE_FILE, { force: true });
     const escapeFile = path.join(stagedAppDir(home), 'fake-agent-escape.txt');
     await typeLine('escape');
     expect(await poll(async () => fs.existsSync(escapeFile), 10_000), dump()).toBe(true);
-    if (process.platform === 'linux') {
+    if (process.platform === 'linux' || win) {
       expect(fs.readFileSync(escapeFile, 'utf8').trim()).toBe('DENIED');
-      expect(fs.existsSync('/tmp/fake-tw-cage-escape.txt')).toBe(false);
+      expect(fs.existsSync(ESCAPE_FILE)).toBe(false);
     }
     // It can stop a command it started (macOS: its cage's signal rule,
     // agent-cli.ts macAgentProfileOpts).
@@ -464,12 +541,13 @@ test('terminal preview: Settings > AI "Claude Code terminal" runs Claude Code in
       ),
     ) as { version: string };
     expect(fs.readFileSync(npmFile, 'utf8').trim()).toBe(bundledNpm.version);
-    // The throwaway app copy (Linux): its `tweakable-repro` command is on the
-    // agent's PATH and reaches the core over the hook channel from inside the
-    // cage; the prompt names it. Not offered where its cage cannot be built.
+    // The throwaway app copy (Linux, Windows): its `tweakable-repro` command is
+    // on the agent's PATH and reaches the core over the hook channel from
+    // inside the cage; the prompt names it. Not offered where its cage cannot
+    // be built.
     if (process.platform === 'linux' && devNetnsGatedByAppArmor()) {
       expect(appended).not.toContain('# Reproducing a bug yourself');
-    } else if (process.platform === 'linux') {
+    } else if (process.platform === 'linux' || win) {
       expect(appended).toContain('# Reproducing a bug yourself');
       const reproFile = path.join(stagedAppDir(home), 'fake-agent-repro.txt');
       await typeLine('repro');
@@ -487,7 +565,11 @@ test('terminal preview: Settings > AI "Claude Code terminal" runs Claude Code in
     const dataAnswer = fs.readFileSync(dataFile, 'utf8');
     expect(dataAnswer).toContain('-- table: "notes"\nCREATE TABLE');
     expect(dataAnswer).toMatch(/\nexit 0\n$/);
-    const emptyDb = /^(\/.*\/run-scratch\/empty-data\.db)$/m.exec(dataAnswer)?.[1] ?? '';
+    const emptyDb =
+      (win
+        ? /^([A-Za-z]:\\.*\\run-scratch\\empty-data\.db)$/m
+        : /^(\/.*\/run-scratch\/empty-data\.db)$/m
+      ).exec(dataAnswer)?.[1] ?? '';
     expect(emptyDb, dataAnswer).not.toBe('');
     expect(fs.statSync(emptyDb).size).toBeGreaterThan(0);
     // A change request from the terminal, which has no chat to show it in:
@@ -528,13 +610,21 @@ test('terminal preview: Settings > AI "Claude Code terminal" runs Claude Code in
     expect(await poll(async () => fs.existsSync(readFile), 20_000), dump()).toBe(true);
     const readAnswer = fs.readFileSync(readFile, 'utf8');
     expect(readAnswer).toContain('The user SHARED the rows of the read request "How many notes"');
-    expect(readAnswer).toMatch(/Columns: \["n"\]\n.*\n\[\d+\]\n/);
+    // The rows come as a block of outside text (outside-text.ts). A count: the
+    // user's data, no text a stranger could have written (guard="data" alone).
+    expect(readAnswer).toMatch(
+      /Columns: \["n"\]\n.*\n<outside-text-([0-9a-f]{12}) from="rows of the app's data" guard="data">\n\[\d+\]\n<\/outside-text-\1>\n/,
+    );
     expect(readAnswer).toMatch(/\nexit 0\n$/);
     // Its $BROWSER asks the core to open a URL (the cage cannot start the
     // user's browser): only Anthropic's sign-in page is opened (exit 0),
     // anything else is refused (exit 1). The real shell.openExternal is stubbed
     // so the test opens no browser.
-    expect(env).toMatch(/^BROWSER=.*tweakable-hooks-[^/\n]+\/open-url$/m);
+    expect(env).toMatch(
+      win
+        ? /^BROWSER=.*tweakable-hooks-[^\\\n]+\\open-url\.exe$/m
+        : /^BROWSER=.*tweakable-hooks-[^/\n]+\/open-url$/m,
+    );
     const opened = await stubOpenExternal(app);
     const browseOk = path.join(stagedAppDir(home), 'fake-browse-ok.txt');
     const browseBad = path.join(stagedAppDir(home), 'fake-browse-bad.txt');
@@ -570,7 +660,10 @@ test('terminal preview: Settings > AI "Claude Code terminal" runs Claude Code in
       ),
     ).toBe(true);
     await new Promise((r) => setTimeout(r, 1500));
-    expect((await state()).pending, 'nothing snapshots an edit outside src/ mid-turn').toBe(false);
+    expect(
+      (await state()).pending,
+      'nothing snapshots an edit outside src/ mid-turn' + dump(),
+    ).toBe(false);
     await typeLine('stop');
     expect(
       await poll(async () => {
@@ -623,6 +716,115 @@ test('terminal preview: Settings > AI "Claude Code terminal" runs Claude Code in
       ).shell.getHistory(0, 5),
     );
     expect(entries[0]?.title, JSON.stringify(entries)).toBe('Make the list green');
+    // The last applied change's title (the history's first entry).
+    let lastChange = 'Make the list green';
+
+    // The outside-text guard holds for a terminal agent too (outside-guard.ts).
+    // The user lets its data requests pass without asking (the native
+    // confirmation of that setting answered "Allow") ...
+    await app.evaluate(({ dialog }) => {
+      const d = dialog as unknown as { showMessageBox: unknown; realShowMessageBox: unknown };
+      d.realShowMessageBox = d.showMessageBox;
+      d.showMessageBox = async () => ({ response: 1, checkboxChecked: false });
+    });
+    const setAccess = (mode: 'ask' | 'all') =>
+      assistant.evaluate(
+        (m) =>
+          (
+            window as unknown as { shell: { setDataAccess: (x: string) => Promise<string> } }
+          ).shell.setDataAccess(m),
+        mode,
+      );
+    expect(await setAccess('all')).toBe('all');
+    await app.evaluate(({ dialog }) => {
+      const d = dialog as unknown as { showMessageBox: unknown; realShowMessageBox: unknown };
+      d.showMessageBox = d.realShowMessageBox;
+    });
+    const guardPill = assistant.locator('.a-guardpill');
+    await expect(guardPill, 'a count held nothing back').toHaveCount(0);
+    // ... so a read passes at once. Its row holds text a stranger may have
+    // written. (Ctrl+U: the interrupt check above left an Esc in the fake's
+    // line buffer.)
+    await assistant.locator('.a-term .xterm').click();
+    await assistant.keyboard.press('Control+U');
+    const textFile = path.join(stagedAppDir(home), 'fake-agent-text.txt');
+    await typeLine('datatext');
+    expect(await poll(async () => fs.existsSync(textFile), 30_000), dump()).toBe(true);
+    const textAnswer = fs.readFileSync(textFile, 'utf8');
+    expect(textAnswer).toContain('given without asking the user');
+    expect(textAnswer).toMatch(/ from="rows of the app's data" guard="text data">\n/);
+    expect(textAnswer).toMatch(/\nexit 0\n$/);
+    await expect(guardPill).toHaveText('Careful mode', { timeout: 15_000 });
+    // From then on a change to the data WAITS for the user all the same, and
+    // its dialog says why.
+    fs.rmSync(changeFile, { force: true });
+    await typeLine('datachange');
+    await expect(dataBanner).toContainText('Claude Code asks to change your data', {
+      timeout: 20_000,
+    });
+    expect(fs.existsSync(changeFile), 'the command waits for the user').toBe(false);
+    await dataBanner.getByRole('button', { name: 'Review the request' }).click();
+    await expect(dataDialog.locator('.a-dr-guarded')).toContainText(
+      'This request waits for you all the same',
+    );
+    await dataDialog.getByRole('button', { name: "Don't run" }).click();
+    await expect(dataBanner).toHaveCount(0);
+    expect(await poll(async () => fs.existsSync(changeFile), 20_000), dump()).toBe(true);
+    expect(await setAccess('ask')).toBe('ask');
+    // And its edits wait for Apply, although the apply mode is "hot".
+    await setMode('hot');
+    await typeLine('turn Add a second file');
+    expect(await poll(async () => (await state()).terminalBusy, 15_000), dump()).toBe(true);
+    const secondEdit = path.join(stagedAppDir(home), 'fake-outside-src-2.txt');
+    await typeLine('edit2');
+    expect(await poll(async () => fs.existsSync(secondEdit), 10_000), dump()).toBe(true);
+    await typeLine('stop');
+    const hotHeld = assistant.locator('.a-hot-held');
+    await expect(hotHeld).toBeVisible({ timeout: 30_000 });
+    await expect(hotHeld).toContainText('after reading text from outside');
+    // Not applied: give a "hot" apply the time it would take.
+    await new Promise((r) => setTimeout(r, 3000));
+    expect(await state(), dump()).toMatchObject({
+      mode: 'manual',
+      chosen: 'hot',
+      held: true,
+      pending: true,
+      terminalBusy: false,
+    });
+    // The user applies: "hot" is no longer held.
+    const applyHeld = async () => {
+      const r = await assistant.evaluate(() =>
+        (
+          window as unknown as { shell: { restartApp: () => Promise<{ ok: boolean }> } }
+        ).shell.restartApp(),
+      );
+      expect(r.ok, 'apply the held changes' + dump()).toBe(true);
+      await expect
+        .poll(state, { timeout: 30_000 })
+        .toMatchObject({ mode: 'hot', held: false, pending: false });
+    };
+    await applyHeld();
+    lastChange = 'Add a second file';
+    await expect(hotHeld).toHaveCount(0);
+    // A turn that changes nothing holds nothing back. (The fake's records of a
+    // turn are changes too: a first turn leaves them as the next one writes
+    // them again, and is applied.)
+    const turnThatOnlyLooks = async () => {
+      await typeLine('turn Just look');
+      expect(await poll(async () => (await state()).terminalBusy, 15_000), dump()).toBe(true);
+      await typeLine('stop');
+      expect(await poll(async () => !(await state()).terminalBusy, 15_000), dump()).toBe(true);
+      // The turn's end snapshots, then decides.
+      await new Promise((r) => setTimeout(r, 1500));
+    };
+    await turnThatOnlyLooks();
+    if ((await state()).pending) {
+      await applyHeld();
+      lastChange = 'Just look';
+    }
+    await turnThatOnlyLooks();
+    expect(await state(), dump()).toMatchObject({ mode: 'hot', held: false, pending: false });
+    await setMode('manual');
 
     // A pasted image (Ctrl+V) reaches the agent as the path of a copy in its
     // uploads folder: the core reads the clipboard, never the agent. In the
@@ -679,12 +881,15 @@ test('terminal preview: Settings > AI "Claude Code terminal" runs Claude Code in
       hostPid,
       'the terminal must run in the "Tweakable terminal" utility process',
     ).toBeTruthy();
-    const dumpsBefore = listDumps(home);
-    process.kill(hostPid!, 'SIGSEGV');
-    expect(
-      await poll(async () => listDumps(home).length > dumpsBefore.length, 15_000),
-      'the dev crash reporter must write a minidump for the pty host',
-    ).toBe(true);
+    // (Windows has no SIGSEGV to send: the host is only killed there.)
+    if (!win) {
+      const dumpsBefore = listDumps(home);
+      process.kill(hostPid!, 'SIGSEGV');
+      expect(
+        await poll(async () => listDumps(home).length > dumpsBefore.length, 15_000),
+        'the dev crash reporter must write a minidump for the pty host',
+      ).toBe(true);
+    }
     try {
       process.kill(hostPid!, 'SIGKILL');
     } catch (err) {
@@ -833,7 +1038,7 @@ test('terminal preview: Settings > AI "Claude Code terminal" runs Claude Code in
     await new Promise((r) => setTimeout(r, 500));
     const undo = raw().slice(beforeUndo);
     expect(undo).toBe(
-      '\x1b[200~Please undo just this one change - "Make the list green" - and keep every change ' +
+      `\x1b[200~Please undo just this one change - "${lastChange}" - and keep every change ` +
         "I've made since then.\x1b[201~",
     );
     // So is a draft the app sends (a suggested request clicked in the app).
@@ -910,7 +1115,7 @@ test('terminal preview: Settings > AI "Claude Code terminal" runs Claude Code in
     if (userData) killStrays(userData);
     // (Where the cage let the escape probe through, its file is ours to
     // remove.)
-    fs.rmSync('/tmp/fake-tw-cage-escape.txt', { force: true });
+    fs.rmSync(ESCAPE_FILE, { force: true });
     fs.rmSync(home, { recursive: true, force: true });
   }
 });

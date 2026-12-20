@@ -196,6 +196,10 @@ function runGit(
       clearTimeout(timer);
       resolve({ code, stdout, stderr });
     });
+    // A git that ended before it read its input (a refused command): the
+    // write fails as an 'error' on the pipe, which must not go uncaught - the
+    // 'close' above answers with git's own code and output.
+    child.stdin?.on('error', () => {});
     if (opts.input !== undefined) child.stdin?.end(opts.input, 'utf8');
   });
 }

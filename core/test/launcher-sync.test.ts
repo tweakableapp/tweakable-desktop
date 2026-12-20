@@ -28,7 +28,6 @@ import {
   DESKTOP_ORIGINAL_NAME_KEY,
   MAX_LAUNCHER_ICON_BYTES,
   customLauncherIconName,
-  desktopEntryKey,
   desktopEntryProgram,
   desktopEntryValue,
   manifestAppName,
@@ -68,6 +67,7 @@ import {
   windowsShortcutFileName,
   windowsShortcutNameWithSuffix,
 } from '../src/launcher-sync.ts';
+import { desktopEntryKey } from '../src/desktop-entry.ts';
 import { macLauncherAppName } from '../src/install-app.ts';
 import { SYMLINK_TEST } from './helpers.ts';
 

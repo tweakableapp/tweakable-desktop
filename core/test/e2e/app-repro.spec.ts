@@ -223,7 +223,10 @@ test('the assistant starts, sees, drives and stops a throwaway copy of the app',
     expect(png.subarray(1, 4).toString()).toBe('PNG');
     expect(png.length).toBeGreaterThan(10_000);
     expect(r[2].text, steps).toContain('Clicked <button> "Explore first"');
-    expect(r[3].text, steps).toMatch(/^Gone: the text "Explore first"/);
+    // What the copy answers comes as a block of outside text (outside-text.ts).
+    expect(r[3].text, steps).toMatch(
+      /^<outside-text-[0-9a-f]{12} from="the app copy">\nGone: the text "Explore first"/,
+    );
     expect(r[4].text).toContain('Typed 14 character(s)');
     expect(r[4].text).toContain(`holding "${NOTE}"`);
     expect(r[5].text).toContain('Pressed Enter');

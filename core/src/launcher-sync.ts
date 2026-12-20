@@ -38,6 +38,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { resolveAppReadPath } from './agent-tools';
 import { desktopEntryTargetsAppSlug, isValidCloneSlug } from './app-location';
+import { KEY_LINE, desktopEntryGroup, desktopEntryKey } from './desktop-entry';
 import type { AssistantAppIdentity } from './shell-bridge';
 
 /**
@@ -243,39 +244,6 @@ export function planLauncherBranding(inp: {
     comment: changedText(inp.copyDescription, inp.originalDescription),
     icon,
   };
-}
-
-/**
- * One `Key=value` or `Key[locale]=value` line (spaces around `=` are
- * insignificant per the spec).
- */
-const KEY_LINE = /^([A-Za-z0-9-]+)(\[[^\]\s]+\])?\s*=\s?(.*)$/;
-
-/**
- * The [Desktop Entry] group's line range [start, end) in `lines` (start = the
- * header line), or null.
- */
-function desktopEntryGroup(lines: string[]): { start: number; end: number } | null {
-  const start = lines.findIndex((l) => l.trim() === '[Desktop Entry]');
-  if (start < 0) return null;
-  let end = start + 1;
-  while (end < lines.length && !lines[end].trim().startsWith('[')) end++;
-  return { start, end };
-}
-
-/**
- * The value of `key` (e.g. `Name`, `Comment[fr]`) in the [Desktop Entry] group,
- * or undefined.
- */
-export function desktopEntryKey(text: string, key: string): string | undefined {
-  const lines = String(text ?? '').split('\n');
-  const group = desktopEntryGroup(lines);
-  if (!group) return undefined;
-  for (let i = group.start + 1; i < group.end; i++) {
-    const m = KEY_LINE.exec(lines[i].replace(/\r$/, ''));
-    if (m && `${m[1]}${m[2] ?? ''}` === key) return m[3];
-  }
-  return undefined;
 }
 
 /**

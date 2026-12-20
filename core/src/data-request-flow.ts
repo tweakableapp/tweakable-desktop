@@ -32,6 +32,12 @@
 // the same "your data was changed" banner afterwards. Run and Undo happen with
 // the app stopped (`withAppStopped`).
 //
+// One exception to "at once" (outside-guard.ts): an agent that has read text a
+// stranger may have written (`guarded`) gets no change run without asking - it
+// waits for the user like any other, and its dialog says why. A row can be a
+// setting the app acts on (a forwarding rule), and an Undo comes too late for
+// that. Reads still pass: their rows only go to the AI service.
+//
 // Electron-free: the app, the snapshot and the runner are injected, so the
 // whole flow unit-tests under node --test.
 //==============================================================================
@@ -53,7 +59,13 @@ import {
   type UndoInfo,
 } from './data-change';
 import type { ChangeOutcome, ReadOutcome, TableEffect } from './data-change-runner';
-import { readQuery, readRequestProblem, rowsCountText, sharedRowsText } from './data-read';
+import {
+  readQuery,
+  readRequestProblem,
+  rowsCountText,
+  sharedRowsText,
+  type CleanReadOutcome,
+} from './data-read';
 import { NO_DATABASE, parseDataRequest, runDataSchema, type DataResult } from './data-request';
 import { errorText } from './error-text';
 import type {
@@ -106,11 +118,12 @@ export interface DataRequestFlow {
    * the built-in assistant);
    * `waitMs` = how long a change or a read request waits for the user's
    * decision before it answers "not decided yet"; `signal` = the agent's turn
-   * was stopped.
+   * was stopped; `guarded` = does this agent hold text a stranger may have
+   * written (asked when the request arrives)?
    */
   handle(
     raw: unknown,
-    opts: { agent: string; waitMs: number; signal?: AbortSignal },
+    opts: { agent: string; waitMs: number; signal?: AbortSignal; guarded?: () => boolean },
   ): Promise<DataResult>;
   state(): DataRequestsState;
   tryIt(id: string): Promise<DataRequestActionResult>;
@@ -184,6 +197,13 @@ export function failureText(
 }
 
 /**
+ * For the app's log: hidden characters were removed from the rows the AI got.
+ */
+function hiddenNote(hidden: number): string {
+  return hidden ? ` - ${hidden} hidden character${hidden === 1 ? '' : 's'} removed` : '';
+}
+
+/**
  * Said to the agent after a plain no (not one that follows a failed try, which
  * calls for a corrected request): a task with several requests must not put
  * one dialog after another in front of a user who just declined.
@@ -234,6 +254,7 @@ export function createDataRequestFlow(deps: DataRequestFlowDeps): DataRequestFlo
               askedAt: p.askedAt,
               tried: p.tried,
               busy: p.busy,
+              guarded: p.guarded,
             },
       done: d && {
         id: d.id,
@@ -343,7 +364,7 @@ export function createDataRequestFlow(deps: DataRequestFlowDeps): DataRequestFlo
    * its rows are the answer.
    */
   const readNow = async (title: string, query: string): Promise<DataResult> => {
-    let outcome: ReadOutcome;
+    let outcome: CleanReadOutcome;
     try {
       outcome = await readQuery({
         dbPath: deps.dbPath(),
@@ -363,7 +384,10 @@ export function createDataRequestFlow(deps: DataRequestFlowDeps): DataRequestFlo
       lastAfter = null;
       return failed;
     }
-    deps.log?.(`Data read by the AI without asking: "${title}" (${rowsCountText(outcome)}).`);
+    deps.log?.(
+      `Data read by the AI without asking: "${title}" (${rowsCountText(outcome)})` +
+        `${hiddenNote(outcome.hidden)}.`,
+    );
     lastResult = {
       ok: true,
       text:
@@ -459,7 +483,15 @@ export function createDataRequestFlow(deps: DataRequestFlowDeps): DataRequestFlo
         const checked = changeRequestProblem(req.sql);
         if ('problem' in checked)
           return { ok: false, text: `Data request refused: ${checked.problem}.` };
-        if (access === 'all') return changeNow({ ...asked, list: checked.statements });
+        // Asked although the user lets changes run: the agent read outside
+        // text.
+        const guarded = access === 'all' && opts.guarded?.() === true;
+        if (access === 'all' && !guarded) return changeNow({ ...asked, list: checked.statements });
+        if (guarded)
+          deps.log?.(
+            `Data request "${req.title}" waits for you although changes may run without ` +
+              'asking: the AI has read text from outside in this conversation.',
+          );
         p = {
           ...asked,
           kind: 'change',
@@ -467,6 +499,7 @@ export function createDataRequestFlow(deps: DataRequestFlowDeps): DataRequestFlo
           list: checked.statements,
           tried: null,
           busy: null,
+          guarded,
         };
       }
       if (pending) {
@@ -512,6 +545,8 @@ export function createDataRequestFlow(deps: DataRequestFlowDeps): DataRequestFlo
                 total: outcome.total,
                 cut: outcome.cut,
                 textsCut: outcome.textsCut,
+                hidden: outcome.hidden,
+                hasText: outcome.hasText,
               }
             : { ok: false, error: failureText(outcome) };
         } catch (err) {
@@ -590,7 +625,10 @@ export function createDataRequestFlow(deps: DataRequestFlowDeps): DataRequestFlo
           reason: 'failed',
           error: 'there are no rows to share: the query has not run, or it failed',
         };
-      deps.log?.(`Data read shared with the AI: "${p.title}" (${rowsCountText(p.result)}).`);
+      deps.log?.(
+        `Data read shared with the AI: "${p.title}" (${rowsCountText(p.result)})` +
+          `${hiddenNote(p.result.hidden)}.`,
+      );
       settle(
         p,
         { ok: true, text: sharedRowsText(p.title, p.result) },

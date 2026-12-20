@@ -105,7 +105,7 @@ import { answerDefaultHandler } from './default-handler-os';
 import { handleStartAtLoginRequest, syncStartAtLogin } from './start-at-login-os';
 import { clearShortcutRecording, releaseShortcutHolder } from './shortcut-holder';
 import { armExternalExitWatchdog } from './exit-watchdog';
-import { appRepo, session } from './session-state';
+import { appRepo, gateApplyMode, hotHoldActive, session } from './session-state';
 import {
   conversationUploadsDir,
   reconcileUploadFolders,
@@ -131,6 +131,7 @@ import { centerOnActiveDisplay } from './window-placement';
 import {
   FOREGROUND_YIELD_MS,
   applyAssistantShortcut,
+  closeAssistantShortcut,
   chatInAssistant,
   draftInAssistant,
   ensureAssistantView,
@@ -215,9 +216,17 @@ import {
   applyContainment,
   caseInsensitiveFs,
   currentNetMode,
+  listedHosts,
   reconcileWinCageGrants,
   registerContainmentIpc,
 } from './containment-actions';
+import {
+  createOutsideGuard,
+  mergeRead,
+  outsideReadInMessages,
+  type OutsideGuard,
+} from './outside-guard';
+import { NOTHING_READ, TEXT_AND_DATA, type OutsideRead } from './outside-text';
 import {
   appLicenseTag,
   currentLicenseInfo,
@@ -262,6 +271,10 @@ import {
   writeReproDataCopyAllowed,
   readDataAccess,
   writeDataAccess,
+  readOutsideGuard,
+  writeOutsideGuard,
+  readUserInstructions,
+  writeUserInstructions,
   readRuntimeMode,
   writeRuntimeMode,
   readTypeCheckMode,
@@ -447,6 +460,7 @@ import type {
   OfficialUpdateBrief,
   OfficialUpdateResult,
   OfficialUpdateState,
+  OutsideGuardState,
 } from './shell-bridge';
 import { importFromFolder, readAppIdentity } from './linked-folder';
 import { closeDb, initDb } from './db';
@@ -455,6 +469,7 @@ import { formatAppLog } from './app-log-file';
 import {
   startChat,
   getPublicConfig,
+  applyModeChangedNote,
   claudeCodeApplyModeUpdate,
   summarizeChange,
   describePendingChanges,
@@ -616,6 +631,11 @@ function stopTerminalPreview(): void {
   const t = session.terminalPreview;
   session.terminalPreview = null;
   session.terminalTurns = null;
+  // Its agent is gone, and what it held with it (the outside-text guard).
+  if (terminalGuard) {
+    terminalGuard = null;
+    notifyOutsideGuard();
+  }
   setTerminalBusy(false);
   t?.kill();
 }
@@ -642,7 +662,8 @@ function terminalTurnEnded(): void {
     // After the snapshot: did this turn change the app? (Its prompt then names
     // the next Apply.)
     void snapshotChain.run(async () => terminalPrompts.turnEnded(await currentHeadOid()));
-    if (session.applyMode === 'hot' && session.pendingApply) scheduleLiveReload();
+    holdHotForTerminal();
+    if (gateApplyMode() === 'hot' && session.pendingApply) scheduleLiveReload();
   });
 }
 
@@ -816,6 +837,125 @@ const NO_DATA_RUNNER = {
   code: 'error' as const,
   error: 'the bundled node runtime is not installed for this machine',
 };
+
+// --- The outside-text guard (outside-guard.ts): what each agent has read that
+//     it must not act on alone, and what is held back meanwhile.
+
+/**
+ * The built-in Assistant's running turns (by run id), each with what its
+ * conversation holds; and what the last one held, for the panel's mark.
+ */
+const assistantGuards = new Map<string, OutsideGuard>();
+let lastAssistantRead: OutsideRead = NOTHING_READ;
+/**
+ * The terminal agent's session, while there is one.
+ */
+let terminalGuard: OutsideGuard | null = null;
+/**
+ * A hold on "hot" has seen its changes pending: it ends when none is left.
+ */
+let hotHeldSawPending = false;
+
+/**
+ * At the Unconfined level nothing is kept from the agent: no guard either.
+ */
+function guardOff(): boolean {
+  return !!session.activeScope?.unconfined;
+}
+
+/**
+ * What an agent holds, as the guard counts it (nothing at Unconfined).
+ */
+function held(guard: OutsideGuard | null | undefined): OutsideRead {
+  return guard && !guardOff() ? guard.read : NOTHING_READ;
+}
+
+/**
+ * Does a live agent hold the user's data (rows, a copy run on the data, a
+ * screenshot)? "Allow all network requests" is then suspended at the brokers.
+ */
+function userDataHeld(): boolean {
+  if (guardOff()) return false;
+  if (held(terminalGuard).data || appRepro?.holdsData) return true;
+  for (const g of assistantGuards.values()) if (g.read.data) return true;
+  return false;
+}
+
+session.onNetworkPolicyChanged = () => notifyOutsideGuard();
+
+session.networkHeldTo = (agentBroker) => {
+  if (!userDataHeld()) return null;
+  const listed = listedHosts();
+  return agentBroker ? session.agentEgressHosts(listed) : listed;
+};
+
+function outsideGuardState(): OutsideGuardState {
+  return {
+    assistant: guardOff() ? NOTHING_READ : lastAssistantRead,
+    terminal: held(terminalGuard),
+    hotHeld: hotHoldActive(),
+    changesHeld:
+      !guardOff() &&
+      readDataAccess(session.storeKey) === 'all' &&
+      (lastAssistantRead.text || held(terminalGuard).text),
+    networkHeld: !!session.egressBroker?.status().held,
+  };
+}
+
+function notifyOutsideGuard(): void {
+  sendToAssistant('shell:outside-guard', outsideGuardState());
+}
+
+/**
+ * An agent that holds text a stranger may have written changed the app: in
+ * the apply mode "hot" its changes - and all that follow - wait for Apply,
+ * until the user applies or discards them (releaseHot).
+ */
+function holdHot(): void {
+  if (session.hotHeld || session.applyMode !== 'hot' || guardOff()) return;
+  session.hotHeld = true;
+  hotHeldSawPending = false;
+  writeOutsideGuard(ContextServer.createBasic(), session.storeKey, { hotHeld: true });
+  console.log('[apply] hot mode held: the agent read outside text - changes wait for Apply');
+  logShell(
+    'info',
+    'app',
+    'The AI has read text from outside: its changes now wait for your review before they take effect.',
+  );
+  notifyApplyState();
+  notifyOutsideGuard();
+}
+
+function releaseHot(): void {
+  if (!session.hotHeld) return;
+  session.hotHeld = false;
+  hotHeldSawPending = false;
+  writeOutsideGuard(ContextServer.createBasic(), session.storeKey, { hotHeld: false });
+  console.log('[apply] hot mode no longer held');
+  notifyApplyState();
+  notifyOutsideGuard();
+}
+
+/**
+ * A change pending while its agent holds outside text is held. Called once the
+ * work tree is snapshotted, before the gate decides: no change, no hold (a
+ * `run` or a turn that edited nothing, a file only touched).
+ */
+function holdHotForChange(textHeld: boolean): void {
+  if (!session.pendingApply || !textHeld) return;
+  holdHot();
+  // The snapshot that shows these changes came first: the hold ends when none
+  // is left.
+  if (session.hotHeld) hotHeldSawPending = true;
+}
+
+/**
+ * The terminal agent's edits reach the core through the file watcher and its
+ * turn's end, with no call of their own.
+ */
+function holdHotForTerminal(): void {
+  holdHotForChange(held(terminalGuard).text);
+}
 
 /**
  * The launched copy's data requests (data-request-flow.ts): what an agent asks
@@ -3498,13 +3638,19 @@ function notifyAppBookmarks(): void {
  */
 function applyState(): {
   mode: ApplyMode;
+  chosen: ApplyMode;
+  held: boolean;
   pending: boolean;
   count: number;
   applying: boolean;
   terminalBusy: boolean;
 } {
   return {
-    mode: session.applyMode,
+    // What the gate goes by: 'manual' while the outside-text guard holds a
+    // 'hot' mode (`held`); `chosen` = the user's own setting.
+    mode: gateApplyMode(),
+    chosen: session.applyMode,
+    held: hotHoldActive(),
     pending: session.pendingApply,
     count: pendingCount,
     applying: session.applying,
@@ -3549,6 +3695,12 @@ async function refreshPending(): Promise<void> {
   }
   pendingCount = files.length;
   session.pendingApply = files.length > 0;
+  // A hold on "hot" lasts as long as its changes wait: once they were seen
+  // pending and none is left (applied, discarded, taken back), it ends.
+  if (session.hotHeld) {
+    if (pendingCount > 0) hotHeldSawPending = true;
+    else if (hotHeldSawPending) return releaseHot();
+  }
   notifyApplyState();
 }
 
@@ -3563,6 +3715,10 @@ async function refreshPending(): Promise<void> {
 async function markApplied(context: ContextServer, oid: string): Promise<void> {
   session.lastAppliedOid = oid;
   writeAppliedOid(context, session.storeKey, oid);
+  // The applied AGENTS.md is the one in force again (app-instructions.ts): the
+  // text the user saved in Settings went in with this apply, or was replaced
+  // by a change they just reviewed.
+  writeUserInstructions(context, session.storeKey, null);
   await refreshPending();
   notifyAppChanged();
   notifyAppOfficial();
@@ -3613,6 +3769,9 @@ function applySetMode(
 ): { mode: ApplyMode; pending: boolean } {
   session.applyMode = writeApplyMode(context, session.storeKey, normalizeApplyMode(mode));
   console.log(`[apply] mode set for "${session.appId}": ${session.applyMode}`);
+  // The user's own choice ends a hold of the outside-text guard: 'manual'
+  // makes it moot, and choosing 'hot' again applies what waits, as below.
+  releaseHot();
   if (session.applyMode === 'hot' && session.pendingApply) {
     void restartApp(context); // apply the waiting changes now; restartApp clears the pending badge
   } else {
@@ -3856,19 +4015,24 @@ let liveReloadRunning = false;
 let liveReloadPending = false;
 
 async function liveRecompile(): Promise<void> {
-  if (session.applyMode === 'manual') {
-    // Do NOT rebuild/restart: the edit is on disk, but the running backend
-    // stays on the applied baseline (the dist tree) until the user reviews +
-    // applies. Snapshot the work tree + refresh the pending set so the review
-    // reflects this edit; the running app is unchanged.
-    await flushEdits();
+  // The edit waits: said once the snapshot shows it.
+  const waits = (): void => {
     console.log(
-      `[apply] manual mode: ${pendingCount} change(s) pending - not applied until review`,
+      `[apply] ${session.hotHeld ? 'hot mode held' : 'manual mode'}: ${pendingCount} change(s) ` +
+        'pending - not applied until review',
     );
     // A Discard's own reset of the work tree fires the watcher too, with
     // nothing left pending.
     if (pendingCount > 0)
       logShell('info', 'app', 'App edited - changes are pending review before they take effect.');
+  };
+  if (gateApplyMode() === 'manual') {
+    // Do NOT rebuild/restart: the edit is on disk, but the running backend
+    // stays on the applied baseline (the dist tree) until the user reviews +
+    // applies. Snapshot the work tree + refresh the pending set so the review
+    // reflects this edit; the running app is unchanged.
+    await flushEdits();
+    waits();
     return;
   }
   if (liveReloadRunning) {
@@ -3877,8 +4041,6 @@ async function liveRecompile(): Promise<void> {
   }
   liveReloadRunning = true;
   try {
-    console.log('[core] app edited -> live rebuild + update');
-    logShell('info', 'app', 'App edited - rebuilding + updating the app.');
     // Commit the agent's working-tree edits into HEAD FIRST. applyAndUpdateApp
     // promotes HEAD (not a fresh work-tree snapshot) to close the apply TOCTOU
     // (see its comment); the agent's writes only land on disk, so without this
@@ -3887,6 +4049,16 @@ async function liveRecompile(): Promise<void> {
     // surfaces as pending on the next launch snapshot). Same
     // commit-before-apply the manual path gets via flushEdits() + onDone.
     await flushEdits();
+    // The terminal agent holds outside text: what this snapshot shows waits
+    // for Apply (decided here, after the snapshot and before the apply, so no
+    // edit slips between the two).
+    holdHotForTerminal();
+    if (gateApplyMode() === 'manual') {
+      waits();
+      return;
+    }
+    console.log('[core] app edited -> live rebuild + update');
+    logShell('info', 'app', 'App edited - rebuilding + updating the app.');
     await applyAndUpdateApp(ContextServer.createBasic());
   } finally {
     liveReloadRunning = false;
@@ -4155,7 +4327,7 @@ async function linkedFolderImport(
     logShell('info', 'app', 'Imported the linked folder - the changes are waiting for review.');
     // 'hot' applies every edit at once; 'manual' just leaves the import pending
     // for review.
-    if (session.applyMode === 'hot') scheduleLiveReload();
+    if (gateApplyMode() === 'hot') scheduleLiveReload();
   }
   notifyLinkedFolderState();
   return result;
@@ -4304,6 +4476,15 @@ function registerAppIpc(): void {
   // shell:restart-app (restartApp), which rebuilds + restarts and clears the
   // pending badge.
   ipcMain.handle('apply:get-state', () => applyState());
+  // The outside-text guard: what the agents hold, and what is held back.
+  ipcMain.handle('outside-guard:get', () => outsideGuardState());
+  // The chat shows another conversation: what the built-in Assistant held
+  // belongs to the one left (its next turn reads it again from its messages).
+  ipcMain.on('outside-guard:conversation', (e) => {
+    if (!isShellSender(e) || assistantGuards.size > 0) return;
+    lastAssistantRead = NOTHING_READ;
+    notifyOutsideGuard();
+  });
   ipcMain.handle('apply:set-mode', (e, mode: unknown) => {
     if (!isShellSender(e)) throw new Error('apply mode can only be changed from the shell');
     return applySetMode(ContextServer.createBasic(), normalizeApplyMode(mode));
@@ -4362,7 +4543,9 @@ function registerAppIpc(): void {
     if (widensDataAccess(current, next) && !(await confirmDataAccess(context, next)))
       return current;
     console.log(`[data-request] what the assistant gets without asking: ${current} -> ${next}`);
-    return writeDataAccess(context, session.storeKey, next);
+    const written = writeDataAccess(context, session.storeKey, next);
+    notifyOutsideGuard();
+    return written;
   });
 
   // Change review: the pending changes the agent has written but not yet
@@ -4386,7 +4569,7 @@ function registerAppIpc(): void {
         : null;
     const update = review ? { version: review.version } : null;
     const version = files.length && head ? await reviewVersionChoice(head) : null;
-    return { files, mode: session.applyMode, head, update, version };
+    return { files, mode: gateApplyMode(), head, update, version };
   });
   // The review's plain-language "What changed" summary (Settings > Assistant >
   // Technical level). One cheap model call per pending state - cached on
@@ -4422,6 +4605,8 @@ function registerAppIpc(): void {
     if (!isShellSender(e)) throw new Error('changes can only be discarded from the shell');
     if (!session.lastAppliedOid) return { ok: false };
     await discardTo(appRepo(), session.lastAppliedOid);
+    // AGENTS.md is back at its applied version, in the folder as in force.
+    writeUserInstructions(ContextServer.createBasic(), session.storeKey, null);
     await snapshotChain.run(async () => terminalPrompts.discarded(await currentHeadOid()));
     // The folder's data staged with a discarded import goes too (it was to go
     // in with that change).
@@ -4650,6 +4835,21 @@ async function startTerminal(
     if (id !== session.terminalPreviewSeq) return { ok: false, error: 'superseded' };
   }
   const size = clampSize(cols, rows);
+  // What this session's agent holds (the outside-text guard, outside-guard.ts):
+  // nothing at a fresh start; one RESUMED from the agent's own history may
+  // hold again what the terminal agents of this app have read. Kept for the
+  // next resume each time it grows.
+  const guard = createOutsideGuard(
+    opts && typeof opts === 'object' && (opts as { resume?: unknown }).resume === true
+      ? readOutsideGuard(session.storeKey).terminal
+      : NOTHING_READ,
+    (read) => {
+      writeOutsideGuard(ContextServer.createBasic(), session.storeKey, {
+        terminal: mergeRead(readOutsideGuard(session.storeKey).terminal, read),
+      });
+      notifyOutsideGuard();
+    },
+  );
   // This session's turn tracking: its hooks (via its own token) + keystrokes +
   // output.
   const hooks = await getAgentHooks();
@@ -4664,7 +4864,7 @@ async function startTerminal(
   let inboundSocket: string | null = null;
   // The apply mode this session was last told (its start instructions, then any
   // update): a change in Settings reaches it on its next prompt, once.
-  let toldApplyMode = session.applyMode;
+  let toldApplyMode = gateApplyMode();
   // Whether the agent can take a pasted request now: past its first-run screens
   // (trust, sign-in, theme - a paste there is swallowed by their menus). Claude
   // Code and Grok say so with their SessionStart hook (claude-code.ts
@@ -4724,9 +4924,9 @@ async function startTerminal(
       const where = appContextNote(session.appContext);
       const build = (): string | void => {
         const notes: string[] = [];
-        if (session.applyMode !== toldApplyMode) {
-          toldApplyMode = session.applyMode;
-          notes.push(claudeCodeApplyModeUpdate(session.applyMode));
+        if (gateApplyMode() !== toldApplyMode) {
+          toldApplyMode = gateApplyMode();
+          notes.push(claudeCodeApplyModeUpdate(toldApplyMode));
         }
         if (where) notes.push(where);
         if (notes.length) return notes.join('\n\n');
@@ -4742,6 +4942,8 @@ async function startTerminal(
         return { ok: false, text: appRepro?.unavailable() ?? 'The app copy is not available.' };
       }
       const r = await runRepro(request);
+      // What the copy answered: on the user's data, the agent now holds it.
+      guard.noteText(r.text);
       if (!r.png) return { ok: r.ok, text: r.text };
       try {
         const file = saveReproShot(session.runScratchDir, r.png);
@@ -4753,7 +4955,16 @@ async function startTerminal(
     // tweakable-data: what the agent may ask about the app's data, and the
     // changes it proposes to the user. A short wait: its own tools give a
     // command a couple of minutes.
-    (request) => dataRequests.handle(request, { agent: a.name, waitMs: TERMINAL_WAIT_MS }),
+    async (request) => {
+      const r = await dataRequests.handle(request, {
+        agent: a.name,
+        waitMs: TERMINAL_WAIT_MS,
+        guarded: () => held(guard).text,
+      });
+      // Rows handed over: the agent now holds them.
+      guard.noteText(r.text);
+      return r;
+    },
   );
   // An agent limited to one session on the machine (Antigravity:
   // terminal-agents.ts sessionLock): this core's hold on it, given up when the
@@ -5013,6 +5224,10 @@ async function startTerminal(
       if (session.terminalPreview === panelSession) {
         session.terminalPreview = null;
         session.terminalTurns = null;
+      }
+      if (terminalGuard === guard) {
+        terminalGuard = null;
+        notifyOutsideGuard();
       }
       if (error) logShell('warn', 'terminal', error);
       if (!sender.isDestroyed()) {
@@ -5316,6 +5531,8 @@ async function startTerminal(
     }
     session.terminalPreview = panelSession;
     session.terminalTurns = tracker;
+    terminalGuard = guard;
+    notifyOutsideGuard();
     stopForRequest = () => {
       if (session.terminalPreview !== panelSession) return false;
       stopTerminalPreview();
@@ -5412,6 +5629,9 @@ function registerTerminalIpc(): void {
     if (!isShellSender(e) || !pendingShot) return { kind: 'none' };
     const shot = pendingShot;
     pendingShot = null;
+    // A picture of the app: the user's data, with whatever a stranger wrote in
+    // it - and nothing the core can clean or mark (the outside-text guard).
+    terminalGuard?.note(TEXT_AND_DATA);
     return terminalAttachResult(
       stageImage(shot.png, terminalUploadsDir(), uploadMaxBytes(), new Date(), shot.name),
     );
@@ -5459,6 +5679,20 @@ function registerChatIpc(): void {
       // id to a safe basename so it can only ever name a folder directly under
       // the uploads root.
       const convId = safeConvId(payload?.conversationId);
+      // What this conversation's agent holds (the outside-text guard): read
+      // back from its stored tool results and attachments - this request's
+      // screenshot included - then kept up with each tool's answer.
+      const guard = createOutsideGuard(outsideReadInMessages(payload.messages), (read) => {
+        lastAssistantRead = read;
+        notifyOutsideGuard();
+      });
+      const endGuard = (): void => {
+        if (assistantGuards.get(runId) === guard) assistantGuards.delete(runId);
+        notifyOutsideGuard();
+      };
+      assistantGuards.set(runId, guard);
+      lastAssistantRead = guard.read;
+      notifyOutsideGuard();
       const send = (msg: {
         runId: string;
         chunk?: unknown;
@@ -5467,6 +5701,9 @@ function registerChatIpc(): void {
       }): void => {
         if (!event.sender.isDestroyed()) event.sender.send('assistant:chunk', msg);
       };
+      // The apply mode this turn's model was last told: its instructions, then
+      // a note with an edit's result when it changed under the turn.
+      let toldMode = gateApplyMode();
       const handle = startChat(ContextServer.createBasic(), {
         uiMessages: Array.isArray(payload.messages) ? payload.messages : [],
         // The tools operate on (and only on) the app payload folder this core
@@ -5474,6 +5711,14 @@ function registerChatIpc(): void {
         // widens it, Unconfined lifts the dir restriction). This is the tools'
         // own path gate, on top of the kernel cage the `run` tool goes through.
         appDir: session.appDir,
+        // AGENTS.md as it is in force: the applied one, or the user's own
+        // saved text - never a change nobody reviewed.
+        appInstructions: {
+          appDir: session.appDir,
+          appliedDir: session.distDir,
+          userText: readUserInstructions(session.storeKey),
+        },
+        onToolOutput: (_tool, output) => guard.noteText(output),
         scope: session.activeScope ?? undefined,
         // Where the run stages any attached files (for save_upload): this
         // conversation's own folder. The run keeps or deletes it per the "Keep
@@ -5488,7 +5733,7 @@ function registerChatIpc(): void {
         webFetch: agentWebFetch ?? undefined,
         // The read_app_log tool: the running app's recent output, from the
         // in-memory ring.
-        readAppLog: () => formatAppLog(logRing),
+        readAppLog: () => formatAppLog(logRing, undefined, true),
         // The app_repro tool: a throwaway copy of the app the agent drives
         // (where it can run).
         repro: reproAvailable() ? runRepro : undefined,
@@ -5502,12 +5747,13 @@ function registerChatIpc(): void {
                 agent: '',
                 waitMs: BUILT_IN_WAIT_MS,
                 signal,
+                guarded: () => held(guard).text,
               })
           : undefined,
         // The current apply mode, so the assistant phrases its closing message
         // correctly: in manual mode a finished edit is pending (awaiting
         // Apply), not live.
-        applyMode: session.applyMode,
+        applyMode: toldMode,
         // What the user is looking at in the app right now (its `[app] context`
         // marker), for this request.
         appContext: session.appContext,
@@ -5519,20 +5765,36 @@ function registerChatIpc(): void {
         // the app. This is the RELIABLE trigger (in-process), debounced so a
         // burst of edits in one turn becomes a single rebuild. The fs watcher
         // is a best-effort backup.
-        onEdit: () => scheduleLiveReload(),
+        // A change by an agent that holds text a stranger may have written
+        // waits for Apply, also in the "hot" mode: decided on the snapshot of
+        // this edit, as for a terminal agent (a `run` that changed nothing
+        // holds nothing).
+        // The model learns it with this edit's result (it was told "hot" at its
+        // turn's start); the same for a mode the user changed meanwhile.
+        onEdit: async () => {
+          if (held(guard).text && gateApplyMode() === 'hot') {
+            await flushEdits();
+            holdHotForChange(held(guard).text);
+          }
+          scheduleLiveReload();
+          if (gateApplyMode() === toldMode) return;
+          toldMode = gateApplyMode();
+          return applyModeChangedNote(toldMode);
+        },
         // Format-on-write: tidy the turn's touched files with the app's own
         // Prettier at turn end, before the snapshot, so every review diff +
         // history entry is clean.
         formatFiles: formatTouchedFiles,
         onDone: () => {
           session.activeRuns.delete(runId);
+          endGuard();
           notifyAppBusy();
           // Manual mode: before signalling the turn is done (which lets the
           // panel enable Review), flush the work-tree snapshot + pending NOW
           // rather than waiting out the 200ms debounce, so Review can never
           // open on a set missing this turn's last edit. Hot mode auto-applies
           // via the debounced rebuild - don't make the panel wait on it.
-          if (session.applyMode === 'manual') {
+          if (gateApplyMode() === 'manual') {
             if (liveReloadTimer) {
               clearTimeout(liveReloadTimer);
               liveReloadTimer = null;
@@ -5544,6 +5806,7 @@ function registerChatIpc(): void {
         },
         onError: (error) => {
           session.activeRuns.delete(runId);
+          endGuard();
           notifyAppBusy();
           send({ runId, error });
         },
@@ -5557,6 +5820,8 @@ function registerChatIpc(): void {
     if (!runId) return;
     session.activeRuns.get(runId)?.abort();
     session.activeRuns.delete(runId);
+    assistantGuards.delete(runId);
+    notifyOutsideGuard();
     notifyAppBusy();
   });
 }
@@ -5918,6 +6183,9 @@ async function launch(): Promise<void> {
   // containment it can change live later without a relaunch; this just seeds
   // the launch value.
   session.applyMode = readApplyMode(session.storeKey);
+  // A hold of the outside-text guard on "hot" outlives a restart: the changes
+  // it holds still wait for the user.
+  session.hotHeld = session.applyMode === 'hot' && readOutsideGuard(session.storeKey).hotHeld;
   console.log(`[apply] app "${session.storeKey}" mode: ${session.applyMode}`);
   // Read the app's runtime mode (edit-mode vs stable-mode). Seeded from the
   // persisted per-app setting, falling back to the low-level TWEAKABLE_RUNTIME
@@ -6167,6 +6435,7 @@ async function launch(): Promise<void> {
     defaultLang: () => ContextServer.createBasic().getCurrentLang(),
     isRealDir,
     onLog: (level, message) => logShell(level, 'repro', message.replace(/^repro: /, '')),
+    onStopped: () => notifyOutsideGuard(),
   });
   // The web_fetch executor: fetches URLs THROUGH the egress broker (undici
   // ProxyAgent), so the containment host allow-list governs it exactly like the
@@ -6188,6 +6457,7 @@ async function launch(): Promise<void> {
     // blocked-vs-unreachable reason (and stay in sync with live host/allow-all
     // changes). Null when no broker runs.
     allowedHosts: () => (session.egressBroker ? session.egressBroker.status().hosts : null),
+    allHeld: () => !!session.egressBroker?.status().held,
   });
   // Establish the applied baseline + populate the dist tree BEFORE building.
   //
@@ -6856,6 +7126,7 @@ async function teardownForExit(): Promise<void> {
   // the signal).
   session.assistantShortcutQuitting = true;
   try {
+    closeAssistantShortcut();
     clearShortcutRecording(app.getPath('userData'), process.pid);
     if (releaseShortcutHolder(app.getPath('userData'), process.pid))
       signalAssistantShortcutChanged();

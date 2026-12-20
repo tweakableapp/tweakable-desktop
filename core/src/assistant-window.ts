@@ -16,6 +16,7 @@ import {
   globalShortcut,
   nativeImage,
 } from 'electron';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { readAssistantAppIdentity } from './app-launchers';
@@ -28,6 +29,13 @@ import {
   DEFAULT_ASSISTANT_SHORTCUT,
 } from './assistant-shortcut';
 import { ContextServer } from './context-server';
+import {
+  createDesktopShortcuts,
+  displayIsXwayland,
+  findDesktopEntryId,
+  type DesktopShortcuts,
+} from './desktop-shortcuts';
+import { LINUX_DEFAULT_OZONE, ozonePlatformOf } from './display-platform';
 import { DEVTOOLS_ICON, ASSISTANT_ICON } from './kit-identity';
 import { session } from './session-state';
 import { readConfig, writeConfig, type WinBounds } from './shell-config';
@@ -39,7 +47,23 @@ import {
   readShortcutHolder,
   isPidAlive,
   clearShortcutRecording,
+  clearShortcutStatus,
+  formatShortcutSignal,
+  parseShortcutSignal,
+  readShortcutPublished,
+  writeShortcutStatus,
+  SHORTCUT_SIGNAL_FILE,
+  type ShortcutPublished,
+  type ShortcutSignalRequest,
+  type ShortcutSystemStatus,
 } from './shortcut-holder';
+import {
+  createSystemShortcut,
+  normalizeConfirmedShortcut,
+  type DesktopHandlers,
+  type ShortcutHolding,
+  type SystemShortcut,
+} from './system-shortcut';
 import { fitBoundsToWorkArea } from './window-fit';
 import { layOutOnMacIconGrid } from './mac-icon-grid';
 import { assistantWindowTitle } from './launcher-sync';
@@ -797,6 +821,10 @@ function summonAssistant(): void {
  * program already holds the combo, register() may fail - logged, and the app's
  * own Assistant button still summons. On some OSes a combo another program
  * holds even fails SILENTLY.
+ *
+ * Who holds the key is system-shortcut.ts's business (summonShortcut): the
+ * core's own grab, or - Linux under Wayland, once the user confirmed it - the
+ * desktop. This is the accelerator this core has taken (null = none).
  */
 let assistantShortcutHeld: string | null = null;
 
@@ -808,55 +836,189 @@ let assistantShortcutHeld: string | null = null;
 let assistantShortcutBusyLogged: string | null = null;
 
 /**
- * (Re)register the shortcut from the stored setting. Returns whether one is now
- * held.
+ * The desktop's side of the summon shortcut, or null when the core holds its
+ * key itself: Linux, the core an X11 window (the switch its launcher passes),
+ * its X display served by Xwayland (checked on the X server, so an X11 remote
+ * session keeps its grab).
  */
-export function applyAssistantShortcut(): boolean {
+function summonDesktop(handlers: DesktopHandlers): DesktopShortcuts | null {
+  if (process.platform !== 'linux') return null;
+  if (ozonePlatformOf(process.argv) !== LINUX_DEFAULT_OZONE) return null;
+  if (!displayIsXwayland()) return null;
+  // The Kit's session at the portal: the same token at every launch and for
+  // every core of this Kit major (their shared data folder).
+  const kit = crypto.createHash('sha256').update(app.getPath('userData')).digest('hex');
+  return createDesktopShortcuts({
+    token: `tweakable_assistant_${kit.slice(0, 8)}`,
+    // The hidden menu entry the Kit's install adds for the core's own windows
+    // (their class = the core's name): the system's dialog names the Kit, and
+    // one confirmation serves every app.
+    appId: findDesktopEntryId({ wmClass: app.getName() }),
+    ...handlers,
+  });
+}
+
+/**
+ * The summon shortcut's holder (system-shortcut.ts), created at first use (the
+ * app must be ready). The key the desktop confirmed is kept in the shared
+ * config, so whichever core holds the claim binds the same one, silently.
+ */
+let summonKeys: SystemShortcut | null = null;
+
+function summonShortcut(): SystemShortcut {
+  summonKeys ??= createSystemShortcut({
+    idPrefix: 'assistant',
+    description: () => ContextServer.createBasic().t('Open the assistant', "Ouvrir l'assistant"),
+    run: summonAssistant,
+    keys: {
+      register: (accelerator, run) => globalShortcut.register(accelerator, run),
+      unregister: (accelerator) => globalShortcut.unregister(accelerator),
+    },
+    desktop: summonDesktop,
+    readConfirmed: () => normalizeConfirmedShortcut(readConfig().assistantShortcutSystem),
+    writeConfirmed: (confirmed) => {
+      writeConfig(ContextServer.createBasic(), { assistantShortcutSystem: confirmed ?? undefined });
+    },
+    onChange: summonShortcutChanged,
+  });
+  return summonKeys;
+}
+
+/**
+ * How each holding in which the desktop has a part is published.
+ */
+const PUBLISHED_STATUS: Partial<Record<ShortcutHolding, ShortcutSystemStatus>> = {
+  shared: 'shared',
+  pending: 'pending',
+  system: 'ok',
+  unset: 'unset',
+};
+
+/**
+ * This core's holder as the settings show it: the desktop's part in the
+ * shortcut (null when it has none: the core's own exclusive grab, nothing
+ * taken), and whether it keeps the key by its own grab in a Wayland session
+ * whose desktop cannot hold it (the key may not come while another program is
+ * in front).
+ */
+function ownShortcutPublished(): ShortcutPublished {
+  const state = summonKeys?.state();
+  const status = state?.desktop ? PUBLISHED_STATUS[state.holding] : undefined;
+  return {
+    system:
+      state && status ? { status, key: state.systemKey, canConfigure: state.canConfigure } : null,
+    waylandFallback: state?.waylandFallback === true,
+  };
+}
+
+/**
+ * The holder's state, published for the settings of the other cores. Returns
+ * whether it changed.
+ */
+function publishShortcutStatus(): boolean {
+  const dir = app.getPath('userData');
+  if (readShortcutHolder(dir) !== process.pid) return false;
+  const own = ownShortcutPublished();
+  return writeShortcutStatus(dir, process.pid, own.system, own.waylandFallback);
+}
+
+/**
+ * The holder answered later than applyAssistantShortcut returned (the desktop
+ * confirmed or refused the key, the user changed it in the system's settings,
+ * the portal went away): this core's panel and the other cores are told.
+ */
+function summonShortcutChanged(): void {
+  if (session.assistantShortcutQuitting) return;
+  const dir = app.getPath('userData');
+  const holding = summonKeys?.state().holding;
+  if (assistantShortcutHeld && holding === 'taken') {
+    // The desktop's portal turned out unusable and another PROGRAM has the
+    // combo: free the claim, as applyAssistantShortcut does.
+    assistantShortcutHeld = null;
+    clearShortcutStatus(dir, process.pid);
+    releaseShortcutHolder(dir, process.pid);
+  } else {
+    publishShortcutStatus();
+  }
+  notifyAssistantShortcutChanged();
+  signalAssistantShortcutChanged();
+}
+
+/**
+ * (Re)register the shortcut from the stored setting. Returns whether one is now
+ * held. `ask`: also have the desktop confirm a key it does not hold yet (its
+ * own dialog opens) - only ever after a user's action in the settings.
+ */
+export function applyAssistantShortcut({ ask = false }: { ask?: boolean } = {}): boolean {
   if (session.assistantShortcutQuitting) return false;
   const dir = app.getPath('userData');
-  if (assistantShortcutHeld) {
-    globalShortcut.unregister(assistantShortcutHeld);
+  // Created only by the holder (its desktop's files are read then).
+  const giveUp = () => {
+    summonKeys?.drop();
     assistantShortcutHeld = null;
-  }
+    clearShortcutStatus(dir, process.pid);
+  };
   const s = normalizeAssistantShortcut(readConfig().assistantShortcut);
   if (!s.enabled) {
     // Turned off: give the claim up (the other cores re-apply on the signal and
     // stay off too).
+    giveUp();
     if (releaseShortcutHolder(dir, process.pid)) signalAssistantShortcutChanged();
     return false;
   }
   // Recording - here or in another core's panel - keeps the claim (no other
   // core grabs the combo the user is about to press) but releases the combo, so
   // the press is recorded instead of summoning an assistant.
-  if (session.assistantShortcutRecording || shortcutRecordingByOther(dir, process.pid))
+  if (session.assistantShortcutRecording || shortcutRecordingByOther(dir, process.pid)) {
+    giveUp();
     return false;
+  }
   if (!claimShortcutHolder(dir, process.pid)) {
+    giveUp();
     console.log(
       `[core] global assistant shortcut held by another app of this Kit (core pid ${readShortcutHolder(dir) ?? '?'}).`,
     );
     return false;
   }
-  try {
-    if (globalShortcut.register(s.accelerator, summonAssistant)) {
-      assistantShortcutHeld = s.accelerator;
-      assistantShortcutBusyLogged = null;
-      console.log(`[core] global assistant shortcut registered: ${s.accelerator}`);
-      return true;
-    }
-    if (assistantShortcutBusyLogged !== s.accelerator) {
-      assistantShortcutBusyLogged = s.accelerator;
-      console.warn(
-        `[core] could not register global shortcut ${s.accelerator} (already in use); ` +
-          "the app's own Assistant button still summons the assistant.",
-      );
-    }
-  } catch (err) {
-    console.warn('[core] global shortcut registration failed:', err);
+  const holding = summonShortcut().take(s.accelerator, { ask });
+  if (holding !== 'taken') {
+    // 'grab' = the core's own key grab; under Wayland: 'shared' (the same, not
+    // confirmed by the desktop), 'pending' / 'system' / 'unset' (the desktop).
+    console.log(`[core] global assistant shortcut registered: ${s.accelerator} (${holding})`);
+    assistantShortcutHeld = s.accelerator;
+    assistantShortcutBusyLogged = null;
+    // A state the other cores' settings show changed (a request of theirs now
+    // pending, a new key): they are told at once, not when the desktop answers.
+    if (publishShortcutStatus()) signalAssistantShortcutChanged();
+    return true;
+  }
+  if (assistantShortcutBusyLogged !== s.accelerator) {
+    assistantShortcutBusyLogged = s.accelerator;
+    console.warn(
+      `[core] could not register global shortcut ${s.accelerator} (already in use); ` +
+        "the app's own Assistant button still summons the assistant.",
+    );
   }
   // Another PROGRAM has the combo: free the claim (another core would fail the
   // same way, and may try).
+  assistantShortcutHeld = null;
+  clearShortcutStatus(dir, process.pid);
   releaseShortcutHolder(dir, process.pid);
   return false;
+}
+
+/**
+ * At quit: free the key right away and stop answering the desktop (the claim is
+ * released by the caller, main.ts teardownForExit).
+ */
+export function closeAssistantShortcut(): void {
+  summonKeys?.close();
+  assistantShortcutHeld = null;
+  try {
+    clearShortcutStatus(app.getPath('userData'), process.pid);
+  } catch {
+    // best-effort on the way out
+  }
 }
 
 /**
@@ -868,19 +1030,11 @@ function notifyAssistantShortcutChanged(): void {
   sendToAssistant('assistant:shortcut-changed');
 }
 
-/**
- * Every app of this Kit major runs its own core, and they share the setting:
- * the one that changes it touches this file in their shared userData, and every
- * other running core re-applies it (an old combo is released everywhere; the
- * new one goes to whoever registers it first).
- */
-const ASSISTANT_SHORTCUT_SIGNAL = 'assistant-shortcut.signal';
-
-export function signalAssistantShortcutChanged(): void {
+export function signalAssistantShortcutChanged(request: ShortcutSignalRequest = ''): void {
   try {
     fs.writeFileSync(
-      path.join(app.getPath('userData'), ASSISTANT_SHORTCUT_SIGNAL),
-      `${process.pid}:${Date.now()}\n`,
+      path.join(app.getPath('userData'), SHORTCUT_SIGNAL_FILE),
+      formatShortcutSignal(process.pid, Date.now(), request),
     );
   } catch (err) {
     console.warn('[core] could not signal the shortcut change to the other cores:', err);
@@ -892,19 +1046,26 @@ export function watchAssistantShortcutSignal(): void {
   let timer: ReturnType<typeof setTimeout> | null = null;
   try {
     fs.watch(dir, (_event, name) => {
-      if (name !== ASSISTANT_SHORTCUT_SIGNAL) return;
+      if (name !== SHORTCUT_SIGNAL_FILE) return;
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
-        let from = '';
+        let signal: ReturnType<typeof parseShortcutSignal> = null;
         try {
-          from = fs.readFileSync(path.join(dir, ASSISTANT_SHORTCUT_SIGNAL), 'utf8').split(':')[0];
+          signal = parseShortcutSignal(
+            fs.readFileSync(path.join(dir, SHORTCUT_SIGNAL_FILE), 'utf8'),
+          );
         } catch {
           // removed again - nothing to do
         }
-        if (from && from !== String(process.pid)) {
-          applyAssistantShortcut();
-          notifyAssistantShortcutChanged();
+        if (!signal || signal.from === process.pid) return;
+        // A request made in another core's settings, for the holder to carry
+        // out (the other cores stand aside in applyAssistantShortcut).
+        if (signal.request === 'configure') {
+          if (assistantShortcutHeld) summonKeys?.configure();
+          return;
         }
+        applyAssistantShortcut({ ask: signal.request === 'ask' });
+        notifyAssistantShortcutChanged();
       }, 200);
     });
   } catch (err) {
@@ -918,8 +1079,7 @@ export function watchAssistantShortcutSignal(): void {
     if (!normalizeAssistantShortcut(readConfig().assistantShortcut).enabled) return;
     // (Our own claim while not holding = another core's recording ended without
     // a signal: re-apply too.)
-    const holder = readShortcutHolder(dir);
-    if (holder !== null && holder !== process.pid && isPidAlive(holder)) return;
+    if (otherShortcutHolder() !== null) return;
     if (applyAssistantShortcut()) notifyAssistantShortcutChanged();
   }, 15_000).unref();
 }
@@ -931,25 +1091,50 @@ export function endAssistantShortcutRecording(): void {
 }
 
 /**
+ * The pid of ANOTHER live core holding the shortcut, or null.
+ */
+function otherShortcutHolder(): number | null {
+  const holder = readShortcutHolder(app.getPath('userData'));
+  return holder !== null && holder !== process.pid && isPidAlive(holder) ? holder : null;
+}
+
+/**
  * What Settings > Assistant shows: the setting, the default, whether THIS core
- * holds the shortcut now, and whether another open app of this Kit does (then
- * it is not a conflict with another program).
+ * holds the shortcut now, whether another open app of this Kit does (then it is
+ * not a conflict with another program), and the desktop's part in it - or that
+ * it cannot hold the key (`waylandFallback`) - as the holder sees it, this core
+ * or the other.
  */
 export function assistantShortcutState(error?: string) {
   const s = normalizeAssistantShortcut(readConfig().assistantShortcut);
-  const holder = readShortcutHolder(app.getPath('userData'));
+  const other = assistantShortcutHeld === null ? otherShortcutHolder() : null;
+  const published =
+    assistantShortcutHeld !== null
+      ? ownShortcutPublished()
+      : other !== null
+        ? readShortcutPublished(app.getPath('userData'), other)
+        : { system: null, waylandFallback: false };
   return {
     ...s,
     defaultAccelerator: DEFAULT_ASSISTANT_SHORTCUT,
     registered: assistantShortcutHeld !== null,
-    heldElsewhere:
-      assistantShortcutHeld === null &&
-      holder !== null &&
-      holder !== process.pid &&
-      isPidAlive(holder),
+    heldElsewhere: other !== null,
+    system: published.system,
+    waylandFallback: published.waylandFallback,
     platform: process.platform,
     ...(error ? { error } : {}),
   };
+}
+
+/**
+ * A request about the desktop's part made in THIS core's settings, carried out
+ * by whichever core holds the shortcut: 'ask' = have the desktop confirm the
+ * key (its dialog opens), 'configure' = open the system's keyboard settings.
+ */
+function requestOfShortcutHolder(request: 'ask' | 'configure'): void {
+  if (otherShortcutHolder() !== null) return signalAssistantShortcutChanged(request);
+  if (request === 'configure') summonKeys?.configure();
+  else applyAssistantShortcut({ ask: true });
 }
 
 /**
@@ -1074,11 +1259,26 @@ export function registerAssistantWindowIpc(): void {
       if (!acc) return assistantShortcutState('invalid');
       next.accelerator = acc;
     }
+    // A new key once the system holds one: it is asked to confirm it at once -
+    // the user is acting on the shortcut, its dialog comes as no surprise.
+    const ask =
+      next.enabled &&
+      next.accelerator !== current.accelerator &&
+      normalizeConfirmedShortcut(readConfig().assistantShortcutSystem) !== null;
     endAssistantShortcutRecording();
     writeConfig(ContextServer.createBasic(), { assistantShortcut: next });
-    applyAssistantShortcut();
-    signalAssistantShortcutChanged();
+    applyAssistantShortcut({ ask });
+    signalAssistantShortcutChanged(ask ? 'ask' : '');
     return assistantShortcutState();
+  });
+  // "Confirm with the system": the desktop is asked to hold the key.
+  ipcMain.handle('assistant:shortcut-confirm', () => {
+    requestOfShortcutHolder('ask');
+    return assistantShortcutState();
+  });
+  // Open the system's keyboard settings on the shortcut.
+  ipcMain.handle('assistant:shortcut-configure', () => {
+    requestOfShortcutHolder('configure');
   });
   // The panel records a new combo: release the shortcut meanwhile (see
   // assistantShortcutRecording).

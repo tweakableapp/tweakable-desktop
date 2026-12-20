@@ -35,12 +35,12 @@
 
 import { BACKGROUND_LAUNCH_FLAG } from './launch-mode';
 import {
-  desktopEntryKey,
   desktopEntryProgram,
   desktopEntryValue,
   isIdentityLauncherFor,
   xmlEscape,
 } from './launcher-sync';
+import { desktopEntryKey } from './desktop-entry';
 
 /**
  * The app -> Core marker (one stdout line).

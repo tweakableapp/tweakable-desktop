@@ -210,6 +210,9 @@ contextBridge.exposeInMainWorld('shell', {
   // an agent asks to see - the user decides.
   getDataRequests: () => ipcRenderer.invoke('data-requests:get'),
   onDataRequests: (cb) => listen('shell:data-requests', cb),
+  getOutsideGuard: () => ipcRenderer.invoke('outside-guard:get'),
+  onOutsideGuard: (cb) => listen('shell:outside-guard', cb),
+  outsideGuardConversationChanged: () => ipcRenderer.send('outside-guard:conversation'),
   tryDataRequest: (id) => ipcRenderer.invoke('data-requests:try', id),
   runDataRequest: (id) => ipcRenderer.invoke('data-requests:run', id),
   shareDataRequest: (id) => ipcRenderer.invoke('data-requests:share', id),
@@ -252,6 +255,8 @@ contextBridge.exposeInMainWorld('assistant', {
     get: () => ipcRenderer.invoke('assistant:shortcut-get'),
     set: (patch) => ipcRenderer.invoke('assistant:shortcut-set', patch),
     recording: (on) => ipcRenderer.invoke('assistant:shortcut-recording', on),
+    confirm: () => ipcRenderer.invoke('assistant:shortcut-confirm'),
+    configure: () => ipcRenderer.invoke('assistant:shortcut-configure'),
     onChanged: (cb) => listen('assistant:shortcut-changed', () => cb()),
   },
   checkAiReady: () => ipcRenderer.invoke('assistant:check-ai-ready'),

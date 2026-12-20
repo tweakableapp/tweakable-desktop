@@ -21,6 +21,7 @@
   import { getAssistantContext } from './context.svelte';
   import { closeToast, flashSaved, loadTypeCheckMode, panel, toastError } from './panel.svelte';
   import ApplyFailure from './ApplyFailure.svelte';
+  import { hotHeldNowText, hotWarningText } from './outside-guard-text';
 
   let {
     applyState,
@@ -291,7 +292,7 @@
       type="radio"
       name="applyMode"
       value="manual"
-      checked={applyState.mode === 'manual'}
+      checked={applyState.chosen === 'manual'}
       disabled={applyBusy}
       onchange={() => onapplymode('manual')} />
     <span>
@@ -307,7 +308,7 @@
       type="radio"
       name="applyMode"
       value="hot"
-      checked={applyState.mode === 'hot'}
+      checked={applyState.chosen === 'hot'}
       disabled={applyBusy}
       onchange={() => onapplymode('hot')} />
     <span>
@@ -320,13 +321,11 @@
   </label>
 </div>
 
-{#if applyState.mode === 'hot'}
-  <div class="a-warn">
-    {context.t(
-      'Heads up: with automatic apply, code the assistant writes runs the moment it is written. If a bad instruction slips into what the assistant reads, its changes take effect with no review. The assistant itself stays sandboxed (see Containment); this is about the app code it produces.',
-      "Attention : avec l'application automatique, le code que l'assistant écrit s'exécute dès qu'il est écrit. Si une mauvaise instruction se glisse dans ce que lit l'assistant, ses changements prennent effet sans vérification. L'assistant lui-même reste dans le bac à sable (voir Confinement) ; il s'agit ici du code d'application qu'il produit.",
-    )}
-  </div>
+{#if applyState.chosen === 'hot'}
+  <div class="a-warn">{hotWarningText(context)}</div>
+  {#if applyState.held}
+    <div class="a-status a-hot-held" data-kind="info" role="status">{hotHeldNowText(context)}</div>
+  {/if}
 {/if}
 
 {#if applyState.pending}

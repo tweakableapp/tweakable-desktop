@@ -14,5 +14,9 @@ export default defineConfig({
   test: {
     environment: 'node',
     include: ['src/**/*.test.ts'],
+    // No transformed-module cache on disk between runs: it keys a file by its
+    // own content, so db.ts kept the migrations/ folder as it was when cached
+    // (import.meta.glob) and a NEW migration file never ran in the tests.
+    fsModuleCache: false,
   },
 });

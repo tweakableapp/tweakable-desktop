@@ -112,6 +112,22 @@ export function seriesUndoNote(
 }
 
 /**
+ * Hidden characters were removed from a read request's rows (core
+ * outside-text.ts): what was removed, and why it matters to the user.
+ */
+export function hiddenText(context: Translate, hidden: number): string {
+  return hidden > 1
+    ? context.t(
+        `${hidden} hidden characters were removed from these rows: text you cannot see, but that an AI reads - a known way to slip it instructions. The AI would get the rows as shown here.`,
+        `${hidden} caractères cachés ont été retirés de ces lignes : du texte que vous ne voyez pas, mais qu'une IA lit - un moyen connu de lui glisser des instructions. L'IA recevrait les lignes telles qu'affichées ici.`,
+      )
+    : context.t(
+        'A hidden character was removed from these rows: text you cannot see, but that an AI reads - a known way to slip it instructions. The AI would get the rows as shown here.',
+        "Un caractère caché a été retiré de ces lignes : du texte que vous ne voyez pas, mais qu'une IA lit - un moyen connu de lui glisser des instructions. L'IA recevrait les lignes telles qu'affichées ici.",
+      );
+}
+
+/**
  * Past the rows it keeps, the core counts a read request's rows up to this
  * many (core data-read.ts READ_COUNT_UP_TO; the test checks they agree).
  */

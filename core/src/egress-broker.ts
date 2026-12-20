@@ -336,9 +336,37 @@ export interface EgressProxyEnv {
 export interface EgressStatus {
   listening: boolean;
   address: { host: string; port: number };
+  /**
+   * The list in force right now (the narrower one while `held`).
+   */
   hosts: string[];
   unconfined: boolean;
+  /**
+   * "Allow all network requests" is on, and suspended (start's `heldTo`).
+   */
+  held: boolean;
 }
+
+/**
+ * What the agent holds that suspends an open list, in the words its refusals
+ * use (here and web-fetch.ts).
+ */
+export const HELD_DATA =
+  'data of the user (rows of the app read, a test copy run on their data, a screenshot of the app)';
+
+/**
+ * Where the user adds a host, in the refusals' words.
+ */
+export const ALLOWED_HOSTS_SETTING =
+  'Settings > Containment > Network > "Allowed hosts" (it applies at once)';
+
+/**
+ * Added to a refusal while an open list is suspended, for the agent to pass
+ * on.
+ */
+export const HELD_NOTE =
+  ` - "Allow all network requests" is paused while the assistant holds ${HELD_DATA}: the ` +
+  `user can add this host under ${ALLOWED_HOSTS_SETTING}`;
 
 export interface EgressBroker {
   address: { host: string; port: number };
@@ -383,6 +411,14 @@ export async function start(
      * be bound the broker still runs on loopback TCP.
      */
     unixSocketPath?: string | null;
+    /**
+     * The outside-text guard (outside-guard.ts): while an agent holds the
+     * user's data, an OPEN list ('*', "Allow all network requests") is not
+     * honoured - this answers the list to use instead (the registry + the
+     * hosts the user allowed), or null when nothing is held. Asked at every
+     * request. Never used at Unconfined.
+     */
+    heldTo?: () => string[] | null;
   } = {},
 ): Promise<EgressBroker> {
   const scope = opts.scope;
@@ -394,6 +430,13 @@ export async function start(
   // touched here.
   let hosts = scope && scope.hosts ? scope.hosts : ['*'];
   const token = crypto.randomBytes(24).toString('hex');
+  // The list in force: `hosts`, or the narrower one while an open list is
+  // suspended.
+  const heldHosts = (): string[] | null => {
+    if (!opts.heldTo || !scope || scope.unconfined || !hosts.includes('*')) return null;
+    const to = opts.heldTo();
+    return Array.isArray(to) ? to.filter((h) => typeof h === 'string' && h && h !== '*') : null;
+  };
 
   // Decide policy for a target, then (if allowed) resolve + pin. Shared by the
   // CONNECT and plain-HTTP paths.
@@ -402,8 +445,14 @@ export async function start(
     port: number;
     authed: boolean;
   }): Promise<Decision & { ip?: string; port?: number }> {
-    const s = staticPolicy({ host: t.host, port: t.port, authed: t.authed, hosts });
-    if (!s.ok) return s;
+    const held = heldHosts();
+    const s = staticPolicy({ host: t.host, port: t.port, authed: t.authed, hosts: held ?? hosts });
+    if (!s.ok) {
+      // Refused only because the open list is suspended: say so.
+      return held && staticPolicy({ host: t.host, port: t.port, authed: t.authed, hosts }).ok
+        ? { ...s, reason: s.reason + HELD_NOTE }
+        : s;
+    }
     const { ips, error } = await resolvePinned(t.host);
     if (!ips.length) return DENY(502, error || 'no address');
     return { ok: true, ip: ips[0], port: t.port };
@@ -606,11 +655,13 @@ export async function start(
       };
     },
     status(): EgressStatus {
+      const held = heldHosts();
       return {
         listening: server.listening,
         address: { host, port },
-        hosts: [...hosts],
+        hosts: [...(held ?? hosts)],
         unconfined: !!(scope && scope.unconfined),
+        held: !!held,
       };
     },
     setHosts(next: string[]): void {

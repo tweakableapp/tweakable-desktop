@@ -1079,6 +1079,80 @@ test("flow: 'all' - a change runs at once, the app stopped; the user is told aft
   assert.equal(rows(h.dbPath, 'SELECT * FROM notes').length, 3);
 });
 
+// The outside-text guard (outside-guard.ts): an agent that has read text a
+// stranger may have written gets no change run with no one looking.
+test("flow: 'all' - an agent that holds outside text is asked all the same; the dialog says why", async (t) => {
+  const h = harness(t);
+  h.access.mode = 'all';
+  let holdsText = true;
+  const guardedAsk = { ...ASK, agent: 'Claude Code', guarded: () => holdsText };
+  const asked = h.flow.handle(CHANGE, guardedAsk);
+  // Nothing ran: the request waits, marked.
+  const p = h.flow.state().pending;
+  assert.ok(p && p.kind === 'change');
+  assert.equal(p.guarded, true);
+  assert.deepEqual(h.app, [], 'the app was not stopped');
+  assert.equal(rows(h.dbPath, 'SELECT * FROM notes').length, 3);
+  assert.equal(h.flow.state().done, null);
+  assert.deepEqual(h.logs, [
+    'Data request "Remove the empty notes" waits for you although changes may run without ' +
+      'asking: the AI has read text from outside in this conversation.',
+  ]);
+  // The user runs it themselves: a request like any other (never "without
+  // asking", never part of a series).
+  assert.deepEqual(await h.flow.run(p.id), { ok: true });
+  const result = await asked;
+  assert.match(result.text, /^The user ran the data request "Remove the empty notes"/);
+  assert.equal(h.flow.state().done?.auto, false);
+  // Declined: nothing changes, like any request.
+  const again = h.flow.handle(
+    { ...CHANGE, title: 'Drop the tags', sql: 'DELETE FROM tags' },
+    guardedAsk,
+  );
+  const second = h.flow.state().pending;
+  assert.ok(second && second.kind === 'change' && second.guarded);
+  h.flow.decline(second.id);
+  assert.match((await again).text, /DECLINED the data request "Drop the tags"/);
+  assert.equal(rows(h.dbPath, 'SELECT * FROM tags').length, 3);
+  // The guard is asked when each request arrives: an agent that holds nothing
+  // (a new conversation) runs at once again.
+  holdsText = false;
+  const ran = await h.flow.handle(
+    { ...CHANGE, title: 'Drop the tags', sql: 'DELETE FROM tags' },
+    guardedAsk,
+  );
+  assert.match(ran.text, /ran without asking the user/);
+  assert.equal(h.flow.state().pending, null);
+});
+
+test("flow: 'ask' and 'read' - a change that waits anyway is not marked; a read still passes for a guarded agent", async (t) => {
+  const h = harness(t);
+  const guardedAsk = { ...ASK, guarded: () => true };
+  for (const mode of ['ask', 'read'] as const) {
+    h.access.mode = mode;
+    const asked = h.flow.handle(CHANGE, guardedAsk);
+    const p = h.flow.state().pending;
+    assert.ok(p && p.kind === 'change');
+    assert.equal(p.guarded, false, mode);
+    h.flow.decline(p.id);
+    await asked;
+  }
+  assert.deepEqual(h.logs, []);
+  // Reads keep passing: their rows only go to the AI service.
+  h.access.mode = 'all';
+  const read = await h.flow.handle(
+    {
+      action: 'read',
+      title: 'How many',
+      explanation: 'To count.',
+      sql: 'SELECT count(*) FROM notes',
+    },
+    guardedAsk,
+  );
+  assert.match(read.text, /given without asking the user/);
+  assert.equal(h.flow.state().pending, null);
+});
+
 test("flow: 'all' - several changes in a row are ONE undo, back to before the first", async (t) => {
   const h = harness(t);
   h.access.mode = 'all';

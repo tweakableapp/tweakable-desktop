@@ -1169,6 +1169,13 @@ export function startAppProcess(deps: AppProcessDeps): AppProcess {
       // measured it for the copy's same channel).
       stdio: ['pipe', 'pipe', 'pipe', process.platform === 'win32' ? 'overlapped' : 'pipe'],
     });
+    // A command written a moment after the app died (a crash, a kill) fails
+    // LATER, as an 'error' on the pipe (EPIPE): writeLine cannot see it coming
+    // (the exit is not known yet, the pipe still says writable). Unheard, it
+    // is an uncaught exception - Electron's blocking error box, which freezes
+    // this process, so the exit is never seen and no recovery opens. The
+    // commands are best-effort: the 'exit' handler below deals with a dead app.
+    proc.stdin?.on('error', () => {});
     const fd3 = proc.stdio[3] as Duplex | null | undefined;
     channel = fd3 ? createJsonLineChannel(fd3, () => {}, 'the app') : null;
     // (Re)arm the force-kill deadline: if the app has not actually died by

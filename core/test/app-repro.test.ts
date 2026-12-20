@@ -745,11 +745,28 @@ test('controller: start copies the work tree + approved deps, runs caged, acts, 
   assert.equal(clicked.ok, true);
   assert.match(clicked.text, /did click/);
   assert.match(clicked.text, /"text":"Save"/);
+  // What the copy answers is outside text (outside-text.ts): it quotes the
+  // page, and the whole answer is one block.
+  assert.match(
+    clicked.text,
+    /^<outside-text-([0-9a-f]{12}) from="the app copy">\n[^]*\n<\/outside-text-\1>$/,
+  );
+  assert.match(started.text, /\n\n<outside-text-[0-9a-f]{12} from="the app copy">\n/);
+  // A copy with no data holds nothing for the guard (outside-guard.ts): only
+  // what the agent itself put in.
+  assert.equal(c.holdsData, false);
+  assert.ok(!started.text.includes('guard='));
   const shot = await c.handle({ action: 'screenshot' });
   assert.equal(shot.png?.toString(), 'PNGDATA');
   const logs = await c.handle({ action: 'logs' });
   assert.match(logs.text, /hello from the page/);
   assert.match(logs.text, /copied the app/);
+  assert.ok(!`${clicked.text}${shot.text}${logs.text}`.includes('guard='));
+  // And so is what it printed.
+  assert.match(
+    logs.text,
+    /^The app copy's recent output \(oldest first\):\n<outside-text-([0-9a-f]{12}) from="the app copy's output">\n[^]*\n<\/outside-text-\1>$/,
+  );
 
   const instance = path.dirname(copy);
   const tmpDir = env[TMP_VAR];
@@ -791,7 +808,20 @@ test('controller: data "copy" asks the user; a yes puts a copy of the data in th
     logs.text,
     /a copy of the app's data, allowed by the user: data\.db, app-prefs\.json/,
   );
+  // The outside-text guard (outside-guard.ts): everything a copy run on the
+  // user's data answers or printed says the agent now holds their data, with
+  // whatever a stranger wrote in it - a screenshot too, which has no text of
+  // its own - and the core knows the data is out while it runs.
+  const marked = /<outside-text-[0-9a-f]{12} from="the app copy[^"]*" guard="text data">\n/;
+  assert.equal(c.holdsData, true);
+  assert.match(started.text, marked);
+  assert.match(logs.text, marked);
+  assert.match((await c.handle({ action: 'click', text: 'Save' })).text, marked);
+  const shot = await c.handle({ action: 'screenshot' });
+  assert.ok(shot.png);
+  assert.match(shot.text, marked);
   await c.stop();
+  assert.equal(c.holdsData, false);
   // The user's data: read, never changed.
   assert.equal(fs.readFileSync(path.join(f.data, 'data.db'), 'utf8'), 'DATA');
   fs.rmSync(f.root, { recursive: true, force: true });
@@ -1250,6 +1280,23 @@ test('controller (Windows, the real cage): the copy runs caged, reaches only the
     spawn: undefined,
   });
   const c = createReproController(deps);
+  // A failed assertion must not leave the copy running: it would keep this
+  // file's process (and so the whole run) from ever ending.
+  try {
+    await realCageRun(c, f, secret);
+  } finally {
+    if (c.running) await c.stop();
+  }
+});
+
+/**
+ * The real-cage test's steps, once its controller is made.
+ */
+async function realCageRun(
+  c: ReturnType<typeof createReproController>,
+  f: ReturnType<typeof fixture>,
+  secret: string,
+): Promise<void> {
   const started = await c.handle({ action: 'start' });
   assert.equal(started.ok, true, started.text);
   assert.match(started.text, /inside the sandbox/);
@@ -1259,7 +1306,13 @@ test('controller (Windows, the real cage): the copy runs caged, reaches only the
     root: 'C:\\',
   } as unknown as ReproRequest);
   assert.equal(probed.ok, true, probed.text);
-  const out = JSON.parse(probed.text) as {
+  // The driver's answer comes as outside text (outside-text.ts).
+  const block =
+    /^<outside-text-([0-9a-f]{12}) from="the app copy">\n([^]*)\n<\/outside-text-\1>$/.exec(
+      probed.text,
+    );
+  assert.ok(block, probed.text);
+  const out = JSON.parse(block[2]) as {
     pid: number;
     secret: string;
     root: number | string;
@@ -1274,7 +1327,7 @@ test('controller (Windows, the real cage): the copy runs caged, reaches only the
   assert.equal(stopped.ok, true);
   assert.deepEqual(fs.readdirSync(path.join(f.store, 'repro')), []);
   assert.throws(() => process.kill(out.pid, 0), 'the caged driver is gone');
-});
+}
 
 function socketPair(): Promise<[net.Socket, net.Socket]> {
   return new Promise((resolve) => {

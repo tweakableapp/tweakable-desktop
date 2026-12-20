@@ -10,7 +10,10 @@
   data an agent proposes, or rows of it an agent asks to see - the built-in
   assistant or a terminal one, which has no chat to show it in; then "Your data
   was changed", with its Undo), the AI is not configured yet, and the first-run
-  technical-level question. Crash recovery and the core update are followed here
+  technical-level question. Before the data requests: changes to the app that
+  wait for the user although the apply mode is automatic, because the assistant
+  made them after reading text from outside (the outside-text guard, core
+  outside-guard.ts). Crash recovery and the core update are followed here
   (seed + the core's pushes); `crashState` is bindable because App keeps the
   other banners and Connect an AI away while the app is down.
 -->
@@ -29,6 +32,7 @@
     seriesUndoNote,
   } from './data-request-text';
   import { updateFailureText } from './official-update-text';
+  import { hotHeldText } from './outside-guard-text';
   import type {
     DataRequestsState,
     OfficialUpdateBrief,
@@ -40,6 +44,9 @@
     crashState = $bindable(null),
     aiReady,
     connectShown,
+    hotHeld = false,
+    reviewBusy = false,
+    onreview,
     onaisettings,
     onguidedsetup,
     onassistupdate,
@@ -56,6 +63,14 @@
      * The "Connect an AI" screen is up: it replaces the setup banner.
      */
     connectShown: boolean;
+    /**
+     * The apply mode is automatic, and changes wait for Apply all the same
+     * (the outside-text guard); `reviewBusy` = they cannot be reviewed yet (the
+     * assistant is still at work, an apply is running).
+     */
+    hotHeld?: boolean;
+    reviewBusy?: boolean;
+    onreview?: () => void;
     onaisettings: () => void;
     onguidedsetup: () => void;
     /**
@@ -365,6 +380,39 @@
       onconfirm={chooseUpdate}
       oncancel={() => (choosingFiles = false)} />
   {/if}
+{/if}
+
+{#if hotHeld}
+  <!-- The user chose "Apply automatically", and these changes wait for them
+       all the same: the assistant made them after reading text a stranger may
+       have written (core outside-guard.ts). Cleared by the core's push, once
+       they are applied or discarded. -->
+  <div class="a-setup a-setup-info a-hot-held" role="alert">
+    <div class="a-setup-head">
+      <span class="a-setup-icon" aria-hidden="true">
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round">
+          <path d="M12 3 4 6v6c0 4.5 3.2 8 8 9 4.8-1 8-4.5 8-9V6l-8-3Z" />
+          <path d="M12 9v4" />
+          <path d="M12 16h.01" />
+        </svg>
+      </span>
+      <div class="a-setup-text">
+        <strong>{hotHeldText(context).title}</strong>
+        <span>{hotHeldText(context).body}</span>
+      </div>
+    </div>
+    <div class="a-setup-actions">
+      <button class="a-btn" type="button" disabled={reviewBusy} onclick={() => onreview?.()}>
+        {context.t('Review changes', 'Examiner les changements')}
+      </button>
+    </div>
+  </div>
 {/if}
 
 {#if dataRequests.pending}

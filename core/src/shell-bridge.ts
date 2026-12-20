@@ -607,6 +607,19 @@ export interface ShellBridge {
    */
   getDataRequests(): Promise<DataRequestsState>;
   onDataRequests(cb: (state: DataRequestsState) => void): () => void;
+  /**
+   * The outside-text guard (core outside-guard.ts): what the agents hold of
+   * text a stranger may have written and of the user's data, and what is held
+   * back meanwhile. Pulled on mount, pushed at every change.
+   */
+  getOutsideGuard(): Promise<OutsideGuardState>;
+  onOutsideGuard(cb: (state: OutsideGuardState) => void): () => void;
+  /**
+   * The chat shows another conversation (a new one, one from the history):
+   * what the built-in Assistant held belongs to the one left. The next turn
+   * reads it again from the messages.
+   */
+  outsideGuardConversationChanged(): void;
   tryDataRequest(id: string): Promise<DataRequestActionResult>;
   runDataRequest(id: string): Promise<DataRequestActionResult>;
   shareDataRequest(id: string): Promise<DataRequestActionResult>;
@@ -930,7 +943,20 @@ export type ApplyResult =
     };
 
 export interface ApplyState {
+  /**
+   * The mode the gate goes by: `chosen`, or 'manual' while `held`.
+   */
   mode: ApplyMode;
+  /**
+   * The user's own setting (Settings > Malleability).
+   */
+  chosen: ApplyMode;
+  /**
+   * The setting is 'hot', and changes wait for Apply all the same: an agent
+   * that had read text from outside made them (core outside-guard.ts). Ends
+   * when the user applies or discards them.
+   */
+  held: boolean;
   /**
    * Manual mode only: the agent has written changes not yet applied (the
    * running backend is still on the last-approved code). Always false in hot
@@ -1045,6 +1071,16 @@ export type DataReadResult =
       total: number | null;
       cut: 'rows' | 'bytes' | null;
       textsCut: boolean;
+      /**
+       * How many hidden tag characters were removed from the rows
+       * (outside-text.ts): invisible to a person, plain letters to an AI.
+       */
+      hidden: number;
+      /**
+       * A row holds a text of the database (data-change-runner.ts): text a
+       * stranger may have written.
+       */
+      hasText: boolean;
     }
   | { ok: false; error: string };
 
@@ -1067,6 +1103,11 @@ export interface DataChangePending {
   askedAt: number;
   tried: DataTryResult | null;
   busy: 'try' | 'run' | null;
+  /**
+   * The user lets changes run without asking, and this one waits all the same:
+   * its agent has read text a stranger may have written (outside-guard.ts).
+   */
+  guarded: boolean;
 }
 
 /**
@@ -1643,8 +1684,52 @@ export interface NetConfinementInfo {
 export interface EgressInfo {
   running: boolean;
   address?: { host: string; port: number };
+  /**
+   * The list in force right now (the narrower one while `held`).
+   */
   hosts?: string[];
   unconfined?: boolean;
+  /**
+   * "Allow all network requests" is on, and suspended while an agent holds
+   * the user's data (core outside-guard.ts).
+   */
+  held?: boolean;
+}
+
+/**
+ * What an agent has read that the outside-text guard cares about
+ * (outside-text.ts): `text` = text someone other than the user may have
+ * written (it can steer the AI): nothing may then run unattended. `data` = the
+ * user's own data (it must not leave): the network stays on its list of hosts.
+ */
+export interface OutsideRead {
+  text: boolean;
+  data: boolean;
+}
+
+/**
+ * The guard's state (core outside-guard.ts): what the agents hold, and what
+ * is held back meanwhile.
+ */
+export interface OutsideGuardState {
+  /**
+   * The built-in Assistant, as of its last turn; the terminal agent's session.
+   */
+  assistant: OutsideRead;
+  terminal: OutsideRead;
+  /**
+   * The apply mode is "hot", and changes wait for Apply all the same.
+   */
+  hotHeld: boolean;
+  /**
+   * The user lets data changes run without asking, and an agent that holds
+   * outside text is asked all the same.
+   */
+  changesHeld: boolean;
+  /**
+   * "Allow all network requests" is on, and suspended.
+   */
+  networkHeld: boolean;
 }
 
 /**
@@ -1859,6 +1944,27 @@ export interface AssistantShortcutState {
    * opens THAT app's assistant - not a conflict with another program.
    */
   heldElsewhere: boolean;
+  /**
+   * Linux under Wayland, when the desktop can hold the key itself
+   * (system-shortcut.ts), as the core holding the shortcut sees it: 'shared' =
+   * that core's own grab, which the desktop did not confirm (the key may also
+   * act in the program in front); 'pending' = the desktop is answering, maybe
+   * asking the user; 'ok' = the desktop holds it; 'unset' = the desktop knows
+   * it, with no key. `key` = the key as the desktop writes it ('' when it does
+   * not say). null = the desktop has no part in it (the core's own exclusive
+   * grab, another OS, a portal that cannot be used).
+   */
+  system: {
+    status: 'shared' | 'pending' | 'ok' | 'unset';
+    key: string;
+    canConfigure: boolean;
+  } | null;
+  /**
+   * Linux under Wayland, when the desktop CANNOT hold the key (no usable
+   * portal): the core holding the shortcut keeps its own grab, and the key may
+   * not work while another program is in front. False when no core holds it.
+   */
+  waylandFallback: boolean;
   platform: string;
   error?: 'invalid';
 }
@@ -1914,8 +2020,19 @@ export interface AssistantBridge {
     set(patch: { enabled?: boolean; accelerator?: string }): Promise<AssistantShortcutState>;
     recording(on: boolean): Promise<AssistantShortcutState>;
     /**
-     * Another core changed the setting, or this core took the shortcut over:
-     * re-read it. Returns an unsubscribe.
+     * "Confirm with the system" (`system.status` 'shared'): the desktop is
+     * asked to hold the key, in a dialog of its own. Its answer comes through
+     * onChanged.
+     */
+    confirm(): Promise<AssistantShortcutState>;
+    /**
+     * Open the system's keyboard settings on the shortcut
+     * (`system.canConfigure`).
+     */
+    configure(): Promise<void>;
+    /**
+     * Another core changed the setting, this core took the shortcut over, or
+     * the desktop answered: re-read it. Returns an unsubscribe.
      */
     onChanged(cb: () => void): () => void;
   };
@@ -1991,4 +2108,11 @@ export interface AssistantInstructions {
    * This app's editable AGENTS.md (empty string if the app has none yet).
    */
   app: string;
+  /**
+   * The file differs from what the assistant is told: a change (the
+   * assistant's own, an import) that waits to be applied. The assistant gets
+   * the applied version, or what the user last saved here
+   * (app-instructions.ts effectiveAppInstructions).
+   */
+  waiting: boolean;
 }

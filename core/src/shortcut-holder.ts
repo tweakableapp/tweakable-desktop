@@ -12,12 +12,16 @@
 // when it can claim it: no claim, its own, or a claim left by a dead process (a
 // crash). The holder drops it when it quits or the shortcut is turned off, then
 // signals the others (assistant-window.ts signalAssistantShortcutChanged), and
-// the next to re-apply takes over. Electron-free, so it unit-tests under node
+// the next to re-apply takes over. Under Wayland the holder may have the
+// DESKTOP hold the key (system-shortcut.ts): it publishes that state for the
+// other cores' settings, and they pass it the user's requests through the
+// signal (the end of this file). Electron-free, so it unit-tests under node
 // --test.
 //==============================================================================
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { writeFileAtomic } from './atomic-file';
 
 export const SHORTCUT_HOLDER_FILE = 'assistant-shortcut.holder';
 
@@ -140,4 +144,159 @@ export function shortcutRecordingByOther(
   } catch {
     return false;
   }
+}
+
+/**
+ * What the holder says of the shortcut, for the settings of the OTHER cores
+ * (each open app has its own assistant, and only the holder knows whether the
+ * desktop confirmed the key, or cannot hold it): `assistant-shortcut.status`,
+ * one JSON line with the holder's pid. Worth something only while that pid is
+ * the live holder.
+ */
+export const SHORTCUT_STATUS_FILE = 'assistant-shortcut.status';
+
+/**
+ * The desktop's part in the shortcut (system-shortcut.ts): 'shared' (the
+ * holder's own grab, not confirmed by the desktop) | 'pending' (the desktop is
+ * answering, maybe asking the user) | 'ok' (the desktop holds it) | 'unset'
+ * (the desktop knows it, with no key).
+ */
+export type ShortcutSystemStatus = (typeof SHORTCUT_SYSTEM_STATUSES)[number];
+
+const SHORTCUT_SYSTEM_STATUSES = ['shared', 'pending', 'ok', 'unset'] as const;
+
+export interface ShortcutSystemState {
+  status: ShortcutSystemStatus;
+  /**
+   * The key as the desktop writes it ('' when it does not say).
+   */
+  key: string;
+  /**
+   * The system's keyboard settings can be opened on the shortcut.
+   */
+  canConfigure: boolean;
+}
+
+/**
+ * What the holder publishes: `system` null = the desktop has no part in it;
+ * `waylandFallback` = a Wayland session whose desktop cannot hold the key
+ * (system-shortcut.ts).
+ */
+export interface ShortcutPublished {
+  system: ShortcutSystemState | null;
+  waylandFallback: boolean;
+}
+
+const NOTHING_PUBLISHED: ShortcutPublished = { system: null, waylandFallback: false };
+
+/**
+ * Publish the holder's state. Returns whether the file changed (the other cores
+ * are told of real changes only).
+ */
+export function writeShortcutStatus(
+  dir: string,
+  pid: number,
+  system: ShortcutSystemState | null,
+  waylandFallback = false,
+): boolean {
+  const text = `${JSON.stringify({ pid, system, waylandFallback })}\n`;
+  const file = path.join(dir, SHORTCUT_STATUS_FILE);
+  try {
+    if (fs.readFileSync(file, 'utf8') === text) return false;
+  } catch {
+    // none yet
+  }
+  try {
+    // Atomic: another core reading meanwhile never sees half a line.
+    writeFileAtomic(file, text);
+    return true;
+  } catch {
+    // best-effort: the other cores then show nothing about the desktop
+    return false;
+  }
+}
+
+/**
+ * What `holder` published (nothing for none, another core's, garbage).
+ */
+export function readShortcutPublished(dir: string, holder: number): ShortcutPublished {
+  let data: {
+    pid?: unknown;
+    system?: Partial<ShortcutSystemState> | null;
+    waylandFallback?: unknown;
+  };
+  try {
+    data = JSON.parse(fs.readFileSync(path.join(dir, SHORTCUT_STATUS_FILE), 'utf8')) as typeof data;
+  } catch {
+    return NOTHING_PUBLISHED;
+  }
+  if (!data || typeof data !== 'object' || data.pid !== holder) return NOTHING_PUBLISHED;
+  const system = data.system;
+  const status = system && typeof system === 'object' ? system.status : undefined;
+  const known = SHORTCUT_SYSTEM_STATUSES.find((s) => s === status);
+  return {
+    system:
+      system && known
+        ? {
+            status: known,
+            key: typeof system.key === 'string' ? system.key.slice(0, 100) : '',
+            canConfigure: system.canConfigure === true,
+          }
+        : null,
+    waylandFallback: data.waylandFallback === true,
+  };
+}
+
+/**
+ * Drop the published state if it is `pid`'s (the holder quits or gives the
+ * shortcut up).
+ */
+export function clearShortcutStatus(dir: string, pid: number): void {
+  const file = path.join(dir, SHORTCUT_STATUS_FILE);
+  try {
+    if ((JSON.parse(fs.readFileSync(file, 'utf8')) as { pid?: unknown }).pid === pid) {
+      fs.unlinkSync(file);
+    }
+  } catch {
+    // none, or not readable - nothing to drop
+  }
+}
+
+/**
+ * Every app of this Kit major runs its own core, and they share the setting:
+ * the one that changes it touches this file in their shared userData, and every
+ * other running core re-applies it (an old combo is released everywhere; the
+ * new one goes to whoever registers it first).
+ */
+export const SHORTCUT_SIGNAL_FILE = 'assistant-shortcut.signal';
+
+/**
+ * What a core asks of the HOLDER through the signal file, on a user's action in
+ * its own settings: 'ask' (have the desktop confirm the key - its dialog may
+ * open) | 'configure' (open the system's keyboard settings). '' = the setting
+ * changed, nothing more.
+ */
+export type ShortcutSignalRequest = '' | 'ask' | 'configure';
+
+/**
+ * The signal file's line: `<pid>:<time ms>[:<request>]`.
+ */
+export function formatShortcutSignal(
+  pid: number,
+  now: number,
+  request: ShortcutSignalRequest = '',
+): string {
+  return `${pid}:${now}${request ? `:${request}` : ''}\n`;
+}
+
+/**
+ * Who signalled and what it asks, or null for a line that is not one.
+ */
+export function parseShortcutSignal(
+  text: string,
+): { from: number; request: ShortcutSignalRequest } | null {
+  const [pid, , request = ''] = text.trim().split(':');
+  const from = Number.parseInt(pid, 10);
+  if (!Number.isInteger(from) || from <= 0) return null;
+  return { from, request: request === 'ask' || request === 'configure' ? request : '' };
 }

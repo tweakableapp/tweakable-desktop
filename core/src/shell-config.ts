@@ -26,6 +26,8 @@ import {
 } from './containment';
 import { normalizeApplyMode, type ApplyMode } from './apply-mode';
 import { normalizeDataAccess, type DataAccessMode } from './data-access';
+import { normalizeRead } from './outside-guard';
+import type { OutsideRead } from './outside-text';
 import { normalizeRuntimeMode, type RuntimeMode } from './runtime-mode';
 import { normalizeTypeCheckMode, type TypeCheckMode } from './typecheck-mode';
 import type { StartAtLoginRecord } from './start-at-login';
@@ -200,6 +202,14 @@ export interface ShellConfig {
    */
   assistantShortcut?: { enabled: boolean; accelerator: string };
   /**
+   * Linux under Wayland: the summon shortcut the DESKTOP confirmed and holds
+   * (system-shortcut.ts) - the accelerator it was asked for and the id the
+   * shortcut has at the desktop. Shared like the setting, so whichever core
+   * holds the shortcut binds the same one without asking again. Absent = never
+   * confirmed (the core grabs the key itself).
+   */
+  assistantShortcutSystem?: { accelerator: string; systemId: string };
+  /**
    * The command that opens the user's terminal in the linked folder (Settings >
    * Version control, open-terminal.ts), `{folder}` = the folder. Per machine.
    * Absent / empty = the detected terminal.
@@ -352,6 +362,22 @@ export interface ShellConfig {
    * Read/written through readDataAccess/writeDataAccess.
    */
   dataAccess?: Record<string, DataAccessMode>;
+  /**
+   * What the outside-text guard must remember across a restart, KEYED PER APP
+   * (outside-guard.ts, StoredOutsideGuard). Shell-owned: an agent that could
+   * write it would lift its own guard. Read/written through
+   * readOutsideGuard/writeOutsideGuard.
+   */
+  outsideGuard?: Record<string, StoredOutsideGuard>;
+  /**
+   * The app's instructions (AGENTS.md) as the USER last saved them in
+   * Settings, KEYED PER APP, while that text is not yet applied: the agents
+   * get it at once (the user wrote it), where a change an AI made to the file
+   * waits for the review (app-instructions.ts effectiveAppInstructions).
+   * Dropped at each Apply and Discard. Read/written through
+   * readUserInstructions/writeUserInstructions.
+   */
+  userInstructions?: Record<string, string>;
   /**
    * The app's type-check mode, KEYED PER APP (typecheck-mode.ts): 'never' /
    * 'ask' (default) / 'automatic' - the cadence of the check-and-fix routine
@@ -646,6 +672,75 @@ export function writeDataAccess(
 }
 
 /**
+ * What the outside-text guard keeps for one app across a restart.
+ */
+export interface StoredOutsideGuard {
+  /**
+   * Changes made after an agent read outside text wait for Apply although the
+   * apply mode is "hot": until the user applies or discards them.
+   */
+  hotHeld: boolean;
+  /**
+   * What the terminal agents of this app have read: a session RESUMED from an
+   * agent's own history may hold it again.
+   */
+  terminal: OutsideRead;
+}
+
+/**
+ * This app's stored guard state: anything missing or unknown is "nothing".
+ */
+export function readOutsideGuard(appId: string): StoredOutsideGuard {
+  const stored = readConfig().outsideGuard?.[appId] as Partial<StoredOutsideGuard> | undefined;
+  return { hotHeld: stored?.hotHeld === true, terminal: normalizeRead(stored?.terminal) };
+}
+
+/**
+ * Persist part of it for one app, keeping the rest and the other apps'.
+ * Returns the new value.
+ */
+export function writeOutsideGuard(
+  context: ContextServer,
+  appId: string,
+  patch: Partial<StoredOutsideGuard>,
+): StoredOutsideGuard {
+  const current = readOutsideGuard(appId);
+  const next: StoredOutsideGuard = {
+    hotHeld: (patch.hotHeld ?? current.hotHeld) === true,
+    terminal: normalizeRead(patch.terminal ?? current.terminal),
+  };
+  updateConfig(context, (cfg) => ({
+    outsideGuard: { ...(cfg.outsideGuard ?? {}), [appId]: next },
+  }));
+  return next;
+}
+
+/**
+ * The instructions the user saved in Settings and has not applied yet, or null
+ * (none: the applied AGENTS.md is the one in force).
+ */
+export function readUserInstructions(appId: string): string | null {
+  const text = readConfig().userInstructions?.[appId];
+  return typeof text === 'string' ? text : null;
+}
+
+/**
+ * Keep the text the user just saved (or drop it: null), for one app.
+ */
+export function writeUserInstructions(
+  context: ContextServer,
+  appId: string,
+  text: string | null,
+): void {
+  updateConfig(context, (cfg) => {
+    const all = { ...(cfg.userInstructions ?? {}) };
+    if (text === null) delete all[appId];
+    else all[appId] = text;
+    return { userInstructions: all };
+  });
+}
+
+/**
  * The app's persisted applied baseline oid (the commit the running dist was
  * built from), or null if this app was never applied (first run). Keyed per app
  * so each app on the shared core keeps its own baseline.
@@ -766,6 +861,10 @@ export function forgetAppState(context: ContextServer, appId: string, locationRo
       netUnconfinedApproved: without(cfg.netUnconfinedApproved),
       cloneMeta: without(cfg.cloneMeta),
       linkedFolder: without(cfg.linkedFolder),
+      reproDataCopy: without(cfg.reproDataCopy),
+      dataAccess: without(cfg.dataAccess),
+      outsideGuard: without(cfg.outsideGuard),
+      userInstructions: without(cfg.userInstructions),
       appIdByLocation: bindings,
     };
   });

@@ -35,7 +35,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { isValidCloneSlug } from './app-location';
 import { BACKGROUND_LAUNCH_FLAG } from './launch-mode';
-import { desktopEntryKey, desktopEntryProgram, macLauncherExec } from './launcher-sync';
+import { desktopEntryProgram, macLauncherExec } from './launcher-sync';
+import { desktopEntryKey } from './desktop-entry';
 
 /**
  * The Windows Run key holding the apps' login entries (reg.exe form).

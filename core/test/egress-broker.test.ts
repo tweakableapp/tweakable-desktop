@@ -17,6 +17,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { test } from 'node:test';
 import {
+  HELD_NOTE,
   hostAllowed,
   ipBlocked,
   staticPolicy,
@@ -337,6 +338,76 @@ test('setHosts updates the RUNNING broker allow-list live (a user-added host, no
   // Removal takes effect live too, and junk entries are ignored (fail safe).
   broker.setHosts(['registry.npmjs.org', 42 as unknown as string, '']);
   assert.deepEqual(broker.status().hosts, ['registry.npmjs.org']);
+});
+
+// The outside-text guard (outside-guard.ts): while an agent holds the user's
+// data, an OPEN list is not honoured - the hosts the user listed still are.
+test('heldTo: "Allow all network requests" is suspended while it answers a list, and says why', async (t) => {
+  let heldTo: string[] | null = null;
+  const broker: EgressBroker = await start({
+    scope: { hosts: ['*'], unconfined: false },
+    heldTo: () => heldTo,
+  });
+  t.after(() => broker.close());
+  const probe = (target: string) =>
+    connectProbe({ ...broker.address, token: broker.token, target });
+  const passes = (status: number): boolean => status === 200 || status === 502;
+
+  // Nothing held: every host passes, on any port but the mail ones.
+  assert.deepEqual(broker.status().hosts, ['*']);
+  assert.equal(broker.status().held, false);
+  assert.ok(passes((await probe('example.com:443')).status));
+
+  // Held: only the listed hosts, on 80/443 - and the refusal says why.
+  heldTo = ['registry.npmjs.org', 'docs.example.org', '*', ''];
+  assert.equal(broker.status().held, true);
+  assert.deepEqual(
+    broker.status().hosts,
+    ['registry.npmjs.org', 'docs.example.org'],
+    'the list in force, never an open one',
+  );
+  const refused = await probe('example.com:443');
+  assert.equal(refused.status, 403);
+  assert.equal(refused.reason, `host "example.com" is not on the allow-list${HELD_NOTE}`);
+  assert.ok(passes((await probe('docs.example.org:443')).status), 'a listed host still passes');
+  const port = await probe('docs.example.org:8443');
+  assert.equal(port.status, 403, 'a listed host, but a port only an open list allows');
+  assert.ok(port.reason.endsWith(HELD_NOTE));
+  // What no list allows is refused for its own reason.
+  const mail = await probe('example.com:25');
+  assert.equal(mail.status, 403);
+  assert.ok(!mail.reason.includes('paused'));
+
+  // An empty list holds everything back; the end of the hold opens it again.
+  heldTo = [];
+  assert.equal((await probe('registry.npmjs.org:443')).status, 403);
+  heldTo = null;
+  assert.equal(broker.status().held, false);
+  assert.ok(passes((await probe('example.com:443')).status));
+});
+
+test('heldTo changes nothing for a list that is not open, nor at Unconfined', async (t) => {
+  const listed: EgressBroker = await start({
+    scope: { hosts: ['registry.npmjs.org', 'example.com'], unconfined: false },
+    heldTo: () => ['registry.npmjs.org'],
+  });
+  t.after(() => listed.close());
+  assert.equal(listed.status().held, false);
+  assert.deepEqual(listed.status().hosts, ['registry.npmjs.org', 'example.com']);
+  const r = await connectProbe({
+    ...listed.address,
+    token: listed.token,
+    target: 'example.com:443',
+  });
+  assert.ok(r.status === 200 || r.status === 502, 'the user listed this host: it stays reachable');
+
+  const unconfined: EgressBroker = await start({
+    scope: { hosts: ['*'], unconfined: true },
+    heldTo: () => [],
+  });
+  t.after(() => unconfined.close());
+  assert.equal(unconfined.status().held, false);
+  assert.deepEqual(unconfined.status().hosts, ['*']);
 });
 
 // =============================================================================

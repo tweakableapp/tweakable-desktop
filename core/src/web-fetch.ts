@@ -22,8 +22,9 @@
 //==============================================================================
 
 import { ProxyAgent, fetch as undiciFetch, type Response as UndiciResponse } from 'undici';
-import { hostAllowed } from './egress-broker';
+import { ALLOWED_HOSTS_SETTING, HELD_DATA, hostAllowed } from './egress-broker';
 import { errorText } from './error-text';
+import { outsideBlock } from './outside-text';
 
 /**
  * The broker facts web_fetch needs, fetched fresh per call (the broker is
@@ -57,6 +58,12 @@ export interface WebFetchDeps {
    * Null/absent => skip the pre-check (fall back to the hedged message).
    */
   allowedHosts?: () => string[] | null;
+  /**
+   * "Allow all network requests" is on but suspended (the outside-text guard,
+   * outside-guard.ts: the assistant holds data of the user): a host refused
+   * then gets the reason that is true.
+   */
+  allHeld?: () => boolean;
 }
 
 /**
@@ -265,6 +272,14 @@ export function makeWebFetcher(deps: WebFetchDeps): (input: WebFetchInput) => Pr
     // (Allow all / Unconfined) passes.
     const allow = deps.allowedHosts?.();
     if (Array.isArray(allow) && !hostAllowed(url.hostname, allow)) {
+      if (deps.allHeld?.())
+        return (
+          `web_fetch: blocked - "${url.hostname}" is not on this app's allowed-hosts list, and ` +
+          `"Allow all network requests" is paused while you hold ${HELD_DATA}, so that it ` +
+          `cannot leave. The site was never contacted. Tell the user why it is refused: they ` +
+          `can add "${url.hostname}" under ${ALLOWED_HOSTS_SETTING}, or ask again in a new ` +
+          `conversation. Do not look for another way out.`
+        );
       return (
         `web_fetch: blocked - "${url.hostname}" is not on this app's allowed-hosts list, so the ` +
         `network policy refused the request (the site itself was never contacted). To allow it, ` +
@@ -296,7 +311,18 @@ export function makeWebFetcher(deps: WebFetchDeps): (input: WebFetchInput) => Pr
       const rawText = buf.toString('utf8');
       const text = /html|xml/i.test(ctype) ? htmlToText(rawText) : rawText;
       const bytesNote = truncated ? ` (body truncated at ${MAX_BYTES} bytes)` : '';
-      return `GET ${url.href} [${statusLine(res)}] ${ctype}${bytesNote}\n\n` + present(text, input);
+      // The page is outside text (outside-text.ts): written by whoever runs
+      // the site, or by anyone it publishes (a package's README, a comment).
+      // The status text and the content type are the server's words too.
+      return (
+        `GET ${url.href} [${res.status}]${bytesNote}\n\n` +
+        outsideBlock(
+          `the web (${url.hostname})`,
+          `${statusLine(res)} ${ctype}\n\n${present(text, input)}`,
+          // For the guard (outside-guard.ts): a stranger's text.
+          { guard: { text: true } },
+        )
+      );
     } catch (e) {
       if (ac.signal.aborted) {
         return `web_fetch: timed out after ${TIMEOUT_MS / 1000}s fetching ${url.href}.`;

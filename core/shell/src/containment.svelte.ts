@@ -7,9 +7,19 @@
 // mount and follows the core's pushes.
 //==============================================================================
 
-import type { NetConfinementInfo } from '../../src/shell-bridge';
+import type { NetConfinementInfo, OutsideGuardState } from '../../src/shell-bridge';
 
 export const net = $state({
   // The `run` tool's network-confinement state (null until the first read).
   info: null as NetConfinementInfo | null,
+});
+
+/**
+ * The outside-text guard (core outside-guard.ts): what the agents hold of text
+ * a stranger may have written, and what is held back meanwhile. The titlebar's
+ * mark (Header.svelte) and the banners read it; App.svelte seeds it on mount
+ * and follows the core's pushes.
+ */
+export const outsideGuard = $state({
+  state: null as OutsideGuardState | null,
 });

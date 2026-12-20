@@ -52,13 +52,13 @@ import {
 import { linuxSchemeMimeType } from './file-associations';
 import { KIT_SLUG, CORE_MAJOR } from './kit-identity';
 import {
-  desktopEntryKey,
   desktopEntryProgram,
   isCoreWindowEntry,
   isIdentityLauncherFor,
   isWindowEntryFor,
   parseMacLauncherPlist,
 } from './launcher-sync';
+import { desktopEntryKey } from './desktop-entry';
 import { readWindowsOpenWithState } from './open-with-register';
 import { openWithLinkProgId, openWithProgId, recordedOpenWithUrlSchemes } from './open-with-win';
 import { session } from './session-state';
