@@ -28,6 +28,7 @@ import {
   poll,
   closeCore,
   chooseAiProvider,
+  optionValues,
 } from './core-harness';
 import { tweakableDataRoot } from '../../src/app-location';
 import {
@@ -136,8 +137,6 @@ while read line; do exit "$line"; done
       sel
         .locator('option')
         .evaluateAll((os) => os.map((o) => (o as HTMLOptionElement).text.trim()));
-    const optionValues = (sel: typeof modelSelect) =>
-      sel.locator('option').evaluateAll((os) => os.map((o) => (o as HTMLOptionElement).value));
 
     // Codex's listed models in its order (the hidden one left out), between its
     // default and "Other"; the default (no model) is selected, and the

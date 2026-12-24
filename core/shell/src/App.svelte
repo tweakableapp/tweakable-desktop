@@ -31,7 +31,7 @@
     TERMINAL_AGENT_FACTS,
     TERMINAL_AGENTS,
   } from './ai-text';
-  import { antigravityChoiceDefaults, grokChoiceDefaults } from './agentModels';
+  import { terminalChoiceDefaults } from './agentModels';
   import ClaudeAdminDialog from './ClaudeAdminDialog.svelte';
   import Settings from './Settings.svelte';
   import ChatSettings from './ChatSettings.svelte';
@@ -1550,6 +1550,7 @@
   const connectClaudeCode = $derived(ai.terminalAvailable && !!ai.statuses['claude-code']?.supported);
   const connectGrok = $derived(ai.terminalAvailable && !!ai.statuses['grok-build']?.supported);
   const connectAntigravity = $derived(ai.terminalAvailable && !!ai.statuses.antigravity?.supported);
+  const connectVibe = $derived(ai.terminalAvailable && !!ai.statuses.vibe?.supported);
 
   /**
    * Choosing an AI anywhere (Settings > AI too, not only on that screen) ends a
@@ -1574,26 +1575,22 @@
 
   /**
    * A terminal path was picked: OpenAI's Codex (a ChatGPT account), xAI's Grok
-   * Build (an X Subscription plan), Google's Antigravity (a Google account) or
-   * Claude Code (a Claude plan, Pro). The panel then shows that terminal,
-   * which runs its own sign-in.
+   * Build (an X Subscription plan), Google's Antigravity (a Google account),
+   * Mistral Vibe (a Mistral account) or Claude Code (a Claude plan, Pro). The
+   * panel then shows that terminal, which runs its own sign-in.
    */
   async function connectPickTerminal(agent: TerminalAgent) {
     if (agent === 'claude-code' && !(await claudeAdminFirst(() => connectPickTerminal(agent)))) {
       return;
     }
-    // Grok Build and Antigravity start on their own default model (Settings
-    // > AI setBilling says why).
+    // Grok Build, Antigravity and Mistral Vibe start on their own default
+    // model (Settings > AI setBilling says why).
     await saveConfig(
       context,
       {
         provider: TERMINAL_AGENT_FACTS[agent].provider,
         billing: agent,
-        ...(agent === 'grok-build'
-          ? grokChoiceDefaults(panel.config?.effort)
-          : agent === 'antigravity'
-            ? antigravityChoiceDefaults(panel.config?.effort)
-            : {}),
+        ...terminalChoiceDefaults(agent, panel.config?.effort),
       },
       false,
     );
@@ -1824,6 +1821,7 @@
     claudeCodeAvailable={connectClaudeCode}
     grokAvailable={connectGrok}
     antigravityAvailable={connectAntigravity}
+    vibeAvailable={connectVibe}
     onPickTerminal={connectPickTerminal}
     onConnected={connectDone}
     onOpenSettings={connectOpenSettings}
@@ -1851,9 +1849,9 @@
 
 {#if ai.terminalMode}
   <!-- Remounted when the agent changes (Claude Code, Codex, Grok Build,
-       Antigravity): a fresh panel for the other agent. Kept mounted (the
-       session survives) but hidden while the "Connect an AI" screen is open
-       over it. -->
+       Antigravity, Mistral Vibe): a fresh panel for the other agent. Kept
+       mounted (the session survives) but hidden while the "Connect an AI"
+       screen is open over it. -->
   <div class="a-term-slot" class:a-off={connectShown}>
     {#key ai.terminalAgent}
       <TerminalPanel
@@ -2010,6 +2008,7 @@
     terminalAvailable={ai.terminalAvailable}
     grokAvailable={connectGrok}
     antigravityAvailable={connectAntigravity}
+    vibeAvailable={connectVibe}
     onserial={() => {
       proDialog = null;
       selectSection('license');

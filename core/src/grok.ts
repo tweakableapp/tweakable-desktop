@@ -47,6 +47,7 @@ import {
 } from './agent-cli';
 import { stripTerminalEscapes } from './agent-prompts';
 import { hookExecCommand } from './agent-hooks';
+import { executableMagicOk, isAgentReleaseVersion } from './agent-download';
 import type { NodeInvocation } from './node-runtime';
 import { writeFileBelow } from './atomic-file';
 
@@ -79,7 +80,7 @@ export const GROK_PIN_SHA256: Readonly<Record<string, string>> = {
  * carries a suffix; alpha / enterprise builds are not followed).
  */
 export function isGrokVersion(v: unknown): v is string {
-  return typeof v === 'string' && /^\d{1,4}\.\d{1,4}\.\d{1,6}$/.test(v);
+  return isAgentReleaseVersion(v);
 }
 
 export interface GrokPaths {
@@ -143,13 +144,12 @@ export function grokPlatform(platform: string, arch: string): GrokPlatform | nul
 }
 
 /**
- * The platforms the core OFFERS Grok on: where its cage launch is built (build
- * plan steps 3, 4 and 5).
+ * The platforms the core OFFERS Grok on: where its cage launch is built.
  */
 export const GROK_PLATFORMS: readonly NodeJS.Platform[] = ['linux', 'darwin', 'win32'];
 
 /**
- * This machine's build, or null where the core does not offer Grok (yet).
+ * This machine's build, or null where the core does not offer Grok.
  */
 export function currentGrokPlatform(
   platform: string = process.platform,
@@ -218,10 +218,7 @@ export function grokPinnedSha256(version: string, plat: GrokPlatform): string | 
  * or a truncated file is refused before anything else looks at it.
  */
 export function grokBinaryMagicOk(plat: GrokPlatform, head: Uint8Array): boolean {
-  const starts = (...bytes: number[]) => bytes.every((b, i) => head[i] === b);
-  if (plat.os === 'linux') return starts(0x7f, 0x45, 0x4c, 0x46);
-  if (plat.os === 'macos') return starts(0xcf, 0xfa, 0xed, 0xfe) || starts(0xca, 0xfe, 0xba, 0xbe);
-  return starts(0x4d, 0x5a);
+  return executableMagicOk(plat.os, head);
 }
 
 /**

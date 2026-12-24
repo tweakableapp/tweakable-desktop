@@ -229,6 +229,7 @@ export function coreLaunchEnv(
   env.TWEAKABLE_CODEX_UPDATES = 'off';
   env.TWEAKABLE_GROK_UPDATES = 'off';
   env.TWEAKABLE_ANTIGRAVITY_UPDATES = 'off';
+  env.TWEAKABLE_VIBE_UPDATES = 'off';
   // The core forwards its own process.env to the app it spawns, so this
   // test-only var reaches the app's debug wrapper (enableAppDebugEntry). The
   // core itself never reads it - only the app opens a CDP port, so there is no
@@ -953,6 +954,15 @@ export async function typeInTerminal(assistant: Page, line: string): Promise<voi
  */
 export function terminalReady(assistant: Page, ready: boolean): Locator {
   return assistant.locator(`.a-term[data-ready="${ready}"]`);
+}
+
+/**
+ * The values of a <select>'s options, in their order.
+ */
+export function optionValues(select: Locator): Promise<string[]> {
+  return select
+    .locator('option')
+    .evaluateAll((os) => os.map((o) => (o as HTMLOptionElement).value));
 }
 
 /**

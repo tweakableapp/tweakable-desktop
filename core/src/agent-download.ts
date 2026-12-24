@@ -2,12 +2,14 @@
 // Copyright (c) Tweakable - https://tweakable.app/license
 //==============================================================================
 // agent-download.ts - the download of an agent CLI that is not an npm package
-// (Grok Build, Antigravity): one file fetched into the install's staging
-// folder, hashed as it streams, its first bytes kept for the kind-of-file
-// check, its size capped, a stall aborting it, progress in tenths for the
-// panel's consent card. What each agent does with the result (the pinned
-// checksum, the file type, unpacking, the code signature) stays in its own
-// installer (grok-install.ts, antigravity-install.ts).
+// (Grok Build, Antigravity, Mistral Vibe): one file fetched into the install's
+// staging folder, hashed as it streams, its first bytes kept for the
+// kind-of-file check, its size capped, a stall aborting it, progress in tenths
+// for the panel's consent card. Also the checks every such install shares: a
+// version's form, a checksum's form, an executable's first bytes. What each
+// agent does with the result (the pinned checksum, the file type, unpacking,
+// the code signature) stays in its own installer (grok-install.ts,
+// antigravity-install.ts, vibe-install.ts).
 //==============================================================================
 
 import crypto from 'node:crypto';
@@ -27,6 +29,41 @@ export const DOWNLOAD_STALL_MS = 60_000;
  * most four: ELF, Mach-O, MZ, gzip).
  */
 const HEAD_BYTES = 4;
+
+/**
+ * A version of such an agent as the core installs it: X.Y.Z, no suffix (Grok
+ * Build's `stable` pointer, Antigravity's manifest, Vibe's release tags
+ * without their `v`).
+ */
+export function isAgentReleaseVersion(v: unknown): v is string {
+  return typeof v === 'string' && /^\d{1,4}\.\d{1,4}\.\d{1,6}$/.test(v);
+}
+
+/**
+ * Whether `s` is a SHA-512 checksum in lower-case hex (128 digits).
+ */
+export function isSha512Hex(s: string): boolean {
+  return /^[0-9a-f]{128}$/.test(s);
+}
+
+/**
+ * Whether `s` is a SHA-256 checksum in lower-case hex (64 digits).
+ */
+export function isSha256Hex(s: string): boolean {
+  return /^[0-9a-f]{64}$/.test(s);
+}
+
+/**
+ * Whether a program's first bytes (at most HEAD_BYTES are needed) are an
+ * executable for `os` (pure): ELF (Linux), Mach-O 64-bit or universal
+ * (macOS), PE "MZ" (Windows). An error page or a truncated file fails.
+ */
+export function executableMagicOk(os: 'linux' | 'macos' | 'windows', head: Uint8Array): boolean {
+  const starts = (...bytes: number[]) => bytes.every((b, i) => head[i] === b);
+  if (os === 'linux') return starts(0x7f, 0x45, 0x4c, 0x46);
+  if (os === 'macos') return starts(0xcf, 0xfa, 0xed, 0xfe) || starts(0xca, 0xfe, 0xba, 0xbe);
+  return starts(0x4d, 0x5a);
+}
 
 /**
  * `bytes` in whole MB, for the progress lines.

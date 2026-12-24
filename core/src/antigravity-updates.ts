@@ -30,14 +30,11 @@
 //     starts empty.
 //
 // The record lives beside the shared update state, in
-// <dataRoot>/tools/antigravity/channel.json - its own file, so an older core
-// that rewrites state.json (keeping only the fields it knows) never drops it.
+// <dataRoot>/tools/antigravity/channel.json (agent-updates.ts CHANNEL_FILE).
 // Electron-free; terminal-agents.ts drives it.
 //==============================================================================
 
-import fs from 'node:fs';
-import path from 'node:path';
-import { writeFileAtomic } from './atomic-file';
+import { CHANNEL_FILE, readChannelFile, writeChannelFile } from './agent-updates';
 import { compareVersions } from './version-compare';
 import {
   ANTIGRAVITY_PIN,
@@ -57,7 +54,7 @@ import {
  */
 export const ANTIGRAVITY_SOAK_MS = 7 * 24 * 60 * 60 * 1000;
 
-export const ANTIGRAVITY_CHANNEL_FILE = 'channel.json';
+export const ANTIGRAVITY_CHANNEL_FILE = CHANNEL_FILE;
 
 /**
  * A manifest is a few hundred bytes; a longer answer is not one.
@@ -167,17 +164,10 @@ export function antigravityChannelDownload(
  */
 export function readAntigravityChannel(toolsDir: string): AntigravityChannelRecord {
   const r = emptyAntigravityChannel();
-  let raw: Record<string, unknown>;
-  try {
-    raw = JSON.parse(
-      fs.readFileSync(path.join(toolsDir, ANTIGRAVITY_CHANNEL_FILE), 'utf8'),
-    ) as Record<string, unknown>;
-  } catch {
-    return r;
-  }
-  if (!raw || typeof raw !== 'object') return r;
-  if (typeof raw.build !== 'string' || !Object.hasOwn(ANTIGRAVITY_PIN, raw.build)) return r;
-  r.build = raw.build as AntigravityManifestName;
+  const file = readChannelFile(toolsDir, ANTIGRAVITY_PIN);
+  if (!file) return r;
+  const { raw } = file;
+  r.build = file.build;
   r.soaked = asAntigravityManifest(raw.soaked);
   const seen = asAntigravityManifest(raw.seen);
   if (seen && typeof raw.since === 'string' && Number.isFinite(Date.parse(raw.since))) {
@@ -188,8 +178,7 @@ export function readAntigravityChannel(toolsDir: string): AntigravityChannelReco
 }
 
 export function writeAntigravityChannel(toolsDir: string, record: AntigravityChannelRecord): void {
-  fs.mkdirSync(toolsDir, { recursive: true });
-  writeFileAtomic(path.join(toolsDir, ANTIGRAVITY_CHANNEL_FILE), JSON.stringify(record, null, 2));
+  writeChannelFile(toolsDir, record);
 }
 
 /**

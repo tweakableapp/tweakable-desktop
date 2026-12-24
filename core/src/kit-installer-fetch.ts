@@ -22,7 +22,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { verifyCanonicalSignature, type VerifyFailureReason } from './artifact-verifier';
-import { DOWNLOAD_STALL_MS, downloadFile } from './agent-download';
+import { DOWNLOAD_STALL_MS, downloadFile, isSha256Hex } from './agent-download';
 import { errorText } from './error-text';
 import {
   buildKitArtifactManifest,
@@ -175,7 +175,7 @@ function checkedInfo(
     typeof version !== 'string' ||
     !/^\d+\.\d+\.\d+$/.test(version) ||
     typeof sha256 !== 'string' ||
-    !/^[0-9a-f]{64}$/.test(sha256) ||
+    !isSha256Hex(sha256) ||
     typeof size !== 'number' ||
     !Number.isSafeInteger(size) ||
     size <= 0 ||

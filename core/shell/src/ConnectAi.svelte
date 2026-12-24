@@ -7,7 +7,7 @@
   // assistant panel while no AI was ever chosen (App.svelte connectShown; also
   // opened from the setup banner and Settings > AI).
   // Connecting an AI is the hardest step for a non-technical user, so instead
-  // of the full Settings > AI page it offers up to five paths in a fixed order,
+  // of the full Settings > AI page it offers up to six paths in a fixed order,
   // each opening its few steps here:
   //   1. a Claude subscription through the Claude Code terminal - recommended,
   //      a free trial on each computer, then Tweakable Pro;
@@ -19,7 +19,11 @@
   //      Google account, no Tweakable Pro needed; shown only where the core
   //      offers that terminal (antigravity.ts ANTIGRAVITY_PLATFORMS) and it is
   //      not the free start;
-  //   5. a FREE start (ai.svelte.ts freeStartKind): a ChatGPT account through
+  //   5. a Mistral account through the Mistral Vibe terminal - free with any
+  //      Mistral account (limited use; a Vibe Pro or Team plan gives more), no
+  //      Tweakable Pro needed; shown only where the core offers that terminal
+  //      (vibe.ts VIBE_PLATFORMS);
+  //   6. a FREE start (ai.svelte.ts freeStartKind): a ChatGPT account through
   //      the Codex terminal where the core offers Codex (Linux, macOS), else
   //      the Google account of path 4 (Windows - Codex cannot start in its
   //      cage yet: one card, tagged Free), else a free Google Gemini key.
@@ -35,7 +39,7 @@
   import type { FreeStartKind } from './ai.svelte';
   import type { AssistantPublicConfig, TerminalAgent } from '../../src/shell-bridge';
 
-  type Path = 'subscription' | 'claude-key' | 'grok' | 'google' | 'free';
+  type Path = 'subscription' | 'claude-key' | 'grok' | 'google' | 'mistral' | 'free';
 
   let {
     config,
@@ -43,6 +47,7 @@
     claudeCodeAvailable,
     grokAvailable,
     antigravityAvailable,
+    vibeAvailable,
     onPickTerminal,
     onConnected,
     onOpenSettings,
@@ -68,6 +73,11 @@
      * not shown).
      */
     antigravityAvailable: boolean;
+    /**
+     * Whether this core offers the Mistral Vibe terminal here (else its path
+     * is not shown).
+     */
+    vibeAvailable: boolean;
     onPickTerminal: (agent: TerminalAgent) => void;
     onConnected: () => void;
     onOpenSettings: (section: 'ai' | 'license') => void;
@@ -400,7 +410,47 @@
       </li>
     {/if}
 
-    <!-- 5. The free start (ai.svelte.ts freeStartKind): a ChatGPT account
+    <!-- 5. A Mistral account (Mistral Vibe terminal): free in Tweakable and
+            free at Mistral, with limited use; only where the core offers
+            it. -->
+    {#if vibeAvailable}
+      <li class="cx-path" data-path="mistral">
+        <button
+          class="cx-card"
+          type="button"
+          aria-expanded={open === 'mistral'}
+          onclick={() => toggle('mistral')}>
+          <span class="cx-tags">
+            <span class="cx-tag cx-tag-plain">{context.t('No Pro needed', 'Sans Pro')}</span>
+          </span>
+          <span class="cx-title">{context.t('A Mistral account', 'Un compte Mistral')}</span>
+          <span class="cx-text">
+            {context.t(
+              'Free with any Mistral account, with limited use; a Vibe Pro or Team plan allows more: no key, no credit to buy.',
+              'Gratuit avec tout compte Mistral, avec un usage limité ; un forfait Vibe Pro ou Team en permet davantage : ni clé, ni crédit à acheter.',
+            )}
+          </span>
+          {@render arrow('mistral')}
+        </button>
+        {#if open === 'mistral'}
+          <div class="cx-steps">
+            <p>
+              {context.t(
+                "The Assistant runs Mistral Vibe, Mistral's own program. You sign in with your Mistral account by confirming a code in your browser.",
+                "L'Assistant exécute Mistral Vibe, le programme de Mistral. Vous vous connectez avec votre compte Mistral en confirmant un code dans votre navigateur.",
+              )}
+            </p>
+            <div class="cx-row">
+              <button class="a-btn" type="button" onclick={() => onPickTerminal('vibe')}>
+                {context.t('Use my Mistral account', 'Utiliser mon compte Mistral')}
+              </button>
+            </div>
+          </div>
+        {/if}
+      </li>
+    {/if}
+
+    <!-- 6. The free start (ai.svelte.ts freeStartKind): a ChatGPT account
             (Codex terminal) where the core offers Codex, else the Google
             account of card 4 (Antigravity terminal), else a free Gemini
             key. -->

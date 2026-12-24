@@ -36,7 +36,7 @@ import {
 import { posixQuote } from '../src/agent-hooks.ts';
 import type { KitInstallerInfo } from '../src/kit-installer-fetch.ts';
 import { singleLineText } from '../src/launcher-sync.ts';
-import { readZip } from './zip-reader.ts';
+import { readZip } from './zip-readback.ts';
 import { buildKitArtifactManifest } from '../src/signing-manifest.ts';
 
 /**

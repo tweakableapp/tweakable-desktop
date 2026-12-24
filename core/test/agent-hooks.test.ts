@@ -41,7 +41,7 @@ import {
   claudeHookSettings,
 } from '../src/claude-code.ts';
 import { CAGED_REALPATH_FLAGS } from '../src/node-runtime.ts';
-import { plainProgram } from './helpers.ts';
+import { plainProgram, runHookProgram } from './helpers.ts';
 
 const HOOK_PROGRAM = plainProgram('claude-hook');
 const unix = process.platform !== 'win32';
@@ -49,27 +49,8 @@ const unix = process.platform !== 'win32';
 /**
  * Run the hook program the way Claude Code does: hook JSON on stdin, our env.
  */
-function runHook(
-  env: Record<string, string>,
-  stdin: string,
-  args: string[] = [],
-): Promise<{ code: number | null; stdout: string; ms: number }> {
-  const started = Date.now();
-  return new Promise((resolve) => {
-    const child = spawn(
-      process.execPath,
-      ['--disable-warning=MODULE_TYPELESS_PACKAGE_JSON', HOOK_PROGRAM, ...args],
-      {
-        env: { PATH: process.env.PATH ?? '', ...env },
-        stdio: ['pipe', 'pipe', 'inherit'],
-      },
-    );
-    let stdout = '';
-    child.stdout.on('data', (b: Buffer) => (stdout += b.toString()));
-    child.on('close', (code) => resolve({ code, stdout, ms: Date.now() - started }));
-    child.stdin.end(stdin);
-  });
-}
+const runHook = (env: Record<string, string>, stdin: string, args: string[] = []) =>
+  runHookProgram(HOOK_PROGRAM, args, env, stdin);
 
 const hookInput = (event: string) =>
   JSON.stringify({ session_id: 's1', cwd: '/x', hook_event_name: event, prompt: 'make it green' });

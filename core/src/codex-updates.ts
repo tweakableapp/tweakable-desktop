@@ -16,7 +16,7 @@
 //==============================================================================
 
 import { CODEX_PACKAGE } from './codex';
-import { isVersion } from './agent-updates';
+import { isVersion, soakedRelease } from './agent-updates';
 import { compareVersions } from './version-compare';
 
 export const CODEX_PACKUMENT_URL = `https://registry.npmjs.org/${CODEX_PACKAGE}`;
@@ -57,12 +57,8 @@ export function codexChannelVersion(doc: CodexPackument, now: number): string | 
       !versions[v]?.deprecated &&
       compareVersions(v, latest) <= 0,
   );
-  const line = (v: string) => v.split('.').slice(0, 2).join('.');
-  const replaced = (v: string) =>
-    releases.some((o) => line(o) === line(v) && compareVersions(o, v) > 0);
-  const soaked = releases.filter((v) => now - published(v)! >= CODEX_SOAK_MS && !replaced(v));
-  if (!soaked.length) return null;
-  return soaked.reduce((a, b) => (compareVersions(a, b) >= 0 ? a : b));
+  const items = releases.map((version) => ({ version, at: published(version) }));
+  return soakedRelease(items, now, CODEX_SOAK_MS)?.version ?? null;
 }
 
 /**

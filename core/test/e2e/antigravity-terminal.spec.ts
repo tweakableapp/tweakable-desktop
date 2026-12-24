@@ -54,7 +54,7 @@
 // there becomes a pending change.
 //==============================================================================
 
-import { test, expect, type ElectronApplication, type Browser, type Page } from '@playwright/test';
+import { test, expect, type ElectronApplication, type Browser } from '@playwright/test';
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -77,6 +77,7 @@ import {
   openAssistant,
   showAiSettings,
   expectAgentNetns,
+  optionValues,
 } from './core-harness';
 import { GEMINI_DEFAULT_MODEL } from '../../src/model-factory';
 import {
@@ -106,6 +107,7 @@ import {
   currentAntigravityPlatform,
 } from '../../src/antigravity';
 import { SIGN_IN_OPEN_INTERVAL_MS } from '../../src/agent-cli';
+import { currentVibePlatform } from '../../src/vibe';
 import {
   mac,
   win,
@@ -121,35 +123,33 @@ import {
   signInFakeHome,
 } from './fakes/antigravity-fake';
 
-const optionValues = (select: ReturnType<Page['locator']>) =>
-  select.locator('option').evaluateAll((os) => os.map((o) => (o as HTMLOptionElement).value));
-
 const ANTIGRAVITY_RADIO = 'Antigravity terminal (allow Google account)';
 
 test('Antigravity terminal: Settings > AI > Google runs Antigravity caged in the app folder', async () => {
   test.skip(!currentAntigravityPlatform(), 'Antigravity is not offered on this system');
   test.setTimeout(180_000);
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tw-agy-e2e-'));
-  // Where the core (HOME=home) installs Antigravity + keeps its home.
-  const ax = antigravityPaths(coreDataRoot(home));
-  const rec = (name: string) => path.join(ax.homeDir, 'fake', name);
-  const debugPort = await freePort();
-  // Overrides a user may have in their shell: none may reach Antigravity
-  // (antigravity.ts isAntigravityOverrideEnv - an API key would bill it
-  // instead of the account, a base URL would send the model traffic away).
-  const app: ElectronApplication = await launchCore(home, {
-    debugPort,
-    env: {
-      GEMINI_API_KEY: 'gemini-from-the-shell',
-      GOOGLE_GEMINI_BASE_URL: 'http://127.0.0.1:9',
-      AGY_ADC_AUTH: '1',
-      ANTIGRAVITY_FAKE_OVERRIDE: 'x',
-    },
-  });
-  const { sawMarker, dump } = collectOutput(app);
+  let launched: ElectronApplication | null = null;
   let appBrowser: Browser | null = null;
-
   try {
+    // Where the core (HOME=home) installs Antigravity + keeps its home.
+    const ax = antigravityPaths(coreDataRoot(home));
+    const rec = (name: string) => path.join(ax.homeDir, 'fake', name);
+    const debugPort = await freePort();
+    // Overrides a user may have in their shell: none may reach Antigravity
+    // (antigravity.ts isAntigravityOverrideEnv - an API key would bill it
+    // instead of the account, a base URL would send the model traffic away).
+    const app = (launched = await launchCore(home, {
+      debugPort,
+      env: {
+        GEMINI_API_KEY: 'gemini-from-the-shell',
+        GOOGLE_GEMINI_BASE_URL: 'http://127.0.0.1:9',
+        AGY_ADC_AUTH: '1',
+        ANTIGRAVITY_FAKE_OVERRIDE: 'x',
+      },
+    }));
+    const { sawMarker, dump } = collectOutput(app);
+
     expect(await sawMarker('[app] window shown', 90_000), dump()).toBe(true);
     const ui = await openAssistant(app, debugPort);
     appBrowser = ui.browser;
@@ -219,9 +219,10 @@ test('Antigravity terminal: Settings > AI > Google runs Antigravity caged in the
     );
     await expect(versionNote).toContainText('Automatic checks are off');
     // The guided setup counts its card too (Windows: it is the free-start
-    // card there, so one card fewer - ai.svelte.ts freeStartKind).
+    // card there, so one card fewer - ai.svelte.ts freeStartKind; where the
+    // core offers the Mistral Vibe terminal, its card is one more).
     await expect(settings.locator('.a-guided')).toContainText(
-      `${win ? 'four' : 'five'} simple ways`,
+      `${win ? (currentVibePlatform() ? 'five' : 'four') : currentVibePlatform() ? 'six' : 'five'} simple ways`,
     );
     await assistant.getByRole('button', { name: 'Close settings' }).click();
     await expect(settings).toBeHidden();
@@ -630,7 +631,7 @@ test('Antigravity terminal: Settings > AI > Google runs Antigravity caged in the
     expect(resumed).not.toContain('--model');
   } finally {
     await appBrowser?.close().catch(() => {});
-    await closeCore(app);
+    if (launched) await closeCore(launched);
     fs.rmSync(ESCAPE_FILE, { force: true });
     await removeHome(home);
   }
@@ -640,17 +641,18 @@ test('Antigravity terminal: the Google account card, then the account’s models
   test.skip(!currentAntigravityPlatform(), 'Antigravity is not offered on this system');
   test.setTimeout(150_000);
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tw-agy-models-e2e-'));
-  const ax = antigravityPaths(coreDataRoot(home));
-  const rec = (name: string) => path.join(ax.homeDir, 'fake', name);
-  // Installed and signed in before the start: Settings reads its model list.
-  installFakeAntigravity(ax.installDir);
-  signInFakeHome(ax.homeDir);
-  const debugPort = await freePort();
-  const app: ElectronApplication = await launchCore(home, { debugPort });
-  const { sawMarker, dump } = collectOutput(app);
+  let launched: ElectronApplication | null = null;
   let appBrowser: Browser | null = null;
-
   try {
+    const ax = antigravityPaths(coreDataRoot(home));
+    const rec = (name: string) => path.join(ax.homeDir, 'fake', name);
+    // Installed and signed in before the start: Settings reads its model list.
+    installFakeAntigravity(ax.installDir);
+    signInFakeHome(ax.homeDir);
+    const debugPort = await freePort();
+    const app = (launched = await launchCore(home, { debugPort }));
+    const { sawMarker, dump } = collectOutput(app);
+
     expect(await sawMarker('[app] window shown', 90_000), dump()).toBe(true);
     const ui = await openAssistant(app, debugPort);
     appBrowser = ui.browser;
@@ -897,7 +899,7 @@ test('Antigravity terminal: the Google account card, then the account’s models
     expect((await getConfig()).model).toBe('');
   } finally {
     await appBrowser?.close().catch(() => {});
-    await closeCore(app);
+    if (launched) await closeCore(launched);
     await removeHome(home);
   }
 });

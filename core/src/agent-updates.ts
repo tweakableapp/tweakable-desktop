@@ -72,7 +72,7 @@ const VERSION_RE = /^\d{1,6}\.\d{1,6}\.\d{1,6}$/;
  * Run an agent's first install (the terminal panel's consent card), then tell
  * the assistant panel the agent changed - once it succeeded - so Settings reads
  * its status again (the version note, Grok's model list). Without it, Settings
- * said "Not installed yet" until a restart (measured, Grok T7). A failed or
+ * says "Not installed yet" until a restart (measured with Grok). A failed or
  * thrown install notifies nothing.
  */
 export async function installThenNotify<R extends { ok: boolean }>(
@@ -281,6 +281,64 @@ export function dueForCheck(state: AgentUpdateState, now: number): boolean {
   if (!state.lastCheckAt) return true;
   const last = Date.parse(state.lastCheckAt);
   return !Number.isFinite(last) || now - last >= CHECK_INTERVAL_MS || now < last;
+}
+
+/**
+ * The release a "newest soaked" channel adopts at `now` (pure; Codex's and
+ * Mistral Vibe's rule): the NEWEST of `items` out for at least `soakMs` that
+ * no later patch of its own x.y line replaced (a quick follow-up patch means
+ * the release had a problem: the patch must age itself). An item with no time
+ * (`at` null) is never adopted but still replaces the older patches of its
+ * line. Null when none qualifies.
+ */
+export function soakedRelease<T extends { version: string; at: number | null }>(
+  items: readonly T[],
+  now: number,
+  soakMs: number,
+): T | null {
+  const line = (v: string) => v.split('.').slice(0, 2).join('.');
+  const replaced = (v: string) =>
+    items.some((o) => line(o.version) === line(v) && compareVersions(o.version, v) > 0);
+  const soaked = items.filter((i) => i.at !== null && now - i.at >= soakMs && !replaced(i.version));
+  if (!soaked.length) return null;
+  return soaked.reduce((a, b) => (compareVersions(a.version, b.version) >= 0 ? a : b));
+}
+
+/**
+ * The file of an agent's own channel record beside its update state (the
+ * downloads a release state.json cannot hold - Antigravity, Mistral Vibe): its
+ * own file, so an older core that rewrites state.json (keeping only the
+ * fields it knows) never drops it.
+ */
+export const CHANNEL_FILE = 'channel.json';
+
+/**
+ * The channel record's JSON object and its `build` (one of `builds`' keys), or
+ * null when the file is missing or unreadable, not an object, or of no known
+ * build - the caller then starts from an empty record. Its other fields are
+ * the caller's to check.
+ */
+export function readChannelFile<B extends string>(
+  toolsDir: string,
+  builds: Readonly<Record<B, unknown>>,
+): { build: B; raw: Record<string, unknown> } | null {
+  let raw: Record<string, unknown>;
+  try {
+    raw = JSON.parse(fs.readFileSync(path.join(toolsDir, CHANNEL_FILE), 'utf8')) as Record<
+      string,
+      unknown
+    >;
+  } catch {
+    return null;
+  }
+  if (!raw || typeof raw !== 'object') return null;
+  if (typeof raw.build !== 'string' || !Object.hasOwn(builds, raw.build)) return null;
+  return { build: raw.build as B, raw };
+}
+
+export function writeChannelFile(toolsDir: string, record: unknown): void {
+  fs.mkdirSync(toolsDir, { recursive: true });
+  writeFileAtomic(path.join(toolsDir, CHANNEL_FILE), JSON.stringify(record, null, 2));
 }
 
 /**

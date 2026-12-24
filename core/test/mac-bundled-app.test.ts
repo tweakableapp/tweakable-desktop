@@ -27,7 +27,7 @@ import {
   type PathFacts,
 } from '../src/mac-bundled-app.ts';
 import { writeKitBundle } from '../src/kit-bundle.ts';
-import { readZip } from './zip-reader.ts';
+import { readZip } from './zip-readback.ts';
 import { TARGET, installerBytes, signedInfo } from './kit-installer-fixture.ts';
 
 const KIT = 'tweakable-desktop';

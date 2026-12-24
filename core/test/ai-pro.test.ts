@@ -34,6 +34,12 @@ test('free without Pro: OpenAI (key or Codex), Claude with an API key, Google Ge
   // The Antigravity terminal (a Google account) is free, like Codex's.
   assert.equal(aiChoiceNeedsPro('google', 'antigravity'), false);
   assert.equal(aiChoiceProFeature('google', 'antigravity'), null);
+  // The Vibe terminal (a Mistral account) is free; Mistral's API key stays
+  // Pro, and 'vibe' frees only Mistral.
+  assert.equal(aiChoiceNeedsPro('mistral', 'vibe'), false);
+  assert.equal(aiChoiceProFeature('mistral', 'vibe'), null);
+  assert.equal(aiChoiceProFeature('mistral', 'key'), 'ai');
+  assert.equal(aiChoiceProFeature('ollama', 'vibe'), 'ai');
 });
 
 test('Pro: the Claude Code terminal, as its own feature (`claudeCode`, the one with a trial)', () => {
@@ -60,6 +66,7 @@ test('usable: free always; `ai` with Pro only; the Claude Code terminal with Pro
     ['google', 'key'],
     ['xai', 'grok-build'],
     ['google', 'antigravity'],
+    ['mistral', 'vibe'],
   ]) {
     assert.equal(aiChoiceUsable(p, b, access(false, over)), true, `${p}/${b}`);
   }
@@ -113,4 +120,5 @@ test('the `ai` Pro feature exists, and the settings message names the free optio
   assert.match(msg, /Tweakable Pro/);
   assert.match(msg, /OpenAI/);
   assert.match(msg, /Gemini/);
+  assert.match(msg, /Mistral Vibe terminal/);
 });

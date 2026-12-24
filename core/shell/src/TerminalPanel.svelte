@@ -5,21 +5,21 @@
   //============================================================================
   // The embedded agent terminal: an xterm.js view of a pty the core hosts
   // (terminal-preview.ts), in the app's work tree - how the user's own Claude,
-  // ChatGPT or X Subscription plan, or their Google account, drives the
-  // assistant. It runs a coding-agent CLI and nothing else (never a plain
+  // ChatGPT or X Subscription plan, or their Google or Mistral account, drives
+  // the assistant. It runs a coding-agent CLI and nothing else (never a plain
   // shell): Anthropic's unmodified Claude Code, OpenAI's unmodified Codex,
-  // xAI's unmodified Grok Build or Google's unmodified Antigravity (`agent` -
-  // a private copy the core installs on first use, after the consent card
-  // below - claude-code.ts, codex.ts, grok.ts, antigravity.ts). Caged; the
-  // Unconfined level (or a dev launch on a platform without a cage) runs it
-  // uncaged, which the panel then warns about.
+  // xAI's unmodified Grok Build, Google's unmodified Antigravity or Mistral's
+  // unmodified Vibe (`agent` - a private copy the core installs on first use,
+  // after the consent card below - claude-code.ts, codex.ts, grok.ts,
+  // antigravity.ts, vibe.ts). Caged; the Unconfined level (or a dev launch on a
+  // platform without a cage) runs it uncaged, which the panel then warns about.
   // Only bytes cross the shell bridge; the renderer stays caged.
   //
   // Shown while Settings > AI has "Claude Code terminal", "Codex terminal",
-  // "Grok Build terminal" or "Antigravity terminal" selected (ai.svelte.ts
-  // terminalMode) - it replaces the chat until the user picks another option
-  // there; unmounting it stops the agent (App.svelte remounts it when the
-  // agent changes).
+  // "Grok Build terminal", "Antigravity terminal" or "Mistral Vibe terminal"
+  // selected (ai.svelte.ts terminalMode) - it replaces the chat until the user
+  // picks another option there; unmounting it stops the agent (App.svelte
+  // remounts it when the agent changes).
   // Exit: the panel stays, with the last output and a Start button over it (a
   // clean `/exit` too - the user leaves this mode in Settings, not by quitting
   // the agent), so a crash or a failed start stays readable. No Restart button:
@@ -41,6 +41,7 @@
   import {
     agentLabel,
     antigravityDownloadSize,
+    vibeDownloadSize,
     antigravityMacWarning,
     frOf,
     frThat,
@@ -833,6 +834,24 @@
           {#if isMac}
             <p class="a-term-card-warn" role="note">{antigravityMacWarning(context)}</p>
           {/if}
+        {:else if agent === 'vibe'}
+          <!-- Both of its programs are downloaded (ai-text.ts
+               vibeDownloadSize, already in the panel's language). -->
+          <h3>
+            {context.t('Use your Mistral account', 'Utiliser votre compte Mistral')}
+          </h3>
+          <p>
+            {context.t(
+              `This runs Mistral Vibe, Mistral's own program. Tweakable will download Mistral Vibe ${agentVersion} from Mistral's releases on GitHub (${vibeDownloadSize(context, window.shell.platform, window.shell.arch)}) into its own folder and check it before using it: it is not added to your PATH and does not touch your own Vibe settings. Tweakable then keeps it on Mistral's releases once they have been out for a week, testing each new version before using it.`,
+              `Ceci exécute Mistral Vibe, le programme de Mistral. Tweakable va télécharger Mistral Vibe ${agentVersion} depuis les versions de Mistral sur GitHub (${vibeDownloadSize(context, window.shell.platform, window.shell.arch)}) dans son propre dossier et le vérifier avant de l'utiliser : il n'est pas ajouté à votre PATH et ne touche pas à vos propres réglages Vibe. Tweakable le garde ensuite sur les versions de Mistral publiées depuis au moins une semaine, en testant chaque nouvelle version avant de l'utiliser.`,
+            )}
+          </p>
+          <p>
+            {context.t(
+              "You then sign in with your own Mistral account inside Mistral Vibe: Tweakable opens Mistral's page in your browser, where you confirm the code it shows. A free account allows limited use; a Vibe Pro or Team plan allows more. Mistral's terms apply.",
+              "Vous vous connectez ensuite avec votre propre compte Mistral dans Mistral Vibe : Tweakable ouvre la page de Mistral dans votre navigateur, où vous confirmez le code qu'il affiche. Un compte gratuit permet un usage limité ; un forfait Vibe Pro ou Team en permet davantage. Les conditions de Mistral s'appliquent.",
+            )}
+          </p>
         {:else}
           <h3>
             {context.t('Use your Claude subscription', 'Utiliser votre abonnement Claude')}

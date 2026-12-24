@@ -33,12 +33,20 @@
 // Two smaller compatibility fixes ride along: a denied read-only look at a folder ABOVE the cage's
 // granted roots is answered from an empty stand-in folder (the "surroundings" section below), and
 // the package-identity APIs report "no package" (so Electron does not take a Store-app path).
-// A third one is opt-in (CAGE_SHIM_COMMAND_JOBS=1, set by the core for an agent CLI that needs it):
-// the cage's first program gets a job object per command it starts, so its  taskkill /PID n /T /F
-// - refused in an AppContainer - still ends that command's whole tree ("A job per command" below).
+// A third one is opt-in (CAGE_SHIM_COMMAND_JOBS, set by the core for an agent CLI that needs it):
+// the cage's first program - or the program the core names - gets a job object per command it
+// starts, so its  taskkill /PID n /T /F  - refused in an AppContainer - still ends that command's
+// whole tree ("A job per command" below). A fourth is opt-in too (CAGE_SHIM_HIDE_NAMES): files with
+// the names the core lists look absent, so an agent CLI that picks its shell by looking for one
+// (Mistral Vibe and Git's bash.exe, which no AppContainer can start) takes its other shell ("Hidden
+// names" below). A fifth is opt-in as well (CAGE_SHIM_PRIVATE_ACL): a "private" permission list a
+// caged program builds for what it creates - SYSTEM, Administrators and the owner only - also names
+// the program's own container, without which the program cannot open what it has just made (Python's
+// private folders and lock files: "Private ACLs" below).
 // It is purely a COMPATIBILITY shim: it changes WHERE a pipe lives (the container's own private
-// namespace, which the container is allowed to use), how a denial looks and how the cage's own
-// program ends what it started, never what the cage permits. The pipe redirection is the same
+// namespace, which the container is allowed to use), how a denial looks, which files an agent sees
+// as there, how the cage's own program ends what it started and whether the cage may use what it
+// made itself private, never what the cage permits. The pipe redirection is the same
 // brokering Chromium's own sandbox performs for its sandboxed children; here the cage is imposed from
 // the outside, so the shim supplies it.
 //
@@ -47,6 +55,7 @@
 // (finish_child).
 
 #include <windows.h>
+#include <sddl.h>
 #include <wchar.h>
 #include <detours.h>
 #include "shim-pick.h"
@@ -311,6 +320,80 @@ static HANDLE open_pipe(const wchar_t *name, const wchar_t *local, DWORD access,
     return h;
 }
 
+// ---- Hidden names (opt-in: CAGE_SHIM_HIDE_NAMES in the cage's environment) ----------------------
+// '|'-separated file names (any case): a path whose last part is one of them answers "not found" to
+// the look-up and open calls a program makes before it starts one (CreateFile, GetFileAttributes(Ex),
+// FindFirstFileEx, GetFileInformationByName - Python's os.stat). Set by the core for Mistral Vibe,
+// which runs its commands and hooks in Git Bash whenever it finds a bash.exe (the PATH, beside git.exe,
+// %ProgramFiles%\Git - and Windows resets %ProgramFiles% in every process, so no env can hide it),
+// else in PowerShell; no MSYS2 program can start in an AppContainer. It hides, it grants nothing: a
+// hidden program could not have run in the cage anyway.
+static wchar_t g_hide[2048]; // lower-case names, each NUL-terminated, an empty one at the end
+static bool g_have_hide = false;
+
+// The last part of a path (after its last '\\' or '/').
+static const wchar_t *base_name(const wchar_t *path) {
+    const wchar_t *base = path;
+    for (const wchar_t *p = path; *p; p++) {
+        if (*p == L'\\' || *p == L'/') base = p + 1;
+    }
+    return base;
+}
+
+// Splits a '|'-separated list of names (`raw`, cut up in place) into `out`: each name lower-cased and
+// NUL-terminated, an empty one at the end. False when it holds no name.
+static bool load_names(wchar_t *raw, wchar_t *out, size_t cap) {
+    size_t at = 0;
+    wchar_t *next = NULL;
+    for (wchar_t *tok = wcstok_s(raw, L"|", &next); tok; tok = wcstok_s(NULL, L"|", &next)) {
+        size_t len = wcslen(tok);
+        if (!len || at + len + 2 >= cap) continue;
+        for (size_t i = 0; i < len; i++) out[at + i] = lc(tok[i]);
+        out[at + len] = L'\0';
+        at += len + 1;
+    }
+    out[at] = L'\0';
+    return at > 0;
+}
+
+// True when `name` is in a list load_names made (any case).
+static bool name_in_list(const wchar_t *name, const wchar_t *list) {
+    for (const wchar_t *r = list; *r; r += wcslen(r) + 1) {
+        const wchar_t *a = name;
+        const wchar_t *b = r;
+        while (*a && *b && lc(*a) == *b) a++, b++;
+        if (!*a && !*b) return true;
+    }
+    return false;
+}
+
+static void load_hide() {
+    wchar_t raw[2048];
+    DWORD n = GetEnvironmentVariableW(L"CAGE_SHIM_HIDE_NAMES", raw, 2048);
+    if (n == 0 || n >= 2048) return;
+    g_have_hide = load_names(raw, g_hide, 2048);
+}
+
+// True when the last part of `path` is a hidden name.
+static bool hidden_name(const wchar_t *path) {
+    if (!g_have_hide || !path || !name_in_list(base_name(path), g_hide)) return false;
+    log_raw("[shim] hidden ");
+    log_wide(path);
+    log_raw("\n");
+    return true;
+}
+
+// GetFileInformationByName (Windows 11 24H2+, kernelbase only): looked up at load, hooked when present.
+typedef BOOL(WINAPI *GetFileInformationByName_t)(PCWSTR, int, PVOID, ULONG);
+static GetFileInformationByName_t Real_GetFileInformationByName = NULL;
+static BOOL WINAPI Hook_GetFileInformationByName(PCWSTR name, int cls, PVOID buf, ULONG size) {
+    if (hidden_name(name)) {
+        SetLastError(ERROR_FILE_NOT_FOUND);
+        return FALSE;
+    }
+    return Real_GetFileInformationByName(name, cls, buf, size);
+}
+
 static HANDLE WINAPI Hook_CreateFileW(LPCWSTR name, DWORD access, DWORD share,
                                       LPSECURITY_ATTRIBUTES sa, DWORD disp, DWORD flags,
                                       HANDLE tmpl) {
@@ -318,18 +401,30 @@ static HANDLE WINAPI Hook_CreateFileW(LPCWSTR name, DWORD access, DWORD share,
     if (rewrite_pipe_name(name, buf, 600)) {
         return open_pipe(name, buf, access, share, sa, disp, flags, tmpl);
     }
+    if (hidden_name(name)) {
+        SetLastError(ERROR_FILE_NOT_FOUND);
+        return INVALID_HANDLE_VALUE;
+    }
     HANDLE h = Real_CreateFileW(name, access, share, sa, disp, flags, tmpl);
     if (h == INVALID_HANDLE_VALUE) return standin_open(name, access, share, sa, disp, flags);
     return h;
 }
 
 static DWORD WINAPI Hook_GetFileAttributesW(LPCWSTR name) {
+    if (hidden_name(name)) {
+        SetLastError(ERROR_FILE_NOT_FOUND);
+        return INVALID_FILE_ATTRIBUTES;
+    }
     DWORD a = Real_GetFileAttributesW(name);
     if (a == INVALID_FILE_ATTRIBUTES && surrounding_denied(name)) return Real_GetFileAttributesW(g_empty);
     return a;
 }
 
 static BOOL WINAPI Hook_GetFileAttributesExW(LPCWSTR name, GET_FILEEX_INFO_LEVELS level, LPVOID info) {
+    if (hidden_name(name)) {
+        SetLastError(ERROR_FILE_NOT_FOUND);
+        return FALSE;
+    }
     BOOL ok = Real_GetFileAttributesExW(name, level, info);
     if (!ok && surrounding_denied(name)) return Real_GetFileAttributesExW(g_empty, level, info);
     return ok;
@@ -337,6 +432,10 @@ static BOOL WINAPI Hook_GetFileAttributesExW(LPCWSTR name, GET_FILEEX_INFO_LEVEL
 
 static HANDLE WINAPI Hook_FindFirstFileExW(LPCWSTR name, FINDEX_INFO_LEVELS level, LPVOID data,
                                            FINDEX_SEARCH_OPS op, LPVOID filter, DWORD flags) {
+    if (hidden_name(name)) {
+        SetLastError(ERROR_FILE_NOT_FOUND);
+        return INVALID_HANDLE_VALUE;
+    }
     HANDLE h = Real_FindFirstFileExW(name, level, data, op, filter, flags);
     if (h != INVALID_HANDLE_VALUE || !name) return h;
     // The pattern names the folder's contents ("C:\*"): the folder is what was denied, and the same
@@ -392,6 +491,11 @@ static HANDLE WINAPI Hook_CreateFileA(LPCSTR name, DWORD access, DWORD share,
     if (widen_pipe_name(name, wide, 600) && rewrite_pipe_name(wide, buf, 600)) {
         return open_pipe(wide, buf, access, share, sa, disp, flags, tmpl);
     }
+    if (g_have_hide && name && MultiByteToWideChar(CP_ACP, 0, name, -1, wide, 600) > 0 &&
+        hidden_name(wide)) {
+        SetLastError(ERROR_FILE_NOT_FOUND);
+        return INVALID_HANDLE_VALUE;
+    }
     HANDLE h = Real_CreateFileA(name, access, share, sa, disp, flags, tmpl);
     if (h == INVALID_HANDLE_VALUE && name && g_have_roots) {
         DWORD err = GetLastError();
@@ -419,7 +523,7 @@ static HANDLE WINAPI Hook_CreateNamedPipeA(LPCSTR name, DWORD open_mode, DWORD p
     return Real_CreateNamedPipeA(name, open_mode, pipe_mode, max_inst, out_buf, in_buf, timeout, sa);
 }
 
-// ---- A job per command (opt-in: CAGE_SHIM_COMMAND_JOBS=1 in the cage's environment) --------------
+// ---- A job per command (opt-in: CAGE_SHIM_COMMAND_JOBS in the cage's environment) ----------------
 // A caged agent CLI must be able to stop a command it started, with everything that command started.
 // On Windows the usual way is  taskkill /PID <pid> /T /F  (Claude Code's only way), which cannot work
 // in the AppContainer: taskkill is refused there, and no caged process can list the others to walk a
@@ -429,7 +533,11 @@ static HANDLE WINAPI Hook_CreateNamedPipeA(LPCSTR name, DWORD open_mode, DWORD p
 // orphans included. When that same program then starts  taskkill /PID <pid> /T /F  for one of those
 // children, the hook ends the child's job (the whole tree) and starts a command that does nothing and
 // exits 0 in taskkill's place. Any other taskkill call runs as it is.
-// Only the first program does it: a job per child at EVERY level would keep a node / libuv program's
+// CAGE_SHIM_COMMAND_JOBS=1 picks the cage's first program; any other value is a '|'-separated list of
+// program file names (any case), and a process with one of those names does it wherever it sits in the
+// tree - Mistral Vibe's commands, and its  taskkill /F /T /PID , come from vibe-app-server.exe, a child
+// of the program the helper starts.
+// Only that one program does it: a job per child at EVERY level would keep a node / libuv program's
 // own kill-on-close job (one job shared by all its children) from taking more than its first child - a
 // process that already has a job of its own cannot join a job another one is already in.
 // The jobs carry no limit (no kill-on-close): a child that outlives its parent still does. They nest
@@ -440,7 +548,7 @@ static HANDLE WINAPI Hook_CreateNamedPipeA(LPCSTR name, DWORD open_mode, DWORD p
 static const GUID kStartedByShim = {
     0x6f3b0a52, 0x8c1d, 0x4e7a, {0x9b, 0x35, 0x2a, 0x61, 0xd4, 0x0e, 0x7c, 0x19}};
 static bool g_jobs_opt_in = false;  // the core asked for command jobs in this cage: mark every child
-static bool g_command_jobs = false; // ... and this process is the cage's first program: a job per child
+static bool g_command_jobs = false; // ... and this process is the one that holds them: a job per child
 
 struct CommandJob {
     DWORD pid;      // the child's process id (kept ours by the open process handle: never reused)
@@ -669,6 +777,136 @@ static void WINAPI Hook_ExitProcess(UINT code) {
     Real_ExitProcess(code);
 }
 
+// ---- Private ACLs (opt-in: CAGE_SHIM_PRIVATE_ACL=1 in the cage's environment) -------------------
+// A program that makes a file or folder "private" gives it a PROTECTED permission list (DACL: no
+// entry inherited from the folder) for SYSTEM, Administrators and the owner. Python does: os.mkdir
+// with mode 0o700 (so tempfile.mkdtemp too) and the filelock package's mode 0o600 lock files, both
+// from an SDDL string through ConvertStringSecurityDescriptorToSecurityDescriptorW. An AppContainer
+// process is let in only when the list ALSO names its container, so in the cage such a program
+// cannot open what it has just made. Mistral Vibe: the lock of its login file (a renewed login is
+// never saved, the next renewal is refused: "sign in again") and its pending-callbacks folder.
+// With the switch on, a protected list converted from SDDL in the cage gets one more entry: THIS
+// container's SID with Modify - what the core grants the cage on its own folders, no right to
+// change permissions. It widens nothing: the list stays protected and closed to everyone else
+// (other users, other apps' cages), only the container that builds it is added, and a caged program
+// can already create items with inherited permissions wherever it may write. A list built another
+// way (not from SDDL), an unprotected one and an empty one are left as they are; so is the ANSI call.
+static BOOL(WINAPI *Real_ConvertSddlW)(LPCWSTR, DWORD, PSECURITY_DESCRIPTOR *, PULONG) =
+    ConvertStringSecurityDescriptorToSecurityDescriptorW;
+static wchar_t g_cage_sid[200]; // this process's container SID, as SDDL spells it ("S-1-15-2-...")
+static bool g_private_acl = false;
+
+// On when the switch is set AND this process runs in an AppContainer (its token names one).
+static void load_private_acl() {
+    wchar_t opt[8];
+    DWORD on = GetEnvironmentVariableW(L"CAGE_SHIM_PRIVATE_ACL", opt, 8);
+    if (on != 1 || opt[0] != L'1') return;
+    HANDLE token = NULL;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return;
+    BYTE info[sizeof(TOKEN_APPCONTAINER_INFORMATION) + SECURITY_MAX_SID_SIZE];
+    DWORD got = 0;
+    LPWSTR text = NULL;
+    if (GetTokenInformation(token, TokenAppContainerSid, info, sizeof(info), &got)) {
+        PSID sid = ((TOKEN_APPCONTAINER_INFORMATION *)info)->TokenAppContainer;
+        if (sid && ConvertSidToStringSidW(sid, &text) && text) {
+            size_t len = wcslen(text);
+            if (len > 0 && len < 200) {
+                wmemcpy(g_cage_sid, text, len + 1);
+                g_private_acl = true;
+            }
+            LocalFree(text);
+        }
+    }
+    CloseHandle(token);
+}
+
+// `sddl` with this container's entry added at the end of its protected DACL, into `out` (`cap`
+// wide chars); false = nothing to add (no DACL, not protected, no entry in it, the container
+// already named, or no room) and `out` is not to be used. The new entry takes the inheritance flags
+// of the list's last entry, so it follows a folder's list into what is made in that folder (CPython:
+// OICI) and stays plain on a file's (filelock: none).
+static bool with_cage_entry(const wchar_t *sddl, wchar_t *out, size_t cap) {
+    if (!sddl) return false;
+
+    // The DACL part: a "D:" outside any parenthesis (each part starts with its letter and a colon).
+    size_t len = wcslen(sddl);
+    size_t dacl = len;
+    int depth = 0;
+    for (size_t i = 0; i + 1 < len; i++) {
+        if (sddl[i] == L'(') depth++;
+        else if (sddl[i] == L')') depth--;
+        else if (depth == 0 && sddl[i] == L'D' && sddl[i + 1] == L':') {
+            dacl = i + 2;
+            break;
+        }
+    }
+    if (dacl >= len) return false;
+
+    // Its flags, up to the first entry: protected = a 'P' among them (P, PAI, PAR...).
+    size_t at = dacl;
+    bool is_protected = false;
+    for (; at < len && sddl[at] != L'('; at++) {
+        if (sddl[at] == L':') return false; // the next part already: a DACL without entries
+        if (sddl[at] == L'P') is_protected = true;
+    }
+    if (!is_protected || at >= len) return false;
+
+    // Its entries, one "(...)" after the other; the last one's flags = its second field.
+    size_t flags_at = 0;
+    size_t flags_len = 0;
+    while (at < len && sddl[at] == L'(') {
+        // Its closing parenthesis (a conditional entry holds parentheses of its own).
+        size_t close = at + 1;
+        for (int inner = 0; close < len; close++) {
+            if (sddl[close] == L'(') inner++;
+            else if (sddl[close] == L')' && inner-- == 0) break;
+        }
+        if (close >= len) return false;
+        size_t f = at + 1;
+        while (f < close && sddl[f] != L';') f++;
+        flags_at = f < close ? f + 1 : close;
+        flags_len = 0;
+        while (flags_at + flags_len < close && sddl[flags_at + flags_len] != L';') flags_len++;
+        at = close + 1;
+    }
+    if (flags_len > 16) return false;
+    for (size_t i = dacl; i + 1 < at; i++) {
+        if (wcsncmp(sddl + i, g_cage_sid, wcslen(g_cage_sid)) == 0) return false;
+    }
+
+    // <up to the end of the entries> (A;<flags>;0x1301ff;;;<this container>) <the rest>
+    static const wchar_t kRights[] = L";0x1301ff;;;"; // Modify + delete child, as the core's grants
+    const size_t rights_len = sizeof(kRights) / sizeof(wchar_t) - 1;
+    const size_t sid_len = wcslen(g_cage_sid);
+    if (len + 3 + flags_len + rights_len + sid_len + 2 > cap) return false;
+    wchar_t *o = out;
+    wmemcpy(o, sddl, at);
+    o += at;
+    wmemcpy(o, L"(A;", 3);
+    o += 3;
+    wmemcpy(o, sddl + flags_at, flags_len);
+    o += flags_len;
+    wmemcpy(o, kRights, rights_len);
+    o += rights_len;
+    wmemcpy(o, g_cage_sid, sid_len);
+    o += sid_len;
+    *o++ = L')';
+    wmemcpy(o, sddl + at, len - at + 1); // the rest, its NUL included
+    return true;
+}
+
+static BOOL WINAPI Hook_ConvertSddlW(LPCWSTR sddl, DWORD rev, PSECURITY_DESCRIPTOR *sd,
+                                     PULONG size) {
+    wchar_t with[1024];
+    if (g_private_acl && with_cage_entry(sddl, with, 1024)) {
+        log_raw("[shim] private acl: the container added to ");
+        log_wide(sddl);
+        log_raw("\n");
+        return Real_ConvertSddlW(with, rev, sd, size);
+    }
+    return Real_ConvertSddlW(sddl, rev, sd, size);
+}
+
 // Detours needs the payload DLL to export at least one symbol to bind the injected import.
 extern "C" __declspec(dllexport) void __cdecl CagePipeShim(void) {}
 
@@ -688,13 +926,22 @@ BOOL WINAPI DllMain(HINSTANCE self, DWORD reason, LPVOID) {
             log_raw(head);
         }
         DisableThreadLibraryCalls(self);
-        char opt[8];
-        DWORD on = GetEnvironmentVariableA("CAGE_SHIM_COMMAND_JOBS", opt, sizeof(opt));
-        g_jobs_opt_in = on == 1 && opt[0] == '1';
-        DWORD marked = 0;
-        g_command_jobs = g_jobs_opt_in && !DetourFindPayloadEx(kStartedByShim, &marked);
+        wchar_t opt[512];
+        DWORD on = GetEnvironmentVariableW(L"CAGE_SHIM_COMMAND_JOBS", opt, 512);
+        g_jobs_opt_in = on > 0 && on < 512;
+        if (g_jobs_opt_in && on == 1 && opt[0] == L'1') {
+            DWORD marked = 0;
+            g_command_jobs = !DetourFindPayloadEx(kStartedByShim, &marked);
+        } else if (g_jobs_opt_in) {
+            // A program named in the list, by this process's own file name.
+            wchar_t names[512];
+            wchar_t self_path[MAX_PATH * 2];
+            DWORD sn = GetModuleFileNameW(NULL, self_path, MAX_PATH * 2);
+            g_command_jobs = sn > 0 && sn < MAX_PATH * 2 && load_names(opt, names, 512) &&
+                             name_in_list(base_name(self_path), names);
+        }
         InitializeCriticalSection(&g_jobs_lock);
-        if (g_command_jobs) log_raw("[shim] command jobs: on (the cage's first program)\n");
+        if (g_command_jobs) log_raw("[shim] command jobs: on\n");
         DetourTransactionBegin();
         DetourUpdateThread(GetCurrentThread());
         DetourAttach((PVOID *)&Real_CreateFileW, (PVOID)Hook_CreateFileW);
@@ -702,10 +949,28 @@ BOOL WINAPI DllMain(HINSTANCE self, DWORD reason, LPVOID) {
         DetourAttach((PVOID *)&Real_CreateFileA, (PVOID)Hook_CreateFileA);
         DetourAttach((PVOID *)&Real_CreateNamedPipeA, (PVOID)Hook_CreateNamedPipeA);
         load_roots();
-        if (g_have_roots) {
+        load_hide();
+        if (g_have_hide) {
+            HMODULE kb = GetModuleHandleW(L"kernelbase.dll");
+            if (kb) {
+                Real_GetFileInformationByName =
+                    (GetFileInformationByName_t)GetProcAddress(kb, "GetFileInformationByName");
+            }
+            if (Real_GetFileInformationByName) {
+                DetourAttach((PVOID *)&Real_GetFileInformationByName,
+                             (PVOID)Hook_GetFileInformationByName);
+            }
+            log_raw("[shim] hidden names: on\n");
+        }
+        if (g_have_roots || g_have_hide) {
             DetourAttach((PVOID *)&Real_GetFileAttributesW, (PVOID)Hook_GetFileAttributesW);
             DetourAttach((PVOID *)&Real_GetFileAttributesExW, (PVOID)Hook_GetFileAttributesExW);
             DetourAttach((PVOID *)&Real_FindFirstFileExW, (PVOID)Hook_FindFirstFileExW);
+        }
+        load_private_acl();
+        if (g_private_acl) {
+            DetourAttach((PVOID *)&Real_ConvertSddlW, (PVOID)Hook_ConvertSddlW);
+            log_raw("[shim] private acl: on\n");
         }
         DetourAttach((PVOID *)&Real_CreateProcessW, (PVOID)Hook_CreateProcessW);
         DetourAttach((PVOID *)&Real_CreateProcessAsUserW, (PVOID)Hook_CreateProcessAsUserW);
@@ -738,11 +1003,16 @@ BOOL WINAPI DllMain(HINSTANCE self, DWORD reason, LPVOID) {
         DetourDetach((PVOID *)&Real_CreateNamedPipeW, (PVOID)Hook_CreateNamedPipeW);
         DetourDetach((PVOID *)&Real_CreateFileA, (PVOID)Hook_CreateFileA);
         DetourDetach((PVOID *)&Real_CreateNamedPipeA, (PVOID)Hook_CreateNamedPipeA);
-        if (g_have_roots) {
+        if (Real_GetFileInformationByName) {
+            DetourDetach((PVOID *)&Real_GetFileInformationByName,
+                         (PVOID)Hook_GetFileInformationByName);
+        }
+        if (g_have_roots || g_have_hide) {
             DetourDetach((PVOID *)&Real_GetFileAttributesW, (PVOID)Hook_GetFileAttributesW);
             DetourDetach((PVOID *)&Real_GetFileAttributesExW, (PVOID)Hook_GetFileAttributesExW);
             DetourDetach((PVOID *)&Real_FindFirstFileExW, (PVOID)Hook_FindFirstFileExW);
         }
+        if (g_private_acl) DetourDetach((PVOID *)&Real_ConvertSddlW, (PVOID)Hook_ConvertSddlW);
         DetourDetach((PVOID *)&Real_CreateProcessW, (PVOID)Hook_CreateProcessW);
         DetourDetach((PVOID *)&Real_CreateProcessAsUserW, (PVOID)Hook_CreateProcessAsUserW);
         DetourTransactionCommit();

@@ -2,7 +2,8 @@
 // Copyright (c) Tweakable - https://tweakable.app/license
 //==============================================================================
 // terminal-agents.ts - the subscription agents (Claude Code, OpenAI's Codex
-// CLI, xAI's Grok Build, Google's Antigravity) in the assistant's terminal:
+// CLI, xAI's Grok Build, Google's Antigravity, Mistral's Vibe) in the
+// assistant's terminal:
 // installing them and keeping them on their vendor's channel, signing in, and
 // launching them in the cage on each OS; the terminal's PTY host, its
 // clipboard / file drops and its prompt log.
@@ -15,7 +16,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import type { CheckResult } from './agent-check';
+import { winItemsClosedToContainers, type CheckLaunch, type CheckResult } from './agent-check';
 import {
   type AgentSessionLockResult,
   agentWinTempDir,
@@ -57,6 +58,7 @@ import {
   buildClaudeCodePrompt,
   buildCodexPrompt,
   buildGrokPrompt,
+  buildVibePrompt,
   uploadMaxMB,
 } from './assistant';
 import { sendToAssistant } from './assistant-channel';
@@ -185,6 +187,34 @@ import {
   checkAntigravityChannel,
   readAntigravityChannel,
 } from './antigravity-updates';
+import {
+  VIBE_HOOK_SIGNALS,
+  VIBE_MAC_PROFILE_OPTS,
+  VIBE_PLATFORMS,
+  VIBE_WIN_CAGE_ENV,
+  VIBE_VERSION,
+  currentVibePlatform,
+  findVibeInstall,
+  isVibeDeviceUrl,
+  vibeAppServerPath,
+  vibeCageEnv,
+  vibeCageScope,
+  vibeEgressHosts,
+  vibeMacCageScope,
+  vibeEnv,
+  vibeHookCommand,
+  vibeLaunchArgs,
+  vibeModelThinkingLevels,
+  vibePaths,
+  vibeThinkingFor,
+  vibeWinCageScope,
+  removeVibeTree,
+  writeVibeAgentFile,
+  writeVibeHookFile,
+} from './vibe';
+import { checkVibe } from './vibe-check';
+import { installVibe } from './vibe-install';
+import { checkVibeChannel, readVibeChannel, vibeChannelDownloads } from './vibe-updates';
 import type { ContainmentScope } from './containment';
 import { linuxEgressSocketPath } from './egress-actions';
 import { start as startEgress } from './egress-broker';
@@ -202,6 +232,7 @@ import {
   windowsPowerShellPath,
   winHelperPath,
   helperNetnsUsable,
+  type HelperNetOpts,
   type PipeBridge,
   winCageProfileFor,
   winGrantAncestorsElevated,
@@ -876,6 +907,279 @@ async function testCodexVersion(installDir: string, binary: string): Promise<Che
   }
 }
 
+// ---- Grok, Antigravity and Vibe: their cages and version check --------------
+/**
+ * The folders an agent's cage is built around: its install (read), its config
+ * folder (read + write; Antigravity's and Vibe's: their home) and the
+ * core-owned folders it must read.
+ */
+interface AgentCageFolders {
+  installDir: string;
+  configDir: string;
+  extraRead: string[];
+}
+
+/**
+ * An agent's cage scope on each OS (its grok.ts / antigravity.ts / vibe.ts
+ * builders), the same for its starts (cagedAgentLaunch) and its version check
+ * (runCagedAgentCheck).
+ */
+interface AgentCageScopes {
+  linux: (scope: ContainmentScope, f: AgentCageFolders) => ContainmentScope;
+  mac: (
+    scope: ContainmentScope,
+    f: AgentCageFolders & { developerDir: string | null },
+  ) => ContainmentScope;
+  win: (scope: ContainmentScope, f: AgentCageFolders) => ContainmentScope;
+}
+
+/**
+ * One caged check's run, as its agent's part sees it: the hook channel, the
+ * active scope, and its folders - the check folder (everything of the run:
+ * the cage's config folder), the work folder (the run's cwd), the agent's home
+ * and its scratch (HOME / TMPDIR, the AppContainer's temp folder).
+ */
+interface CagedCheck {
+  hooks: AgentHookSetup;
+  scope: ContainmentScope;
+  checkDir: string;
+  work: string;
+  home: string;
+  scratch: string;
+}
+
+/**
+ * What every caged check gives its agent's check function (grok-check.ts
+ * checkGrok, antigravity-check.ts checkAntigravity, vibe-check.ts checkVibe).
+ */
+interface CagedCheckOptions {
+  binary: string;
+  version: string;
+  cwd: string;
+  instructions: string;
+  instructionsMarker: string;
+  contextMarker: string;
+  env: Record<string, string>;
+  events: () => string[];
+  prompts: () => string[];
+  launch: (
+    file: string,
+    args: string[],
+    env: Record<string, string>,
+    apiPort: number,
+  ) => Promise<CheckLaunch>;
+}
+
+/**
+ * One agent's part of runCagedAgentCheck.
+ */
+interface CagedCheckSpec {
+  /**
+   * For "<name> is not available on this system".
+   */
+  name: string;
+  /**
+   * The check folder's mkdtemp prefix.
+   */
+  dirPrefix: string;
+  /**
+   * Whether its check runs here.
+   */
+  offered: (scope: ContainmentScope) => boolean;
+  /**
+   * Its home and scratch in the check folder (made here, after the work
+   * folder).
+   */
+  folders: (checkDir: string) => { home: string; scratch: string };
+  /**
+   * Removes the check folder at the end (default: fs.rmSync).
+   */
+  removeCheckDir?: (checkDir: string) => void;
+  /**
+   * The hook event the core answers with the context marker.
+   */
+  contextEvent: string;
+  /**
+   * Its env, before the hook channel's.
+   */
+  env: (c: CagedCheck) => Record<string, string>;
+  cages: AgentCageScopes;
+  /**
+   * Windows, in the cage: its env after claudeWinCageEnv's.
+   */
+  winCageEnv?: (c: CagedCheck) => Record<string, string>;
+  /**
+   * macOS: it may LISTEN on loopback (agent-cli.ts macAgentProfileOpts).
+   */
+  macListen?: boolean;
+  /**
+   * macOS: what it adds to the Seatbelt profile.
+   */
+  macProfileOpts?: Readonly<Partial<HelperNetOpts>>;
+  /**
+   * macOS: folders first on its PATH, before the developer tools.
+   */
+  macPathFirst?: (c: CagedCheck) => string[];
+  /**
+   * Linux: the loopback ports it may listen on.
+   */
+  bindPorts?: readonly number[];
+  /**
+   * Its check function, given the shared options.
+   */
+  run: (o: CagedCheckOptions, c: CagedCheck) => Promise<CheckResult>;
+}
+
+/**
+ * Test an installed version of a caged agent (Grok Build, Antigravity,
+ * Mistral Vibe) - for a version from the update channel, its FIRST run - in a
+ * throwaway check folder (never the user's own config folder: no login, no
+ * sessions touched), with our hooks and two markers its check looks for. Its
+ * cage is a start's, with the fake API's port as its only TCP hole
+ * (cagedCheckLaunch).
+ */
+async function runCagedAgentCheck(
+  installDir: string,
+  binary: string,
+  spec: CagedCheckSpec,
+): Promise<CheckResult> {
+  const hooks = await getAgentHooks();
+  if (!hooks) return { ok: false, detail: 'the hook channel is unavailable' };
+  const scope = session.activeScope;
+  if (!scope) return { ok: false, detail: 'the sandbox is not ready yet' };
+  if (!spec.offered(scope)) {
+    return { ok: false, notRun: true, detail: `${spec.name} is not available on this system` };
+  }
+  const hookDir = hooks.server.dir;
+  const removeCheckDir =
+    spec.removeCheckDir ?? ((dir: string) => fs.rmSync(dir, { recursive: true, force: true }));
+  // Everything of the run lives in this folder: the cage gets it as the
+  // agent's config folder (read + write).
+  const checkDir = fs.mkdtempSync(path.join(os.tmpdir(), spec.dirPrefix));
+  if (process.platform === 'win32' && !scope.unconfined) {
+    // The cage's PowerShell / path lookups see the folders above its work and
+    // hook folders (as a terminal start: claudeWinAncestorDirs).
+    const g = await winGrantAncestors(INSTALL_DIR, [checkDir, hookDir], CLAUDE_WIN_CAPABILITY);
+    if (g.status !== 'ok') {
+      removeCheckDir(checkDir);
+      return g.status === 'needs-admin'
+        ? { ok: false, notRun: true, detail: 'the one-time Windows permission is missing' }
+        : { ok: false, notRun: true, detail: `could not grant the parent folders: ${g.detail}` };
+    }
+  }
+  const work = path.join(checkDir, 'work');
+  fs.mkdirSync(work);
+  const c: CagedCheck = { hooks, scope, checkDir, work, ...spec.folders(checkDir) };
+  const tag = crypto.randomBytes(8).toString('hex');
+  const instructionsMarker = `TWEAKABLE-CHECK-INSTRUCTIONS-${tag}`;
+  const contextMarker = `TWEAKABLE-CHECK-CONTEXT-${tag}`;
+  const events: string[] = [];
+  const prompts: string[] = [];
+  const reg = hooks.server.register((event, prompt) => {
+    events.push(event);
+    if (prompt !== undefined) prompts.push(prompt);
+    return event === spec.contextEvent ? contextMarker : undefined;
+  });
+  try {
+    const env = withPathFirst(
+      { ...spec.env(c), ...reg.env, npm_config_ignore_scripts: 'true' },
+      hooks.pathDirs,
+    );
+    return await spec.run(
+      {
+        binary,
+        version: path.basename(installDir),
+        cwd: work,
+        instructions: `${instructionsMarker}\n`,
+        instructionsMarker,
+        contextMarker,
+        env,
+        events: () => events,
+        prompts: () => prompts,
+        launch: (file, args, e, apiPort) =>
+          cagedCheckLaunch(spec, c, installDir, { file, args, env: e, apiPort }),
+      },
+      c,
+    );
+  } finally {
+    reg.unregister();
+    removeCheckDir(checkDir);
+  }
+}
+
+/**
+ * A caged check's launch: the cage of a start, all TCP denied but the fake
+ * API's port - Linux: Landlock; macOS: Seatbelt; Windows: the AppContainer,
+ * the fake API (on the host's loopback, out of the cage's reach) through its
+ * own pipe bridge + the in-cage forwarder, whose port the check points the
+ * agent at (CheckLaunch.apiPort). Uncaged at the Unconfined level (Windows:
+ * with the hook bridge).
+ */
+async function cagedCheckLaunch(
+  spec: CagedCheckSpec,
+  c: CagedCheck,
+  installDir: string,
+  run: { file: string; args: string[]; env: Record<string, string>; apiPort: number },
+): Promise<CheckLaunch> {
+  const { file, args, env, apiPort } = run;
+  const { scope } = c;
+  const hookDir = c.hooks.server.dir;
+  const folders: AgentCageFolders = { installDir, configDir: c.checkDir, extraRead: [hookDir] };
+  if (process.platform === 'win32') {
+    // The hook bridge as for a terminal start; the agent's own cage env
+    // last, so its home stays the check's own (after the cage's profile
+    // folders - as a start: agentWinLaunchCommand).
+    const profile = claudeWinProfile(scope);
+    const hookEnv = await claudeWinHookEnv(profile);
+    if (scope.unconfined) return { file, args, env: { ...env, ...hookEnv } };
+    const cage = spec.cages.win(scope, folders);
+    fs.mkdirSync(agentWinTempDir(c.scratch, winProfileName(cage)), { recursive: true });
+    const api = await startPipeBridgeForProfile(INSTALL_DIR, profile, apiPort);
+    const inCage = await freeLoopbackPort();
+    const confined = winConfinedArgv(INSTALL_DIR, cage, file, args, {
+      capName: CLAUDE_WIN_CAPABILITY,
+      loopbackProxy: { port: inCage, pipeName: api.pipeName },
+    });
+    return {
+      ...confined,
+      env: { ...env, ...hookEnv, ...claudeWinCageEnv(c.scratch), ...spec.winCageEnv?.(c) },
+      apiPort: inCage,
+      cleanup: () => api.close(),
+    };
+  }
+  if (scope.unconfined) return { file, args, env };
+  if (process.platform === 'darwin') {
+    const developerDir = macDeveloperDir();
+    const cage = spec.cages.mac(scope, { ...folders, developerDir });
+    const confined = macConfinedArgv(cage, file, args, {
+      ...macAgentProfileOpts(apiPort, [hookDir], spec.macListen ?? false),
+      ...spec.macProfileOpts,
+    });
+    const developerBin = macAgentDeveloperBin(developerDir);
+    const first = [...(spec.macPathFirst?.(c) ?? []), ...(developerBin ? [developerBin] : [])];
+    return { ...confined, env: first.length ? withPathFirst(env, first) : env };
+  }
+  const cage = spec.cages.linux(scope, folders);
+  const confined = linuxConfinedArgv(INSTALL_DIR, cage, file, args, {
+    denyTcp: true,
+    allowTcpPorts: [apiPort],
+    allowTcpBindPorts: [...(spec.bindPorts ?? [])],
+    allowUnix: [hookDir],
+  });
+  return { ...confined, env };
+}
+
+/**
+ * A caged check's own home and scratch folders (Antigravity's, Vibe's),
+ * made in its check folder.
+ */
+function homeAndScratchFolders(checkDir: string): { home: string; scratch: string } {
+  const home = path.join(checkDir, 'home');
+  const scratch = path.join(checkDir, 'scratch');
+  for (const dir of [home, scratch]) fs.mkdirSync(dir);
+  return { home, scratch };
+}
+
 // ---- xAI's Grok Build CLI in the terminal (grok.ts) -------------------------
 /**
  * Grok Build's private install + config folders (<dataRoot>/tools/grok/
@@ -909,134 +1213,36 @@ const grokUpdater: AgentUpdater = {
 };
 
 /**
- * Test an installed Grok version in the cage (grok-check.ts) - for a version
- * from the update channel, its FIRST run - with a throwaway GROK_HOME + scratch
- * folder (never the user's grok-home: no login, no sessions touched). The same
- * cage as a start (grokCageScope), all TCP denied but the fake API's port.
+ * Grok Build's cage scope on each OS (grok.ts).
  */
-async function testGrokVersion(installDir: string, binary: string): Promise<CheckResult> {
-  const hooks = await getAgentHooks();
-  if (!hooks) return { ok: false, detail: 'the hook channel is unavailable' };
-  const scope = session.activeScope;
-  if (!scope) return { ok: false, detail: 'the sandbox is not ready yet' };
-  if (!['linux', 'darwin', 'win32'].includes(process.platform) && !scope.unconfined) {
-    return { ok: false, notRun: true, detail: 'Grok Build is not available on this system' };
-  }
-  const hookDir = hooks.server.dir;
-  const checkDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tweakable-grok-check-'));
-  if (process.platform === 'win32' && !scope.unconfined) {
-    // The cage's PowerShell / path lookups see the folders above its work and
-    // hook folders (as a terminal start: claudeWinAncestorDirs).
-    const g = await winGrantAncestors(INSTALL_DIR, [checkDir, hookDir], CLAUDE_WIN_CAPABILITY);
-    if (g.status !== 'ok') {
-      fs.rmSync(checkDir, { recursive: true, force: true });
-      return g.status === 'needs-admin'
-        ? { ok: false, notRun: true, detail: 'the one-time Windows permission is missing' }
-        : { ok: false, notRun: true, detail: `could not grant the parent folders: ${g.detail}` };
-    }
-  }
-  const work = path.join(checkDir, 'work');
-  fs.mkdirSync(work);
-  const configDir = path.join(checkDir, 'grok-home');
-  const tag = crypto.randomBytes(8).toString('hex');
-  const instructionsMarker = `TWEAKABLE-CHECK-INSTRUCTIONS-${tag}`;
-  const contextMarker = `TWEAKABLE-CHECK-CONTEXT-${tag}`;
-  const events: string[] = [];
-  const prompts: string[] = [];
-  const reg = hooks.server.register((event, prompt) => {
-    events.push(event);
-    if (prompt !== undefined) prompts.push(prompt);
-    return event === 'PreToolUse' ? contextMarker : undefined;
+const GROK_CAGES: AgentCageScopes = {
+  linux: (scope, f) => grokCageScope(scope, { ...f, isRealDir }),
+  mac: (scope, f) => grokMacCageScope(scope, f),
+  win: (scope, f) => grokWinCageScope(scope, f),
+};
+
+/**
+ * Test an installed Grok version (grok-check.ts checkGrok) with a throwaway
+ * GROK_HOME, the check folder itself as its HOME / TMPDIR (runCagedAgentCheck).
+ * The same cage as a start (GROK_CAGES), all TCP denied but the fake API's
+ * port. Wherever the cage exists, or at the Unconfined level.
+ */
+function testGrokVersion(installDir: string, binary: string): Promise<CheckResult> {
+  return runCagedAgentCheck(installDir, binary, {
+    name: 'Grok Build',
+    dirPrefix: 'tweakable-grok-check-',
+    offered: (scope) => ['linux', 'darwin', 'win32'].includes(process.platform) || scope.unconfined,
+    // Its GROK_HOME is made by its check.
+    folders: (checkDir) => ({ home: path.join(checkDir, 'grok-home'), scratch: checkDir }),
+    contextEvent: 'PreToolUse',
+    env: (c) => ({
+      ...grokEnv(terminalEnv(process.env), c.home),
+      HOME: c.scratch,
+      TMPDIR: c.scratch,
+    }),
+    cages: GROK_CAGES,
+    run: (o, c) => checkGrok({ ...o, configDir: c.home, hookHandler: c.hooks.grokHookHandler }),
   });
-  try {
-    const env = withPathFirst(
-      {
-        ...grokEnv(terminalEnv(process.env), configDir),
-        ...reg.env,
-        HOME: checkDir,
-        TMPDIR: checkDir,
-        npm_config_ignore_scripts: 'true',
-      },
-      hooks.pathDirs,
-    );
-    return await checkGrok({
-      binary,
-      version: path.basename(installDir),
-      cwd: work,
-      configDir,
-      hookHandler: hooks.grokHookHandler,
-      instructions: `${instructionsMarker}\n`,
-      instructionsMarker,
-      contextMarker,
-      env,
-      events: () => events,
-      prompts: () => prompts,
-      launch: async (file, args, e, apiPort) => {
-        if (process.platform === 'win32') {
-          // Windows: the hook bridge as for a terminal start; in the cage, the
-          // fake API (on the host's loopback, out of the cage's reach) through
-          // its own pipe bridge + the in-cage forwarder, whose port goes into
-          // the check's config.toml (CheckLaunch.apiPort).
-          const profile = claudeWinProfile(scope);
-          const hookEnv = await claudeWinHookEnv(profile);
-          if (scope.unconfined) return { file, args, env: { ...e, ...hookEnv } };
-          const cage = grokWinCageScope(scope, {
-            installDir,
-            configDir: checkDir,
-            extraRead: [hookDir],
-          });
-          fs.mkdirSync(agentWinTempDir(checkDir, winProfileName(cage)), { recursive: true });
-          const api = await startPipeBridgeForProfile(INSTALL_DIR, profile, apiPort);
-          const inCage = await freeLoopbackPort();
-          const confined = winConfinedArgv(INSTALL_DIR, cage, file, args, {
-            capName: CLAUDE_WIN_CAPABILITY,
-            loopbackProxy: { port: inCage, pipeName: api.pipeName },
-          });
-          return {
-            ...confined,
-            env: { ...e, ...hookEnv, ...claudeWinCageEnv(checkDir) },
-            apiPort: inCage,
-            cleanup: () => api.close(),
-          };
-        }
-        if (scope.unconfined) return { file, args, env: e };
-        // The whole check folder is its config folder for the cage
-        // (GROK_HOME, HOME / TMP, the work folder all live in it).
-        if (process.platform === 'darwin') {
-          const developerDir = macDeveloperDir();
-          const macCage = grokMacCageScope(scope, {
-            installDir,
-            configDir: checkDir,
-            extraRead: [hookDir],
-            developerDir,
-          });
-          const confined = macConfinedArgv(
-            macCage,
-            file,
-            args,
-            macAgentProfileOpts(apiPort, [hookDir]),
-          );
-          const developerBin = macAgentDeveloperBin(developerDir);
-          return { ...confined, env: developerBin ? withPathFirst(e, [developerBin]) : e };
-        }
-        const cage = grokCageScope(scope, {
-          installDir,
-          configDir: checkDir,
-          extraRead: [hookDir],
-          isRealDir,
-        });
-        const confined = linuxConfinedArgv(INSTALL_DIR, cage, file, args, {
-          denyTcp: true,
-          allowTcpPorts: [apiPort],
-          allowUnix: [hookDir],
-        });
-        return { ...confined, env: e };
-      },
-    });
-  } finally {
-    reg.unregister();
-    fs.rmSync(checkDir, { recursive: true, force: true });
-  }
 }
 
 /**
@@ -1130,153 +1336,65 @@ const antigravityUpdater: AgentUpdater = {
 };
 
 /**
- * Test an installed Antigravity version in the cage (antigravity-check.ts) -
- * for a version from the update channel, its FIRST run - with a throwaway
- * home, work folder and scratch (never the user's antigravity-home: no login,
- * no conversation touched). The same cage as a start - Linux:
- * antigravityCageScope in its Landlock mode, all TCP denied but the fake API's
- * port (an empty network namespace has no route to it); macOS:
- * antigravityMacCageScope in Seatbelt, with the same two rules a session gets
- * (antigravityLaunchCommand); Windows: antigravityWinCageScope in the
- * AppContainer, the fake API (on the host's loopback, out of the cage's
- * reach) through its own pipe bridge + the in-cage forwarder, as Grok's
- * check. Where the terminal itself is offered.
+ * Antigravity's cage scope on each OS (antigravity.ts): its home is the cage's
+ * config folder.
  */
-async function testAntigravityVersion(installDir: string, binary: string): Promise<CheckResult> {
-  const hooks = await getAgentHooks();
-  if (!hooks) return { ok: false, detail: 'the hook channel is unavailable' };
-  const scope = session.activeScope;
-  if (!scope) return { ok: false, detail: 'the sandbox is not ready yet' };
-  const mac = process.platform === 'darwin';
-  const win = process.platform === 'win32';
-  if (process.platform !== 'linux' && !mac && !win && !scope.unconfined) {
-    return { ok: false, notRun: true, detail: 'Antigravity is not available on this system' };
-  }
-  const hookDir = hooks.server.dir;
-  // Everything of the run lives in this folder: the cage gets it as the
-  // agent's home (read + write).
-  const checkDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tweakable-antigravity-check-'));
-  if (win && !scope.unconfined) {
-    // The cage's path lookups see the folders above its work and hook
-    // folders (as a terminal start: claudeWinAncestorDirs).
-    const g = await winGrantAncestors(INSTALL_DIR, [checkDir, hookDir], CLAUDE_WIN_CAPABILITY);
-    if (g.status !== 'ok') {
-      fs.rmSync(checkDir, { recursive: true, force: true });
-      return g.status === 'needs-admin'
-        ? { ok: false, notRun: true, detail: 'the one-time Windows permission is missing' }
-        : { ok: false, notRun: true, detail: `could not grant the parent folders: ${g.detail}` };
-    }
-  }
-  const work = path.join(checkDir, 'work');
-  const homeDir = path.join(checkDir, 'home');
-  const scratch = path.join(checkDir, 'scratch');
-  for (const dir of [work, homeDir, scratch]) fs.mkdirSync(dir);
-  const tag = crypto.randomBytes(8).toString('hex');
-  const instructionsMarker = `TWEAKABLE-CHECK-INSTRUCTIONS-${tag}`;
-  const contextMarker = `TWEAKABLE-CHECK-CONTEXT-${tag}`;
-  const events: string[] = [];
-  const prompts: string[] = [];
-  const reg = hooks.server.register((event, prompt) => {
-    events.push(event);
-    if (prompt !== undefined) prompts.push(prompt);
-    return event === ANTIGRAVITY_CONTEXT_HOOK ? contextMarker : undefined;
+const ANTIGRAVITY_CAGES: AgentCageScopes = {
+  linux: (scope, f) =>
+    antigravityCageScope(scope, {
+      installDir: f.installDir,
+      homeDir: f.configDir,
+      extraRead: f.extraRead,
+      isRealDir,
+    }),
+  mac: (scope, f) =>
+    antigravityMacCageScope(scope, {
+      installDir: f.installDir,
+      homeDir: f.configDir,
+      extraRead: f.extraRead,
+      developerDir: f.developerDir,
+    }),
+  win: (scope, f) =>
+    antigravityWinCageScope(scope, {
+      installDir: f.installDir,
+      homeDir: f.configDir,
+      extraRead: f.extraRead,
+    }),
+};
+
+/**
+ * Test an installed Antigravity version (antigravity-check.ts
+ * checkAntigravity) with a throwaway home, work folder and scratch
+ * (runCagedAgentCheck). The same cage as a start - Linux: its Landlock mode
+ * with its ephemeral listening ports (an empty network namespace has no route
+ * to the fake API); macOS: Seatbelt with the same two rules a session gets
+ * (antigravityLaunchCommand); Windows: the AppContainer with its home in
+ * USERPROFILE + APPDATA. Wherever the cage exists, or at the Unconfined level.
+ */
+function testAntigravityVersion(installDir: string, binary: string): Promise<CheckResult> {
+  return runCagedAgentCheck(installDir, binary, {
+    name: 'Antigravity',
+    dirPrefix: 'tweakable-antigravity-check-',
+    offered: (scope) => ['linux', 'darwin', 'win32'].includes(process.platform) || scope.unconfined,
+    folders: homeAndScratchFolders,
+    contextEvent: ANTIGRAVITY_CONTEXT_HOOK,
+    env: (c) => ({
+      ...antigravityEnv(terminalEnv(process.env), c.home),
+      ...antigravityCageEnv({}, c.scratch, c.home),
+    }),
+    cages: ANTIGRAVITY_CAGES,
+    winCageEnv: (c) => antigravityCageEnv({}, c.scratch, c.home),
+    macListen: true,
+    macPathFirst: (c) => [writeAntigravityMacOpen(c.scratch)],
+    bindPorts: ANTIGRAVITY_BIND_PORTS,
+    run: (o, c) =>
+      checkAntigravity({
+        ...o,
+        homeDir: c.home,
+        hookCommand: c.hooks.antigravityHookCommand,
+        mcpEntry: c.hooks.antigravityMcpEntry({ appDir: c.work, commandHome: c.scratch }),
+      }),
   });
-  try {
-    const env = withPathFirst(
-      {
-        ...antigravityEnv(terminalEnv(process.env), homeDir),
-        ...antigravityCageEnv({}, scratch, homeDir),
-        ...reg.env,
-        npm_config_ignore_scripts: 'true',
-      },
-      hooks.pathDirs,
-    );
-    return await checkAntigravity({
-      binary,
-      version: path.basename(installDir),
-      cwd: work,
-      homeDir,
-      hookCommand: hooks.antigravityHookCommand,
-      mcpEntry: hooks.antigravityMcpEntry({ appDir: work, commandHome: scratch }),
-      instructions: `${instructionsMarker}\n`,
-      instructionsMarker,
-      contextMarker,
-      env,
-      events: () => events,
-      prompts: () => prompts,
-      launch: async (file, args, e, apiPort) => {
-        if (win) {
-          // The hook bridge as for a terminal start; its home stays the
-          // check's own (USERPROFILE + APPDATA, after the cage's profile
-          // folders - as a start: agentWinLaunchCommand).
-          const profile = claudeWinProfile(scope);
-          const hookEnv = await claudeWinHookEnv(profile);
-          if (scope.unconfined) return { file, args, env: { ...e, ...hookEnv } };
-          const cage = antigravityWinCageScope(scope, {
-            installDir,
-            homeDir: checkDir,
-            extraRead: [hookDir],
-          });
-          fs.mkdirSync(agentWinTempDir(scratch, winProfileName(cage)), { recursive: true });
-          const api = await startPipeBridgeForProfile(INSTALL_DIR, profile, apiPort);
-          const inCage = await freeLoopbackPort();
-          const confined = winConfinedArgv(INSTALL_DIR, cage, file, args, {
-            capName: CLAUDE_WIN_CAPABILITY,
-            loopbackProxy: { port: inCage, pipeName: api.pipeName },
-          });
-          return {
-            ...confined,
-            env: {
-              ...e,
-              ...hookEnv,
-              ...claudeWinCageEnv(scratch),
-              ...antigravityCageEnv({}, scratch, homeDir),
-            },
-            apiPort: inCage,
-            cleanup: () => api.close(),
-          };
-        }
-        if (scope.unconfined) return { file, args, env: e };
-        if (mac) {
-          const developerDir = macDeveloperDir();
-          const cage = antigravityMacCageScope(scope, {
-            installDir,
-            homeDir: checkDir,
-            extraRead: [hookDir],
-            developerDir,
-          });
-          const confined = macConfinedArgv(
-            cage,
-            file,
-            args,
-            macAgentProfileOpts(apiPort, [hookDir], true),
-          );
-          const developerBin = macAgentDeveloperBin(developerDir);
-          const openDir = writeAntigravityMacOpen(scratch);
-          return {
-            ...confined,
-            env: withPathFirst(e, developerBin ? [openDir, developerBin] : [openDir]),
-          };
-        }
-        const cage = antigravityCageScope(scope, {
-          installDir,
-          homeDir: checkDir,
-          extraRead: [hookDir],
-          isRealDir,
-        });
-        const confined = linuxConfinedArgv(INSTALL_DIR, cage, file, args, {
-          denyTcp: true,
-          allowTcpPorts: [apiPort],
-          allowTcpBindPorts: [...ANTIGRAVITY_BIND_PORTS],
-          allowUnix: [hookDir],
-        });
-        return { ...confined, env: e };
-      },
-    });
-  } finally {
-    reg.unregister();
-    fs.rmSync(checkDir, { recursive: true, force: true });
-  }
 }
 
 /**
@@ -1321,6 +1439,116 @@ export async function antigravityModels(): Promise<AntigravityModel[] | null> {
     logShell('warn', 'terminal', `could not read the Antigravity model list: ${errorText(err)}`);
     return null;
   }
+}
+
+// ---- Mistral's Vibe CLI in the terminal (vibe.ts) ---------------------------
+/**
+ * Vibe's private install folder (<dataRoot>/tools/vibe/<version>: its terminal
+ * UI + its back end) + its home (<dataRoot>/vibe-home - its VIBE_HOME;
+ * `configDir` for the shared start code); the version defaults to the one a
+ * start uses (vibeUpdater).
+ */
+const vibeVersions = agentVersions({
+  pinned: VIBE_VERSION,
+  platform: currentVibePlatform,
+  paths: (dataRoot, version) => {
+    const p = vibePaths(dataRoot, version);
+    return { toolsDir: p.toolsDir, installDir: p.installDir, configDir: p.homeDir };
+  },
+  find: (installDir, plat) => (plat ? findVibeInstall(installDir, plat) : null),
+});
+
+const vibeUpdater: AgentUpdater = {
+  ...vibeVersions.updaterFields,
+  name: 'Mistral Vibe',
+  autoUpdatesEnv: 'TWEAKABLE_VIBE_UPDATES',
+  changedEvent: 'shell:vibe-changed',
+  fetchChannel: () => checkVibeChannel(vibeVersions.dirs().toolsDir, currentVibePlatform()!),
+  /**
+   * Two downloads from Mistral's GitHub releases, no Python (vibe-install.ts):
+   * the pinned version is checked against the core's own SHA-512s, a channel
+   * version against the SHA-256s GitHub gave when the core picked it
+   * (vibe-updates.ts).
+   */
+  install: (version, onOutput) => {
+    const plat = currentVibePlatform()!;
+    const dirs = vibeVersions.dirs(version);
+    return installVibe({
+      installDir: dirs.installDir,
+      plat,
+      version,
+      onOutput: onOutput ?? (() => {}),
+      downloads: vibeChannelDownloads(readVibeChannel(dirs.toolsDir), version, plat),
+    });
+  },
+  test: (installDir, binary) => testVibeVersion(installDir, binary),
+};
+
+/**
+ * Vibe's cage scope on each OS (vibe.ts): its home is the cage's config
+ * folder, its install (the terminal UI + its back end) read-only.
+ */
+const VIBE_CAGES: AgentCageScopes = {
+  linux: (scope, f) =>
+    vibeCageScope(scope, {
+      installDir: f.installDir,
+      homeDir: f.configDir,
+      extraRead: f.extraRead,
+      isRealDir,
+    }),
+  mac: (scope, f) =>
+    vibeMacCageScope(scope, {
+      installDir: f.installDir,
+      homeDir: f.configDir,
+      extraRead: f.extraRead,
+      developerDir: f.developerDir,
+    }),
+  win: (scope, f) =>
+    vibeWinCageScope(scope, {
+      installDir: f.installDir,
+      homeDir: f.configDir,
+      extraRead: f.extraRead,
+    }),
+};
+
+/**
+ * Test an installed Vibe version (vibe-check.ts checkVibe) with a throwaway
+ * home, work folder and scratch (runCagedAgentCheck). The same cage as a
+ * start, all TCP denied but the fake API's port (no broker: nothing of
+ * Mistral's is reached) - macOS: + VIBE_MAC_PROFILE_OPTS; Windows: +
+ * VIBE_WIN_CAGE_ENV, and the check also looks for the files no AppContainer
+ * may open (vibe-check.ts closedItems). Run where Mistral has a build for
+ * this machine (vibe.ts currentVibePlatform).
+ */
+function testVibeVersion(installDir: string, binary: string): Promise<CheckResult> {
+  const plat = currentVibePlatform();
+  return runCagedAgentCheck(installDir, binary, {
+    name: 'Mistral Vibe',
+    dirPrefix: 'tweakable-vibe-check-',
+    offered: () => plat !== null,
+    folders: homeAndScratchFolders,
+    // Vibe leaves read-only folders in its home (vibe.ts removeVibeTree).
+    removeCheckDir: removeVibeTree,
+    contextEvent: 'UserPromptSubmit',
+    env: (c) => ({
+      // (Only run when offered: `plat` is set.)
+      ...vibeEnv(terminalEnv(process.env), c.home, vibeAppServerPath(installDir, plat!)),
+      ...vibeCageEnv({}, c.scratch, c.home),
+    }),
+    cages: VIBE_CAGES,
+    winCageEnv: (c) => ({ ...vibeCageEnv({}, c.scratch, c.home), ...VIBE_WIN_CAGE_ENV }),
+    macProfileOpts: VIBE_MAC_PROFILE_OPTS,
+    run: (o, c) =>
+      checkVibe({
+        ...o,
+        homeDir: c.home,
+        hookCommand: c.hooks.vibeHookCommand,
+        closedItems:
+          process.platform === 'win32' && !c.scope.unconfined
+            ? () => winItemsClosedToContainers(c.checkDir)
+            : undefined,
+      }),
+  });
 }
 
 /**
@@ -1539,6 +1767,11 @@ interface AgentHookSetup {
     appDir: string;
     commandHome: string | null;
   }) => Record<string, unknown>;
+  /**
+   * Mistral Vibe's hook (vibe.ts vibeHookCommand: one shell string, `--vibe`),
+   * written into its hooks.toml at each start.
+   */
+  vibeHookCommand: string;
 }
 
 let agentHookSetup: Promise<AgentHookSetup | null> | null = null;
@@ -1621,6 +1854,7 @@ export function getAgentHooks(): Promise<AgentHookSetup | null> {
         browserLauncher,
         grokHookHandler: grokHookHandler(node, hookScript),
         antigravityHookCommand: antigravityHookCommand(node, hookScript),
+        vibeHookCommand: vibeHookCommand(node, hookScript),
         // Like the hook program: run by the plain bundled node, never from
         // inside a packaged core's app.asar.
         antigravityMcpEntry: (opts: { appDir: string; commandHome: string | null }) =>
@@ -1689,6 +1923,16 @@ const GROK_SIGN_IN: SignInPages = {
 const ANTIGRAVITY_SIGN_IN: SignInPages = {
   vendor: 'Google',
   isSignInUrl: isAntigravitySignInUrl,
+  callbackPort: () => null,
+};
+
+/**
+ * Mistral's sign-in shows a device code; the core opens its page from the
+ * screen (vibe.ts vibeDeviceCodeWatcher) - nothing calls back.
+ */
+const VIBE_SIGN_IN: SignInPages = {
+  vendor: 'Mistral',
+  isSignInUrl: isVibeDeviceUrl,
   callbackPort: () => null,
 };
 
@@ -1981,19 +2225,10 @@ async function codexLaunchCommand(
 }
 
 /**
- * How to launch Grok Build - Linux: agentLinuxLaunchCommand (scope = grok.ts
- * grokCageScope, its sign-in callback on a RANDOM loopback port like Claude
- * Code's, relayed into the empty netns); macOS: agentMacLaunchCommand (scope =
- * grokMacCageScope, never listening: it signs in OUTSIDE the cage - grok.ts
- * GROK_LOGIN_ARGS; its shell tool's zsh gets the developer tools first through
- * the run scratch's .zshrc - grok.ts GROK_MAC_ZSHRC); Windows:
- * agentWinLaunchCommand (scope = grok.ts grokWinCageScope, the AppContainer
- * temp folder created first - grok.ts grokWinTempDir; it signs in INSIDE the
- * cage there, through its $BROWSER and the forwarder's inbound pipe); uncaged
- * only at the Unconfined level (its env still redirects HOME: grok.ts
- * grokEnv). Elsewhere a start is refused rather than run uncaged.
+ * A caged agent's start arguments, as TerminalAgent.launchCommand gets them
+ * (without Claude Code's sign-in cage).
  */
-async function grokLaunchCommand(
+type CagedLaunchArgs = [
   bin: string,
   args: string[],
   env: Record<string, string>,
@@ -2002,102 +2237,70 @@ async function grokLaunchCommand(
   extraRead: string[],
   allowUnix: string[],
   inboundSocket: string | null,
-): Promise<{
-  file: string;
-  args: string[];
-  env: Record<string, string>;
-  caged: boolean;
-  inboundSocket: string | null;
-  forwarderRetry?: boolean;
-}> {
-  const scope = session.activeScope;
-  if (!scope) throw new Error('the containment scope is not ready yet');
-  if (scope.unconfined) {
-    // Windows: its hooks still reach the core (the hook server's pipe bridge).
-    const hookEnv =
-      process.platform === 'win32' ? await claudeWinHookEnv(claudeWinProfile(scope)) : {};
-    return { file: bin, args, env: { ...env, ...hookEnv }, caged: false, inboundSocket: null };
-  }
-  if (!['linux', 'darwin', 'win32'].includes(process.platform)) {
-    throw new Error('Grok Build is not available on this system');
-  }
-  if (!session.runScratchDir) throw new Error('the agent scratch folder is not ready yet');
-  const scratch = session.runScratchDir;
-  session.agentEgressHosts = grokEgressHosts;
-  if (process.platform === 'win32') {
-    const cageScope = grokWinCageScope(scope, { installDir, configDir, extraRead });
-    fs.mkdirSync(agentWinTempDir(scratch, winProfileName(cageScope)), { recursive: true });
-    return agentWinLaunchCommand({
-      name: 'Grok Build',
-      bin,
-      args,
-      env,
-      configDir,
-      cageScope,
-      cageEnv: (proxyEnv, scratchDir) => grokCageEnv(proxyEnv, scratchDir),
-    });
-  }
-  if (process.platform === 'darwin') {
-    const developerDir = macDeveloperDir();
-    const developerBin = macAgentDeveloperBin(developerDir);
-    if (developerBin) writeGrokMacZshrc(scratch, developerBin);
-    return agentMacLaunchCommand({
-      bin,
-      args,
-      env,
-      cageScope: grokMacCageScope(scope, { installDir, configDir, extraRead, developerDir }),
-      cageEnv: (proxyEnv) => grokCageEnv(proxyEnv, scratch),
-      developerDir,
-      allowUnix,
-      allowLoopbackListen: false,
-    });
-  }
-  return agentLinuxLaunchCommand({
-    name: 'Grok Build',
-    bin,
-    args,
-    env,
-    cageScope: grokCageScope(scope, { installDir, configDir, extraRead, isRealDir }),
-    cageEnv: (proxyEnv) => grokCageEnv(proxyEnv, scratch),
-    allowUnix,
-    inboundSocket,
-    // Ephemeral ports only: its browser sign-in listens for the OAuth callback.
-    bindPorts: [0],
-  });
+];
+
+/**
+ * One agent's part of cagedAgentLaunch.
+ */
+interface CagedLaunchSpec {
+  /**
+   * For the log and "<name> is not available on this system".
+   */
+  name: string;
+  /**
+   * Where it is caged (elsewhere a start is refused).
+   */
+  platforms: readonly string[];
+  egressHosts: (scopeHosts: readonly string[]) => string[];
+  cages: AgentCageScopes;
+  /**
+   * Its env additions in the cage (the broker's proxy env, the run scratch,
+   * its config folder).
+   */
+  cageEnv: (
+    proxyEnv: Record<string, string>,
+    scratchDir: string,
+    configDir: string,
+  ) => Record<string, string>;
+  /**
+   * Windows: what it adds to its cage env.
+   */
+  winCageEnv?: Readonly<Record<string, string>>;
+  /**
+   * macOS: it may LISTEN on loopback (agentMacLaunchCommand).
+   */
+  macListen: boolean;
+  /**
+   * macOS: what it adds to the Seatbelt profile.
+   */
+  macProfileOpts?: Readonly<Partial<HelperNetOpts>>;
+  /**
+   * macOS: run before its launch is built (the run scratch, the developer
+   * folder).
+   */
+  macBeforeLaunch?: (scratch: string, developerDir: string | null) => void;
+  /**
+   * macOS: folders put first on its PATH once its launch is built.
+   */
+  macPathFirst?: (scratch: string) => string[];
+  /**
+   * Linux: the loopback ports it may listen on (agentLinuxLaunchCommand).
+   */
+  bindPorts: readonly number[];
 }
 
 /**
- * How to launch Antigravity. It signs in INSIDE the cage on every OS.
- * - Linux: agentLinuxLaunchCommand (scope = antigravity.ts
- *   antigravityCageScope: its home is the cage's config folder). It listens on
- *   ephemeral loopback ports only, for its own two halves - its sign-in hands
- *   back a code to paste, nothing calls back; it needs no pseudo-terminal of
- *   its own: commands go through our command tool.
- * - macOS: agentMacLaunchCommand (scope = antigravityMacCageScope) with the one
- *   rule no other signed-in agent session gets there: it may LISTEN on
- *   loopback - it exits at once otherwise, and Seatbelt cannot keep that
- *   listener on loopback, which is why the user is warned (antigravity.ts
- *   ANTIGRAVITY_PLATFORMS). Its own `open` comes first on the PATH
- *   (antigravity.ts writeAntigravityMacOpen).
- * - Windows: agentWinLaunchCommand (scope = antigravity.ts
- *   antigravityWinCageScope), USERPROFILE + APPDATA = its home (it has no home
- *   variable of its own: those two move it - measured), the AppContainer's
- *   temp folder created first (as Grok's). Its token goes to a file in its
- *   home (the Credential Manager is out of the cage's reach), and it cannot
- *   open the browser itself: the core opens the link it prints.
- * Uncaged only at the Unconfined level (its env still redirects its home:
- * antigravity.ts antigravityEnv). Elsewhere a start is refused rather than run
- * uncaged.
+ * How to launch a caged agent (Grok Build, Antigravity, Mistral Vibe) - Linux:
+ * agentLinuxLaunchCommand; macOS: agentMacLaunchCommand; Windows:
+ * agentWinLaunchCommand, the AppContainer's temp folder created first - each
+ * with its cage scope (`spec.cages`) and its broker's hosts. Uncaged only at
+ * the Unconfined level (its env still redirects its home; on Windows its hooks
+ * reach the core through the hook server's pipe bridge). Elsewhere a start is
+ * refused rather than run uncaged.
  */
-async function antigravityLaunchCommand(
-  bin: string,
-  args: string[],
-  env: Record<string, string>,
-  configDir: string,
-  installDir: string,
-  extraRead: string[],
-  allowUnix: string[],
-  inboundSocket: string | null,
+async function cagedAgentLaunch(
+  spec: CagedLaunchSpec,
+  ...[bin, args, env, configDir, installDir, extraRead, allowUnix, inboundSocket]: CagedLaunchArgs
 ): Promise<{
   file: string;
   args: string[];
@@ -2114,66 +2317,152 @@ async function antigravityLaunchCommand(
       process.platform === 'win32' ? await claudeWinHookEnv(claudeWinProfile(scope)) : {};
     return { file: bin, args, env: { ...env, ...hookEnv }, caged: false, inboundSocket: null };
   }
-  if (!['linux', 'darwin', 'win32'].includes(process.platform)) {
-    throw new Error('Antigravity is not available on this system');
+  if (!spec.platforms.includes(process.platform)) {
+    throw new Error(`${spec.name} is not available on this system`);
   }
   if (!session.runScratchDir) throw new Error('the agent scratch folder is not ready yet');
   const scratch = session.runScratchDir;
-  session.agentEgressHosts = antigravityEgressHosts;
+  session.agentEgressHosts = spec.egressHosts;
+  const folders: AgentCageFolders = { installDir, configDir, extraRead };
   if (process.platform === 'win32') {
-    const cageScope = antigravityWinCageScope(scope, {
-      installDir,
-      homeDir: configDir,
-      extraRead,
-    });
+    const cageScope = spec.cages.win(scope, folders);
     fs.mkdirSync(agentWinTempDir(scratch, winProfileName(cageScope)), { recursive: true });
     return agentWinLaunchCommand({
-      name: 'Antigravity',
+      name: spec.name,
       bin,
       args,
       env,
       configDir,
       cageScope,
-      cageEnv: (proxyEnv, scratchDir) => antigravityCageEnv(proxyEnv, scratchDir, configDir),
+      cageEnv: (proxyEnv, scratchDir) => ({
+        ...spec.cageEnv(proxyEnv, scratchDir, configDir),
+        ...spec.winCageEnv,
+      }),
     });
   }
   if (process.platform === 'darwin') {
     const developerDir = macDeveloperDir();
+    spec.macBeforeLaunch?.(scratch, developerDir);
     const launch = await agentMacLaunchCommand({
       bin,
       args,
       env,
-      cageScope: antigravityMacCageScope(scope, {
-        installDir,
-        homeDir: configDir,
-        extraRead,
-        developerDir,
-      }),
-      cageEnv: (proxyEnv) => antigravityCageEnv(proxyEnv, scratch, configDir),
+      cageScope: spec.cages.mac(scope, { ...folders, developerDir }),
+      cageEnv: (proxyEnv) => spec.cageEnv(proxyEnv, scratch, configDir),
       developerDir,
       allowUnix,
-      allowLoopbackListen: true,
+      allowLoopbackListen: spec.macListen,
+      profileOpts: spec.macProfileOpts,
     });
-    return { ...launch, env: withPathFirst(launch.env, [writeAntigravityMacOpen(scratch)]) };
+    const first = spec.macPathFirst?.(scratch);
+    return first ? { ...launch, env: withPathFirst(launch.env, first) } : launch;
   }
   return agentLinuxLaunchCommand({
-    name: 'Antigravity',
+    name: spec.name,
     bin,
     args,
     env,
-    cageScope: antigravityCageScope(scope, {
-      installDir,
-      homeDir: configDir,
-      extraRead,
-      isRealDir,
-    }),
-    // HOME stays its own home in the cage (the other agents get the run
-    // scratch there): its whole state lives under it.
-    cageEnv: (proxyEnv) => antigravityCageEnv(proxyEnv, scratch, configDir),
+    cageScope: spec.cages.linux(scope, folders),
+    cageEnv: (proxyEnv) => spec.cageEnv(proxyEnv, scratch, configDir),
     allowUnix,
     inboundSocket,
-    bindPorts: [...ANTIGRAVITY_BIND_PORTS],
+    bindPorts: [...spec.bindPorts],
   });
+}
+
+/**
+ * How to launch Grok Build (cagedAgentLaunch) - Linux: its sign-in callback on
+ * a RANDOM loopback port like Claude Code's, relayed into the empty netns;
+ * macOS: never listening: it signs in OUTSIDE the cage (grok.ts
+ * GROK_LOGIN_ARGS), its shell tool's zsh gets the developer tools first
+ * through the run scratch's .zshrc (grok.ts GROK_MAC_ZSHRC); Windows: it signs
+ * in INSIDE the cage, through its $BROWSER and the forwarder's inbound pipe.
+ * Its env still redirects HOME uncaged (grok.ts grokEnv).
+ */
+function grokLaunchCommand(...launch: CagedLaunchArgs): ReturnType<typeof cagedAgentLaunch> {
+  return cagedAgentLaunch(
+    {
+      name: 'Grok Build',
+      platforms: ['linux', 'darwin', 'win32'],
+      egressHosts: grokEgressHosts,
+      cages: GROK_CAGES,
+      cageEnv: (proxyEnv, scratchDir) => grokCageEnv(proxyEnv, scratchDir),
+      macListen: false,
+      macBeforeLaunch: (scratch, developerDir) => {
+        const developerBin = macAgentDeveloperBin(developerDir);
+        if (developerBin) writeGrokMacZshrc(scratch, developerBin);
+      },
+      // Ephemeral ports only: its browser sign-in listens for the OAuth
+      // callback.
+      bindPorts: [0],
+    },
+    ...launch,
+  );
+}
+
+/**
+ * How to launch Antigravity (cagedAgentLaunch). It signs in INSIDE the cage on
+ * every OS.
+ * - Linux: it listens on ephemeral loopback ports only, for its own two
+ *   halves - its sign-in hands back a code to paste, nothing calls back; it
+ *   needs no pseudo-terminal of its own: commands go through our command tool.
+ * - macOS: the one rule no other signed-in agent session gets there: it may
+ *   LISTEN on loopback - it exits at once otherwise, and Seatbelt cannot keep
+ *   that listener on loopback, which is why the user is warned (antigravity.ts
+ *   ANTIGRAVITY_PLATFORMS). Its own `open` comes first on the PATH
+ *   (antigravity.ts writeAntigravityMacOpen).
+ * - Windows: USERPROFILE + APPDATA = its home (it has no home variable of its
+ *   own: those two move it - measured). Its token goes to a file in its home
+ *   (the Credential Manager is out of the cage's reach), and it cannot open
+ *   the browser itself: the core opens the link it prints.
+ * Its env still redirects its home uncaged (antigravity.ts antigravityEnv).
+ */
+function antigravityLaunchCommand(...launch: CagedLaunchArgs): ReturnType<typeof cagedAgentLaunch> {
+  return cagedAgentLaunch(
+    {
+      name: 'Antigravity',
+      platforms: ['linux', 'darwin', 'win32'],
+      egressHosts: antigravityEgressHosts,
+      cages: ANTIGRAVITY_CAGES,
+      // HOME stays its own home in the cage (the other agents get the run
+      // scratch there): its whole state lives under it.
+      cageEnv: (proxyEnv, scratchDir, homeDir) => antigravityCageEnv(proxyEnv, scratchDir, homeDir),
+      macListen: true,
+      macPathFirst: (scratch) => [writeAntigravityMacOpen(scratch)],
+      bindPorts: ANTIGRAVITY_BIND_PORTS,
+    },
+    ...launch,
+  );
+}
+
+/**
+ * How to launch Mistral Vibe (cagedAgentLaunch) - its home is the cage's
+ * config folder, its install (the terminal UI + its back end) read-only;
+ * macOS: + VIBE_MAC_PROFILE_OPTS; Windows: + VIBE_WIN_CAGE_ENV (its commands
+ * and hooks in Windows PowerShell, its Esc kill through the shim's command
+ * jobs). It listens on no port (its two halves talk over pipes; its sign-in
+ * shows a device code - on macOS once the cage refused the callback port it
+ * asks for first, on Windows by VIBE_WIN_ENV) and its shell tool runs on
+ * pipes, no pseudo-terminal of its own (measured 3.2.7). Its env still
+ * redirects its home uncaged (vibe.ts vibeEnv).
+ */
+function vibeLaunchCommand(...launch: CagedLaunchArgs): ReturnType<typeof cagedAgentLaunch> {
+  return cagedAgentLaunch(
+    {
+      name: 'Mistral Vibe',
+      platforms: VIBE_PLATFORMS,
+      egressHosts: vibeEgressHosts,
+      cages: VIBE_CAGES,
+      // VIBE_HOME stays its own home in the cage; HOME + TMPDIR = the run
+      // scratch (vibe.ts vibeCageEnv).
+      cageEnv: (proxyEnv, scratchDir, homeDir) => vibeCageEnv(proxyEnv, scratchDir, homeDir),
+      winCageEnv: VIBE_WIN_CAGE_ENV,
+      macListen: false,
+      macProfileOpts: VIBE_MAC_PROFILE_OPTS,
+      bindPorts: [],
+    },
+    ...launch,
+  );
 }
 
 /**
@@ -2223,7 +2512,8 @@ async function claudeMacLaunchCommand(
  * PATH; its processes may signal each other, so it can stop the commands it
  * started (agent-cli.ts macAgentProfileOpts). `allowLoopbackListen`: a
  * signed-out Claude Code's own sign-in, and Antigravity (no other signed-in
- * session; sandbox.ts HelperNetOpts).
+ * session; sandbox.ts HelperNetOpts). `profileOpts`: what one agent adds to
+ * the profile (Vibe: vibe.ts VIBE_MAC_PROFILE_OPTS).
  */
 async function agentMacLaunchCommand(o: {
   bin: string;
@@ -2234,6 +2524,7 @@ async function agentMacLaunchCommand(o: {
   developerDir: string | null;
   allowUnix: string[];
   allowLoopbackListen: boolean;
+  profileOpts?: Readonly<Partial<HelperNetOpts>>;
 }): Promise<{
   file: string;
   args: string[];
@@ -2255,12 +2546,10 @@ async function agentMacLaunchCommand(o: {
     session.agentBroker.setHosts(o.cageScope.hosts);
   }
   fs.mkdirSync(session.runScratchDir, { recursive: true });
-  const confined = macConfinedArgv(
-    o.cageScope,
-    o.bin,
-    o.args,
-    macAgentProfileOpts(session.agentBroker.address.port, o.allowUnix, o.allowLoopbackListen),
-  );
+  const confined = macConfinedArgv(o.cageScope, o.bin, o.args, {
+    ...macAgentProfileOpts(session.agentBroker.address.port, o.allowUnix, o.allowLoopbackListen),
+    ...o.profileOpts,
+  });
   const cagedEnv = { ...o.env, ...o.cageEnv({ ...session.agentBroker.proxyEnv() }) };
   const developerBin = macAgentDeveloperBin(o.developerDir);
   return {
@@ -2855,13 +3144,53 @@ function prepareAntigravityStart(start: TerminalStart): string[] {
 }
 
 /**
+ * Mistral Vibe's start: our hooks in its hooks.toml and our instructions in
+ * this app's agent file, both in its home (vibe.ts writeVibeHookFile +
+ * writeVibeAgentFile - it reads the app's AGENTS.md itself), and its argv
+ * (vibe.ts vibeLaunchArgs).
+ */
+function prepareVibeStart(start: TerminalStart): string[] {
+  const { configDir, hooks, trustFrom, model, effort, resume, reproAvailable, dataAvailable } =
+    start;
+  // Its hooks load only from files: ours are rewritten at every start (the
+  // user's own kept); without the hook channel, ours are taken out - no stale
+  // one is left to run.
+  writeVibeHookFile(configDir, hooks?.vibeHookCommand ?? null);
+  // This app's agent: its instructions are appended to Vibe's own system
+  // prompt and read once at the start; one file per app, keyed on the
+  // folder's real path, so two apps' sessions never read each other's.
+  const agent = writeVibeAgentFile(
+    configDir,
+    trustFrom,
+    buildVibePrompt(...instructionArgs(reproAvailable && !!hooks, dataAvailable && !!hooks)),
+  );
+  // The app folder trusted for this start only, its approval policy, the
+  // Model + Effort (its thinking level: Codex's Ultra, saved under another
+  // choice, runs as Max - Vibe has no such level); History = its own
+  // "continue", the folder's last session (vibe.ts vibeLaunchArgs).
+  // A level the model lacks fails every turn (measured 3.2.7): the nearest
+  // one it offers, from its own catalog (vibe.ts vibeThinkingFor).
+  const wanted = effort === 'ultra' ? 'max' : effort;
+  const thinking = vibeThinkingFor(wanted, vibeModelThinkingLevels(configDir, model));
+  if (!resume && thinking !== wanted) {
+    logShell(
+      'info',
+      'terminal',
+      `Mistral Vibe: its model has no "${wanted}" thinking level - starting with ` +
+        `${thinking ? `"${thinking}"` : 'its own default'}`,
+    );
+  }
+  return vibeLaunchArgs({ agent, model, thinking: thinking ?? '', resume });
+}
+
+/**
  * The coding-agent CLIs of the terminal, as data: what the IPC handlers and the
  * terminal start look up by the panel's `agent` id, the preparation of each
  * start included (`prepare`). Their sign-in flows, ready states and Claude
  * Code's Windows console restart differ in behaviour, so the start handler
  * (main.ts startTerminal) keeps those as explicit branches.
  */
-export type TerminalAgentId = 'claude-code' | 'codex' | 'grok-build' | 'antigravity';
+export type TerminalAgentId = 'claude-code' | 'codex' | 'grok-build' | 'antigravity' | 'vibe';
 export interface TerminalAgent {
   /**
    * also the prefix of its IPC channels (shell:<id>-status, shell:<id>-install,
@@ -2871,21 +3200,22 @@ export interface TerminalAgent {
   name: string;
   /**
    * Its AI choice in Settings > AI (ai-pro.ts: Claude Code is a Pro choice,
-   * Codex, Grok Build and Antigravity are free).
+   * Codex, Grok Build, Antigravity and Mistral Vibe are free).
    */
-  provider: 'anthropic' | 'openai' | 'xai' | 'google';
-  billing: 'claude-code' | 'codex' | 'grok-build' | 'antigravity';
+  provider: 'anthropic' | 'openai' | 'xai' | 'google' | 'mistral';
   updater: AgentUpdater;
   signIn: SignInPages;
   hookSignals: Readonly<Record<string, TurnSignal>>;
   /**
    * What it installs on this machine, for the install log (its npm package,
-   * Grok's or Antigravity's build name), undefined where it is not offered.
+   * or Grok's, Antigravity's or Vibe's build name: `vibe-<build>`), undefined
+   * where it is not offered.
    */
   pkg: () => string | undefined;
   /**
-   * Not offered here "yet" (Codex on Windows waits for an upstream fix) rather
-   * than not at all: only the wording of the "not available" install error.
+   * Where it is not offered, it may come later (Codex on Windows waits for an
+   * upstream fix): its "not available" install error then ends in "yet". Only
+   * that wording.
    */
   notYet: boolean;
   dirs: () => { installDir: string; configDir: string };
@@ -2929,7 +3259,6 @@ export const TERMINAL_AGENTS: Readonly<Record<TerminalAgentId, TerminalAgent>> =
     id: 'claude-code',
     name: 'Claude Code',
     provider: 'anthropic',
-    billing: 'claude-code',
     updater: claudeUpdater,
     signIn: CLAUDE_SIGN_IN,
     hookSignals: CLAUDE_HOOK_SIGNALS,
@@ -2945,7 +3274,6 @@ export const TERMINAL_AGENTS: Readonly<Record<TerminalAgentId, TerminalAgent>> =
     id: 'codex',
     name: 'Codex',
     provider: 'openai',
-    billing: 'codex',
     updater: codexUpdater,
     signIn: CODEX_SIGN_IN,
     hookSignals: CODEX_HOOK_SIGNALS,
@@ -2961,7 +3289,6 @@ export const TERMINAL_AGENTS: Readonly<Record<TerminalAgentId, TerminalAgent>> =
     id: 'grok-build',
     name: 'Grok Build',
     provider: 'xai',
-    billing: 'grok-build',
     updater: grokUpdater,
     signIn: GROK_SIGN_IN,
     hookSignals: GROK_HOOK_SIGNALS,
@@ -2983,7 +3310,6 @@ export const TERMINAL_AGENTS: Readonly<Record<TerminalAgentId, TerminalAgent>> =
     id: 'antigravity',
     name: 'Antigravity',
     provider: 'google',
-    billing: 'antigravity',
     updater: antigravityUpdater,
     signIn: ANTIGRAVITY_SIGN_IN,
     hookSignals: ANTIGRAVITY_HOOK_SIGNALS,
@@ -3017,14 +3343,49 @@ export const TERMINAL_AGENTS: Readonly<Record<TerminalAgentId, TerminalAgent>> =
      */
     waitsForPreviousExit: true,
   },
+  vibe: {
+    id: 'vibe',
+    name: 'Mistral Vibe',
+    provider: 'mistral',
+    updater: vibeUpdater,
+    signIn: VIBE_SIGN_IN,
+    hookSignals: VIBE_HOOK_SIGNALS,
+    /**
+     * Not an npm package: Mistral's build for this machine (vibe-install.ts).
+     */
+    pkg: () => {
+      const plat = currentVibePlatform();
+      return plat ? `vibe-${plat.build}` : undefined;
+    },
+    notYet: false,
+    dirs: () => vibeVersions.dirs(),
+    findBinary: vibeVersions.findBinary,
+    /**
+     * Its back end is the one beside the terminal UI of the version in use.
+     */
+    env: (base, configDir) =>
+      vibeEnv(
+        base,
+        configDir,
+        vibeAppServerPath(vibeVersions.dirs().installDir, currentVibePlatform()!),
+      ),
+    launchCommand: vibeLaunchCommand,
+    prepare: prepareVibeStart,
+    /**
+     * Its History (`--continue`) takes the folder's last session only once no
+     * process holds it: a start while the previous one is still ending opens
+     * a NEW empty session instead (measured 3.2.7).
+     */
+    waitsForPreviousExit: true,
+  },
 };
 
 /**
  * The agent the panel asked for, or null for an unknown id.
  */
 export function terminalAgent(id: unknown): TerminalAgent | null {
-  return id === 'claude-code' || id === 'codex' || id === 'grok-build' || id === 'antigravity'
-    ? TERMINAL_AGENTS[id]
+  return typeof id === 'string' && Object.hasOwn(TERMINAL_AGENTS, id)
+    ? TERMINAL_AGENTS[id as TerminalAgentId]
     : null;
 }
 
@@ -3072,9 +3433,10 @@ export function installTerminalAgent(
  * use - Linux + macOS) or xAI's unmodified Grok Build (grok.ts: the same
  * pattern, a download instead of npm - Linux, macOS + Windows) or Google's
  * unmodified Antigravity (antigravity.ts: the same pattern - Linux, macOS +
- * Windows), inside the agent's cage (TERMINAL_AGENTS); the `agent` id says
- * which. Never a plain shell. A packaged core offers it only where that cage
- * exists (terminalOffered); elsewhere it answers "unavailable" and starts
+ * Windows) or Mistral's unmodified Vibe (vibe.ts: the same pattern - Linux,
+ * macOS + Windows), inside the agent's cage (TERMINAL_AGENTS); the `agent` id
+ * says which. Never a plain shell. A packaged core offers it only where that
+ * cage exists (terminalOffered); elsewhere it answers "unavailable" and starts
  * nothing.
  */
 export const terminalAvailable = (): boolean =>

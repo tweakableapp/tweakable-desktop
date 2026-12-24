@@ -35,12 +35,29 @@
 //     of two CPUs on Windows on ARM (an ARM64 node stopping an x64 command,
 //     an x64 program stopping an ARM64 one): the tree ends, and the first
 //     program alone makes jobs - the mark it leaves in its children crosses
-//     between the x64 and the ARM64 shim.
+//     between the x64 and the ARM64 shim;
+//   - the job per command held by a NAMED program
+//     (CAGE_SHIM_COMMAND_JOBS=vibe-app-server.exe, what the core sets for
+//     Mistral Vibe, whose commands come from a child of its first program): a
+//     program of that name, started by the first program, stops its command
+//     tree with taskkill; with `1` the same call is refused - the negative
+//     control;
+//   - hidden names (CAGE_SHIM_HIDE_NAMES=bash.exe|pwsh.exe, what the core sets
+//     for Mistral Vibe): a caged node finds no file of those names (any case,
+//     any folder) while a neighbour stays there; without the switch it finds
+//     them;
+//   - private ACLs (CAGE_SHIM_PRIVATE_ACL=1, what the core sets for Mistral
+//     Vibe): a caged program uses the folder and reopens the file it has just
+//     made with a protected "SYSTEM, Administrators, owner" list built from
+//     SDDL (Python's os.mkdir(mode=0o700) and the filelock package's lock
+//     files), and each list holds one more entry, this container with
+//     Modify, nothing inherited; without the switch both are refused to the
+//     program that made them - the negative control.
 // Skips off Windows or without the prebuilt helper + shim / the bundled node.
 //==============================================================================
 
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -218,16 +235,27 @@ function findCsc(): string | undefined {
 
 /**
  * Compile a C# source into `<work>\<name>.exe` for that platform (`x64`,
- * `anycpu`) and return the program.
+ * `anycpu`, `arm64`) and return the program. The .NET Framework's compiler
+ * knows no `arm64`: that one is an x64 build whose header is then marked
+ * ARM64 - such a program holds no machine code, so Windows on ARM runs it as
+ * a native ARM64 process (what a newer compiler's `-platform:arm64` writes).
  */
 function compileCs(csc: string, work: string, name: string, cs: string, platform: string): string {
   const source = path.join(work, `${name}.cs`);
   const exe = path.join(work, `${name}.exe`);
   fs.writeFileSync(source, cs);
-  const c = spawnSync(csc, ['-nologo', `-platform:${platform}`, `-out:${exe}`, source], {
+  const arm64 = platform === 'arm64';
+  const target = arm64 ? 'x64' : platform;
+  const c = spawnSync(csc, ['-nologo', `-platform:${target}`, `-out:${exe}`, source], {
     encoding: 'utf8',
   });
   assert.equal(c.status, 0, `csc: ${c.stdout}${c.stderr}`);
+  if (arm64) {
+    // The "machine" field of the PE header, 4 bytes after its signature.
+    const image = fs.readFileSync(exe);
+    image.writeUInt16LE(0xaa64, image.readUInt32LE(0x3c) + 4);
+    fs.writeFileSync(exe, image);
+  }
   return exe;
 }
 
@@ -427,74 +455,287 @@ if (process.argv[2] === 'shell') {
 }
 `;
 
+/**
+ * The named-holder variant's first program: it starts a copy of the node
+ * runtime named jobs-holder.exe on root.cjs (whose commands then run on the
+ * real node, TW_REAL_NODE) and ends with it.
+ */
+const HOLDER_LAUNCHER = `const { spawn } = require('node:child_process');
+const path = require('node:path');
+const h = spawn(path.join(__dirname, 'jobs-holder.exe'), [...process.execArgv, path.join(__dirname, 'root.cjs')], {
+  stdio: 'inherit',
+  env: { ...process.env, TW_REAL_NODE: process.execPath },
+});
+h.on('exit', (c) => process.exit(c === null ? 1 : c));
+`;
+
+/**
+ * One run of COMMAND_JOBS_ROOT in the cage, checked step by step: `jobsEnv`
+ * = CAGE_SHIM_COMMAND_JOBS (none = off); `holder` = root.cjs runs in a
+ * jobs-holder.exe its first program starts; `jobs` = whether its tree kills
+ * should work.
+ */
+async function commandJobsRun(
+  t: TestContext,
+  label: string,
+  opts: { jobsEnv: string | null; holder: boolean; jobs: boolean },
+): Promise<void> {
+  const { jobs } = opts;
+  const work = tmpWork(t, 'tw-wshim-jobs-');
+  const script = path.join(work, 'root.cjs');
+  let entry = script;
+  if (opts.holder) {
+    fs.writeFileSync(
+      script,
+      COMMAND_JOBS_ROOT.replaceAll('process.execPath', 'process.env.TW_REAL_NODE'),
+    );
+    fs.copyFileSync(resolveNodeRuntime(coreRoot)!.node, path.join(work, 'jobs-holder.exe'));
+    entry = path.join(work, 'launcher.cjs');
+    fs.writeFileSync(entry, HOLDER_LAUNCHER);
+  } else {
+    fs.writeFileSync(script, COMMAND_JOBS_ROOT);
+  }
+  const [file, args] = nodeCmd(entry);
+  const confined = winConfinedArgv(coreRoot, scopeFor(work), file, args);
+  const run = spawn(confined.file, confined.args, {
+    cwd: work,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, ...(opts.jobsEnv ? { CAGE_SHIM_COMMAND_JOBS: opts.jobsEnv } : {}) },
+  });
+  const r = collect(run);
+  // Whatever fails below, the helper's end takes the caged tree with it.
+  t.after(async () => {
+    run.kill('SIGKILL');
+    await r.exit;
+  });
+  const step = async (name: string): Promise<Record<string, number>> => {
+    const result = path.join(work, `${name}.json`);
+    assert.ok(await waitFor(() => fs.existsSync(result), 30000), `${label}, ${name}: ${r.out()}`);
+    return JSON.parse(fs.readFileSync(result, 'utf8')) as Record<string, number>;
+  };
+  const go = (name: string) => fs.writeFileSync(path.join(work, `${name}.go`), '');
+  const leaf = (tag: string) => Number(fs.readFileSync(path.join(work, `${tag}.leaf`), 'utf8'));
+
+  // Claude Code's call on command a: with the jobs its shell and its
+  // detached grandchild end, and command b runs on.
+  const first = await step('first');
+  const [a, b] = [first.a!, first.b!];
+  const [leafA, leafB] = [leaf('a'), leaf('b')];
+  if (jobs) {
+    assert.equal(first.tree, 0, `${label}: ${r.out()}`);
+    assert.ok(await waitFor(() => !alive(a) && !alive(leafA), 5000), 'command a ended, whole tree');
+  } else {
+    assert.notEqual(first.tree, 0, 'the AppContainer refuses taskkill');
+    assert.ok(alive(a) && alive(leafA), 'without the jobs command a runs on');
+  }
+  assert.ok(alive(b) && alive(leafB), `${label}: command b runs on`);
+  go('first');
+
+  // Not a tree kill of one of its own children: the call runs as it is.
+  const second = await step('second');
+  assert.notEqual(second.notOurs, 0, `${label}: a process that is not its child`);
+  assert.notEqual(second.noTree, 0, `${label}: no /T`);
+  assert.ok(alive(b) && alive(leafB), `${label}: command b still runs`);
+  go('second');
+
+  // Other spellings of the same call (by name, lower case, another order).
+  const third = await step('third');
+  if (jobs) {
+    assert.equal(third.tree, 0, `${label}: ${r.out()}`);
+    assert.ok(await waitFor(() => !alive(b) && !alive(leafB), 5000), 'command b ended, whole tree');
+  } else {
+    assert.notEqual(third.tree, 0);
+    assert.ok(alive(b) && alive(leafB), 'without the jobs command b runs on');
+  }
+  go('third');
+  assert.equal(await r.exit, 0, `${label}: ${r.out()}`);
+}
+
 test('e2e (Windows): with command jobs, taskkill /PID <pid> /T /F from the first program ends that command tree', async (t) => {
   const why = skipReason();
   if (why) return t.skip(why);
-  for (const jobs of [true, false]) {
-    const label = jobs ? 'command jobs on' : 'command jobs off';
-    const work = tmpWork(t, 'tw-wshim-jobs-');
-    const script = path.join(work, 'root.cjs');
-    fs.writeFileSync(script, COMMAND_JOBS_ROOT);
+  await commandJobsRun(t, 'command jobs on', { jobsEnv: '1', holder: false, jobs: true });
+  await commandJobsRun(t, 'command jobs off', { jobsEnv: null, holder: false, jobs: false });
+});
+
+test('e2e (Windows): with command jobs held by a named program, its taskkill /T /F ends its command tree; with 1 it does not', async (t) => {
+  const why = skipReason();
+  if (why) return t.skip(why);
+  await commandJobsRun(t, 'held by jobs-holder.exe', {
+    jobsEnv: 'other.exe|JOBS-HOLDER.EXE',
+    holder: true,
+    jobs: true,
+  });
+  await commandJobsRun(t, 'held by the first program only', {
+    jobsEnv: '1',
+    holder: true,
+    jobs: false,
+  });
+});
+
+/**
+ * The hidden-names probe: what a caged node sees of bash.exe, Sub\BASH.EXE,
+ * pwsh.exe and keep.exe (exists, stat, access), one JSON line.
+ */
+const HIDE_PROBE = `const fs = require('node:fs'), path = require('node:path');
+const look = (p) => {
+  const r = { exists: fs.existsSync(p) };
+  try { fs.statSync(p); r.stat = 'ok'; } catch (e) { r.stat = e.code; }
+  try { fs.accessSync(p); r.access = 'ok'; } catch (e) { r.access = e.code; }
+  return r;
+};
+const out = {};
+for (const n of ['bash.exe', path.join('Sub', 'BASH.EXE'), 'pwsh.exe', 'keep.exe']) out[n] = look(path.join(__dirname, n));
+console.log('RESULT ' + JSON.stringify(out));
+`;
+
+test('e2e (Windows): with hidden names a caged node finds no file of those names, a neighbour stays', async (t) => {
+  const why = skipReason();
+  if (why) return t.skip(why);
+  for (const hide of [true, false]) {
+    const work = tmpWork(t, 'tw-wshim-hide-');
+    fs.mkdirSync(path.join(work, 'Sub'));
+    for (const n of ['bash.exe', path.join('Sub', 'BASH.EXE'), 'pwsh.exe', 'keep.exe']) {
+      fs.writeFileSync(path.join(work, n), 'x');
+    }
+    const script = path.join(work, 'probe.cjs');
+    fs.writeFileSync(script, HIDE_PROBE);
     const [file, args] = nodeCmd(script);
     const confined = winConfinedArgv(coreRoot, scopeFor(work), file, args);
     const run = spawn(confined.file, confined.args, {
       cwd: work,
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, ...(jobs ? { CAGE_SHIM_COMMAND_JOBS: '1' } : {}) },
+      env: { ...process.env, ...(hide ? { CAGE_SHIM_HIDE_NAMES: 'bash.exe|PWSH.exe' } : {}) },
     });
     const r = collect(run);
-    // Whatever fails below, the helper's end takes the caged tree with it.
-    t.after(async () => {
-      run.kill('SIGKILL');
-      await r.exit;
+    assert.equal(await r.exit, 0, r.out());
+    const line = r
+      .out()
+      .split(/\r?\n/)
+      .find((l) => l.startsWith('RESULT '));
+    assert.ok(line, r.out());
+    const seen = JSON.parse(line.slice(7)) as Record<
+      string,
+      { exists: boolean; stat: string; access: string }
+    >;
+    const there = { exists: true, stat: 'ok', access: 'ok' };
+    const gone = { exists: false, stat: 'ENOENT', access: 'ENOENT' };
+    for (const n of ['bash.exe', path.join('Sub', 'BASH.EXE'), 'pwsh.exe']) {
+      assert.deepEqual(seen[n], hide ? gone : there, `${hide ? 'hidden' : 'not hidden'}: ${n}`);
+    }
+    assert.deepEqual(seen['keep.exe'], there, 'the neighbour stays');
+  }
+});
+
+/**
+ * The private-ACL probe (its argument: a folder of the cage): makes
+ * `private\` with the protected list Python's os.mkdir(mode=0o700) passes and
+ * `private.lock` with the filelock package's, both converted from SDDL, then
+ * uses the folder (a file written, read, deleted) and reopens the file; one
+ * "RESULT folder=<ok | error> file=<ok | error> cpu=<X64 | Arm64>" line (the
+ * CPU the probe runs as).
+ */
+const PRIVATE_ACL_CS = `using System;
+using System.IO;
+using System.Runtime.InteropServices;
+static class Probe {
+  [StructLayout(LayoutKind.Sequential)]
+  struct SA { public int nLength; public IntPtr lpSecurityDescriptor; public int bInheritHandle; }
+  [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+  static extern bool ConvertStringSecurityDescriptorToSecurityDescriptorW(string sddl, int rev, out IntPtr sd, IntPtr size);
+  [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+  static extern bool CreateDirectoryW(string path, ref SA sa);
+  [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+  static extern IntPtr CreateFileW(string path, uint access, uint share, ref SA sa, uint disp, uint flags, IntPtr tmpl);
+  [DllImport("kernel32.dll")]
+  static extern bool CloseHandle(IntPtr h);
+  static SA Private(string sddl) {
+    IntPtr sd;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, 1, out sd, IntPtr.Zero)) throw new Exception("sddl");
+    SA sa = new SA();
+    sa.nLength = Marshal.SizeOf(typeof(SA));
+    sa.lpSecurityDescriptor = sd;
+    return sa;
+  }
+  static string Try(Action a) { try { a(); return "ok"; } catch (Exception e) { return e.GetType().Name; } }
+  static int Main(string[] a) {
+    string dir = Path.Combine(a[0], "private");
+    SA forDir = Private("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)");
+    string folder = !CreateDirectoryW(dir, ref forDir) ? "not-made" : Try(() => {
+      string f = Path.Combine(dir, "f.txt");
+      File.WriteAllText(f, "x");
+      File.ReadAllText(f);
+      File.Delete(f);
     });
-    const step = async (name: string): Promise<Record<string, number>> => {
-      const result = path.join(work, `${name}.json`);
-      assert.ok(await waitFor(() => fs.existsSync(result), 30000), `${label}, ${name}: ${r.out()}`);
-      return JSON.parse(fs.readFileSync(result, 'utf8')) as Record<string, number>;
-    };
-    const go = (name: string) => fs.writeFileSync(path.join(work, `${name}.go`), '');
-    const leaf = (tag: string) => Number(fs.readFileSync(path.join(work, `${tag}.leaf`), 'utf8'));
-
-    // Claude Code's call on command a: with the jobs its shell and its
-    // detached grandchild end, and command b runs on.
-    const first = await step('first');
-    const [a, b] = [first.a!, first.b!];
-    const [leafA, leafB] = [leaf('a'), leaf('b')];
-    if (jobs) {
-      assert.equal(first.tree, 0, `${label}: ${r.out()}`);
-      assert.ok(
-        await waitFor(() => !alive(a) && !alive(leafA), 5000),
-        'command a ended, whole tree',
-      );
-    } else {
-      assert.notEqual(first.tree, 0, 'the AppContainer refuses taskkill');
-      assert.ok(alive(a) && alive(leafA), 'without the jobs command a runs on');
+    string lockFile = Path.Combine(a[0], "private.lock");
+    SA forFile = Private("D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;OW)");
+    IntPtr h = CreateFileW(lockFile, 0xC0000000, 3, ref forFile, 1, 0x80, IntPtr.Zero);
+    string file = "not-made";
+    if (h != new IntPtr(-1)) {
+      CloseHandle(h);
+      file = Try(() => File.AppendAllText(lockFile, "x"));
     }
-    assert.ok(alive(b) && alive(leafB), `${label}: command b runs on`);
-    go('first');
+    Console.WriteLine("RESULT folder=" + folder + " file=" + file + " cpu=" + RuntimeInformation.ProcessArchitecture);
+    return 0;
+  }
+}
+`;
 
-    // Not a tree kill of one of its own children: the call runs as it is.
-    const second = await step('second');
-    assert.notEqual(second.notOurs, 0, `${label}: a process that is not its child`);
-    assert.notEqual(second.noTree, 0, `${label}: no /T`);
-    assert.ok(alive(b) && alive(leafB), `${label}: command b still runs`);
-    go('second');
+/**
+ * The entries `icacls` prints for a file or folder, one string each (the
+ * integrity label left out: no access entry).
+ */
+function aclEntries(target: string): string[] {
+  const r = spawnSync('icacls', [target], { encoding: 'utf8' });
+  assert.equal(r.status, 0, `icacls: ${r.stdout}${r.stderr}`);
+  return r.stdout
+    .split(/\r?\n/)
+    .map((l) => (l.startsWith(target) ? l.slice(target.length) : l).trim())
+    .filter((l) => /:(\([A-Z,]+\))+$/.test(l) && !/\(NW\)$/.test(l));
+}
 
-    // Other spellings of the same call (by name, lower case, another order).
-    const third = await step('third');
-    if (jobs) {
-      assert.equal(third.tree, 0, `${label}: ${r.out()}`);
-      assert.ok(
-        await waitFor(() => !alive(b) && !alive(leafB), 5000),
-        'command b ended, whole tree',
-      );
-    } else {
-      assert.notEqual(third.tree, 0);
-      assert.ok(alive(b) && alive(leafB), 'without the jobs command b runs on');
+test('e2e (Windows): with private ACLs a caged program uses the private folder and file it makes, closed to others', async (t) => {
+  const why = skipReason();
+  if (why) return t.skip(why);
+  const csc = findCsc();
+  if (!csc) return t.skip(NO_CSC);
+
+  // x64 everywhere (emulated on Windows on ARM: the x64 shim); there, a native
+  // ARM64 build too (the ARM64 shim).
+  for (const platform of process.arch === 'arm64' ? ['x64', 'arm64'] : ['x64']) {
+    for (const on of [true, false]) {
+      const work = tmpWork(t, 'tw-wshim-acl-');
+      const exe = compileCs(csc, work, 'probe', PRIVATE_ACL_CS, platform);
+      const run = spawnConfined(coreRoot, scopeFor(work), exe, [work], {
+        cwd: work,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: { ...process.env, ...(on ? { CAGE_SHIM_PRIVATE_ACL: '1' } : {}) },
+      });
+      const r = collect(run);
+      const label = `${platform}, ${on ? 'on' : 'off'}`;
+      assert.equal(await r.exit, 0, `${label}: ${r.out()}`);
+      const denied = 'UnauthorizedAccessException';
+      const each = on ? 'ok' : denied;
+      const cpu = platform === 'arm64' ? 'Arm64' : 'X64';
+      assert.match(r.out(), new RegExp(`RESULT folder=${each} file=${each} cpu=${cpu}\\b`), label);
+
+      // From outside the cage: each list is still protected (nothing
+      // inherited) and holds SYSTEM, Administrators, the owner - and, with the
+      // switch, this container alone with Modify (inherited by what the
+      // folder gets, plain on the file).
+      for (const [name, modify] of [
+        ['private', '(OI)(CI)(M,DC)'],
+        ['private.lock', '(M,DC)'],
+      ]) {
+        const entries = aclEntries(path.join(work, name));
+        assert.equal(entries.length, on ? 4 : 3, `${label} ${name}: ${entries.join(' | ')}`);
+        assert.ok(!entries.some((e) => e.includes('(I)')), `${label} ${name}: inherited`);
+        const containers = entries.filter((e) => /^S-1-15-2-[\d-]+:/.test(e));
+        assert.equal(containers.length, on ? 1 : 0, `${label} ${name}: ${entries.join(' | ')}`);
+        if (on)
+          assert.ok(containers[0].endsWith(`:${modify}`), `${label} ${name}: ${containers[0]}`);
+      }
     }
-    go('third');
-    assert.equal(await r.exit, 0, `${label}: ${r.out()}`);
   }
 });
 

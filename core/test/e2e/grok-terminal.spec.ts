@@ -101,24 +101,25 @@ test('Grok Build terminal: Settings > AI > xAI runs Grok caged in the app folder
   test.setTimeout(180_000);
   const mac = process.platform === 'darwin';
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tw-grok-e2e-'));
-  // Where the core (HOME=home) installs Grok + keeps its GROK_HOME.
-  const gx = grokPaths(coreDataRoot(home));
-  const rec = (name: string) => path.join(gx.configDir, 'fake', name);
-  const debugPort = await freePort();
-  // Overrides a user may have in their shell: none may reach Grok (grok.ts
-  // isGrokOverrideEnv - an API key would bill it instead of the plan).
-  const app: ElectronApplication = await launchCore(home, {
-    debugPort,
-    env: {
-      XAI_API_KEY: 'xai-from-the-shell',
-      GROK_CONFIG: '/nonexistent/overlay.toml',
-      CURSOR_API_KEY: 'cursor-from-the-shell',
-    },
-  });
-  const { sawMarker, dump } = collectOutput(app);
+  let launched: ElectronApplication | null = null;
   let appBrowser: Browser | null = null;
-
   try {
+    // Where the core (HOME=home) installs Grok + keeps its GROK_HOME.
+    const gx = grokPaths(coreDataRoot(home));
+    const rec = (name: string) => path.join(gx.configDir, 'fake', name);
+    const debugPort = await freePort();
+    // Overrides a user may have in their shell: none may reach Grok (grok.ts
+    // isGrokOverrideEnv - an API key would bill it instead of the plan).
+    const app = (launched = await launchCore(home, {
+      debugPort,
+      env: {
+        XAI_API_KEY: 'xai-from-the-shell',
+        GROK_CONFIG: '/nonexistent/overlay.toml',
+        CURSOR_API_KEY: 'cursor-from-the-shell',
+      },
+    }));
+    const { sawMarker, dump } = collectOutput(app);
+
     expect(await sawMarker('[app] window shown', 90_000), dump()).toBe(true);
     const ui = await openAiSettings(app, debugPort);
     appBrowser = ui.browser;
@@ -596,7 +597,7 @@ test('Grok Build terminal: Settings > AI > xAI runs Grok caged in the app folder
     }
   } finally {
     await appBrowser?.close().catch(() => {});
-    await closeCore(app);
+    if (launched) await closeCore(launched);
     fs.rmSync(ESCAPE_FILE, { force: true });
     await removeHome(home);
   }
@@ -607,18 +608,19 @@ test('Grok Build terminal: the model dropdown lists the account’s models (cage
   test.setTimeout(150_000);
   const mac = process.platform === 'darwin';
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tw-grok-models-e2e-'));
-  const gx = grokPaths(coreDataRoot(home));
-  const rec = (name: string) => path.join(gx.configDir, 'fake', name);
-  // Installed and signed in before the start: Settings reads its model list.
-  installFakeGrok(gx.installDir);
-  fs.mkdirSync(gx.configDir, { recursive: true });
-  fs.writeFileSync(path.join(gx.configDir, 'auth.json'), '{"token":"t"}', { mode: 0o600 });
-  const debugPort = await freePort();
-  const app: ElectronApplication = await launchCore(home, { debugPort });
-  const { sawMarker, dump } = collectOutput(app);
+  let launched: ElectronApplication | null = null;
   let appBrowser: Browser | null = null;
-
   try {
+    const gx = grokPaths(coreDataRoot(home));
+    const rec = (name: string) => path.join(gx.configDir, 'fake', name);
+    // Installed and signed in before the start: Settings reads its model list.
+    installFakeGrok(gx.installDir);
+    fs.mkdirSync(gx.configDir, { recursive: true });
+    fs.writeFileSync(path.join(gx.configDir, 'auth.json'), '{"token":"t"}', { mode: 0o600 });
+    const debugPort = await freePort();
+    const app = (launched = await launchCore(home, { debugPort }));
+    const { sawMarker, dump } = collectOutput(app);
+
     expect(await sawMarker('[app] window shown', 90_000), dump()).toBe(true);
     const ui = await openAssistant(app, debugPort);
     appBrowser = ui.browser;
@@ -700,7 +702,7 @@ test('Grok Build terminal: the model dropdown lists the account’s models (cage
     expect(argv[argv.indexOf('--reasoning-effort') + 1]).toBe('xhigh');
   } finally {
     await appBrowser?.close().catch(() => {});
-    await closeCore(app);
+    if (launched) await closeCore(launched);
     await removeHome(home);
   }
 });

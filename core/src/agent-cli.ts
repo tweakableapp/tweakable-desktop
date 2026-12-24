@@ -2,13 +2,15 @@
 // Copyright (c) Tweakable - https://tweakable.app/license
 //==============================================================================
 // agent-cli.ts - what every terminal coding-agent CLI shares: the private npm
-// install of a pinned version, the Linux + macOS cage scopes around the whole
-// process, its cage env, the shape of a one-session-on-the-machine lock, the
-// sign-in callback port, the Developer ID check of a downloaded macOS build,
-// the Authenticode check of a downloaded Windows build, and TOML strings for
-// config overrides. The per-vendor parts live in claude-code.ts (Anthropic's
-// Claude Code), codex.ts (OpenAI's Codex CLI), grok.ts (xAI's Grok Build) and
-// antigravity.ts (Google's Antigravity).
+// install of a pinned version, the Linux, macOS and Windows cage scopes around
+// the whole process, its cage env, the shape of a one-session-on-the-machine
+// lock, the sign-in callback port, the Developer ID check of a downloaded
+// macOS build, the Authenticode check of a downloaded Windows build, and TOML
+// strings for config overrides. The per-vendor parts live in claude-code.ts
+// (Anthropic's Claude Code), codex.ts (OpenAI's Codex CLI), grok.ts (xAI's
+// Grok Build), antigravity.ts (Google's Antigravity) and vibe.ts (Mistral's
+// Vibe), each with its own -install / -updates / -check files where it has
+// them.
 // Electron-free.
 //==============================================================================
 

@@ -14,7 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { writeZip, type ZipFileEntry } from '../src/zip-writer.ts';
-import { readZip } from './zip-reader.ts';
+import { readZip } from './zip-readback.ts';
 
 /**
  * A throwaway folder, removed when the test ends.

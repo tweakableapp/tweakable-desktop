@@ -17,11 +17,12 @@
 //
 // Which AI choices need Tweakable Pro (pro-features.ts `ai` + `claudeCode`).
 // Without Pro the assistant offers OpenAI (an API key, or the Codex terminal
-// with a ChatGPT plan), Claude with an API key, Google Gemini, and xAI's Grok
-// Build terminal with an X Subscription (xAI's API key stays Pro). The Claude
-// Code terminal is its own Pro feature with a free trial on each computer
-// (`claudeCode`); every other provider needs Pro (`ai`) - they stay listed,
-// marked "Pro".
+// with a ChatGPT plan), Claude with an API key, Google Gemini, xAI's Grok
+// Build terminal with an X Subscription (xAI's API key stays Pro) and
+// Mistral's Vibe terminal with a Mistral account (Mistral's API key stays
+// Pro). The Claude Code terminal is its own Pro feature with a free trial on
+// each computer (`claudeCode`); every other provider needs Pro (`ai`) - they
+// stay listed, marked "Pro".
 //
 // PURE and dependency-free, so ONE rule serves both sides: the core enforces it
 // (assistant.ts resolveModelCall refuses the chat, main.ts refuses to start
@@ -54,10 +55,12 @@ export function aiProviderNeedsPro(provider: string): boolean {
  * free. OpenAI: none (its API key and the Codex terminal are both free).
  * Anthropic: none with the API key, else the Claude Code terminal
  * (`claudeCode`). Google: none. xAI: none for the Grok Build terminal (free,
- * like Codex), `ai` with an API key. Any other provider: `ai`.
+ * like Codex), `ai` with an API key. Mistral: the same - none for the Vibe
+ * terminal, `ai` with an API key. Any other provider: `ai`.
  */
 export function aiChoiceProFeature(provider: string, billing: string): 'ai' | 'claudeCode' | null {
   if (provider === 'xai' && billing === 'grok-build') return null;
+  if (provider === 'mistral' && billing === 'vibe') return null;
   if (aiProviderNeedsPro(provider)) return 'ai';
   return provider === 'anthropic' && billing !== 'key' ? 'claudeCode' : null;
 }

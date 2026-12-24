@@ -22,7 +22,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import fs from 'node:fs';
-import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { CHECK_PROMPT } from '../src/agent-check.ts';
@@ -54,36 +53,10 @@ import {
   grokLaunchArgs,
 } from '../src/grok.ts';
 import { HOOK_SOCKET_ENV, startHookServer } from '../src/agent-hooks.ts';
+import { forwardTo } from './helpers.ts';
 
 const unix = process.platform !== 'win32';
 
-/**
- * A loopback port forwarding every connection to `port` (the Windows in-cage
- * forwarder's role in the check), and how many it forwarded.
- */
-function forwardTo(
-  port: number,
-  listenOn: string | null = null,
-): Promise<{ port: number; count: () => number; close: () => void }> {
-  let count = 0;
-  const server = net.createServer((sock) => {
-    count++;
-    const up = net.connect(port, '127.0.0.1');
-    sock.pipe(up).pipe(sock);
-    sock.on('error', () => up.destroy());
-    up.on('error', () => sock.destroy());
-  });
-  return new Promise((resolve) => {
-    const done = () =>
-      resolve({
-        port: listenOn ? 0 : (server.address() as net.AddressInfo).port,
-        count: () => count,
-        close: () => server.close(),
-      });
-    if (listenOn) server.listen(listenOn, done);
-    else server.listen(0, '127.0.0.1', done);
-  });
-}
 const HOOK_PROGRAM = path.join(import.meta.dirname, '..', 'src', 'claude-hook.ts');
 
 /**

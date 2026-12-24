@@ -11,7 +11,7 @@
 //==============================================================================
 
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron';
-import type { AssistantBridge, ShellBridge } from './shell-bridge';
+import type { AgentCliBridge, AssistantBridge, ShellBridge, TerminalAgent } from './shell-bridge';
 
 /**
  * Subscribe `cb` to a push from main on `channel`; returns the unsubscribe.
@@ -23,6 +23,22 @@ function listen<A extends unknown[]>(channel: string, cb: (...args: A) => void):
   ipcRenderer.on(channel, listener);
   return () => {
     ipcRenderer.removeListener(channel, listener);
+  };
+}
+
+/**
+ * A terminal agent's common calls (AgentCliBridge) on its own IPC channels:
+ * `shell:<agent>-status`, `-check-update`, `-rollback`, `-changed`,
+ * `-install`, `-install-output` (registered in main.ts).
+ */
+function agentCliIpc(agent: TerminalAgent): AgentCliBridge {
+  return {
+    status: () => ipcRenderer.invoke(`shell:${agent}-status`),
+    checkUpdate: () => ipcRenderer.invoke(`shell:${agent}-check-update`),
+    rollback: () => ipcRenderer.invoke(`shell:${agent}-rollback`),
+    onChanged: (cb) => listen(`shell:${agent}-changed`, () => cb()),
+    install: () => ipcRenderer.invoke(`shell:${agent}-install`),
+    onInstallOutput: (cb) => listen(`shell:${agent}-install-output`, cb),
   };
 }
 
@@ -44,7 +60,7 @@ contextBridge.exposeInMainWorld('shell', {
   appScreenshot: () => ipcRenderer.invoke('shell:app-screenshot'),
   discardAppScreenshot: () => ipcRenderer.invoke('shell:app-screenshot-discard'),
 
-  // The terminal + its two coding agents.
+  // The terminal + its coding agents.
   terminal: {
     available: () => ipcRenderer.invoke('shell:terminal-available'),
     start: (cols, rows, agent, opts) =>
@@ -65,42 +81,20 @@ contextBridge.exposeInMainWorld('shell', {
     onReady: (cb) => listen('shell:terminal-ready', cb),
   },
   claudeCode: {
-    status: () => ipcRenderer.invoke('shell:claude-code-status'),
-    checkUpdate: () => ipcRenderer.invoke('shell:claude-code-check-update'),
-    rollback: () => ipcRenderer.invoke('shell:claude-code-rollback'),
+    ...agentCliIpc('claude-code'),
     adminStatus: () => ipcRenderer.invoke('shell:claude-code-admin-status'),
     adminGrant: () => ipcRenderer.invoke('shell:claude-code-admin-grant'),
-    onChanged: (cb) => listen('shell:claude-code-changed', () => cb()),
-    install: () => ipcRenderer.invoke('shell:claude-code-install'),
-    onInstallOutput: (cb) => listen('shell:claude-code-install-output', cb),
   },
-  codex: {
-    status: () => ipcRenderer.invoke('shell:codex-status'),
-    models: () => ipcRenderer.invoke('shell:codex-models'),
-    checkUpdate: () => ipcRenderer.invoke('shell:codex-check-update'),
-    rollback: () => ipcRenderer.invoke('shell:codex-rollback'),
-    onChanged: (cb) => listen('shell:codex-changed', () => cb()),
-    install: () => ipcRenderer.invoke('shell:codex-install'),
-    onInstallOutput: (cb) => listen('shell:codex-install-output', cb),
-  },
+  codex: { ...agentCliIpc('codex'), models: () => ipcRenderer.invoke('shell:codex-models') },
   grokBuild: {
-    status: () => ipcRenderer.invoke('shell:grok-build-status'),
+    ...agentCliIpc('grok-build'),
     models: () => ipcRenderer.invoke('shell:grok-build-models'),
-    checkUpdate: () => ipcRenderer.invoke('shell:grok-build-check-update'),
-    rollback: () => ipcRenderer.invoke('shell:grok-build-rollback'),
-    onChanged: (cb) => listen('shell:grok-build-changed', () => cb()),
-    install: () => ipcRenderer.invoke('shell:grok-build-install'),
-    onInstallOutput: (cb) => listen('shell:grok-build-install-output', cb),
   },
   antigravity: {
-    status: () => ipcRenderer.invoke('shell:antigravity-status'),
+    ...agentCliIpc('antigravity'),
     models: () => ipcRenderer.invoke('shell:antigravity-models'),
-    checkUpdate: () => ipcRenderer.invoke('shell:antigravity-check-update'),
-    rollback: () => ipcRenderer.invoke('shell:antigravity-rollback'),
-    onChanged: (cb) => listen('shell:antigravity-changed', () => cb()),
-    install: () => ipcRenderer.invoke('shell:antigravity-install'),
-    onInstallOutput: (cb) => listen('shell:antigravity-install-output', cb),
   },
+  vibe: agentCliIpc('vibe'),
 
   // The assistant window: theme, language, window controls, pin, zoom, toolbar
   // buttons.

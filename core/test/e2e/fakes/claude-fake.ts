@@ -15,8 +15,8 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
-import cp from 'node:child_process';
 import { CORE_DIR } from '../core-harness';
+import { compileCs, fakeNodeLauncherCs } from './fake-common';
 import { claudeBinaryPath, type ClaudePlatform } from '../../../src/claude-code';
 
 /**
@@ -169,31 +169,6 @@ if (fs.existsSync('fake-raw-mode')) {
 `;
 
 /**
- * claude.exe = this C# program (compiled by installFakeClaudeWin): it runs the
- * bundled node on the fake beside it with its own command line's arguments
- * passed on verbatim (node then splits them as Claude Code's own runtime
- * would), stdio inherited, its exit code returned.
- */
-function fakeClaudeLauncherCs(node: string, script: string): string {
-  const cs = (s: string) => `@"${s.replace(/"/g, '""')}"`;
-  return `using System;
-using System.Diagnostics;
-class FakeClaude {
-  static int Main() {
-    string cl = Environment.CommandLine;
-    int i = cl.StartsWith("\\"") ? cl.IndexOf('"', 1) + 1 : cl.IndexOf(' ');
-    if (i < 0) i = cl.Length;
-    var psi = new ProcessStartInfo(${cs(node)}, "\\"" + ${cs(script)} + "\\"" + cl.Substring(i));
-    psi.UseShellExecute = false;
-    var p = Process.Start(psi);
-    p.WaitForExit();
-    return p.ExitCode;
-  }
-}
-`;
-}
-
-/**
  * Windows: put the fake at the installed copy's path (claude-code.ts
  * claudeBinaryPath) - the node fake, started by a compiled claude.exe on the
  * bundled node (readable in the cage: the hooks run it there too).
@@ -206,15 +181,7 @@ export function installFakeClaudeWin(installDir: string, plat: ClaudePlatform): 
   fs.writeFileSync(script, FAKE_CLAUDE_WIN_JS);
   const node = path.join(CORE_DIR, 'native', 'node', `win-${process.arch}`, 'bin', 'node.exe');
   const source = path.join(dir, 'fake-claude.cs');
-  fs.writeFileSync(source, fakeClaudeLauncherCs(node, script));
-  const netfx = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'Microsoft.NET');
-  const csc = ['Framework64', 'Framework']
-    .map((d) => path.join(netfx, d, 'v4.0.30319', 'csc.exe'))
-    .find((f) => fs.existsSync(f));
-  if (!csc) throw new Error('no C# compiler (.NET Framework 4) on this Windows');
-  const r = cp.spawnSync(csc, ['-nologo', `-out:${bin}`, source], { encoding: 'utf8' });
-  if (r.status !== 0) {
-    throw new Error(`could not compile the fake claude.exe: ${r.stdout}${r.stderr}`);
-  }
+  fs.writeFileSync(source, fakeNodeLauncherCs('FakeClaude', node, script));
+  compileCs(source, bin);
   return bin;
 }

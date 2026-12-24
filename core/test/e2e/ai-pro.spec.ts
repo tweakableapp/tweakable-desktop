@@ -33,6 +33,7 @@ import {
   aiProviderOption,
   devProSerial,
 } from './core-harness';
+import { currentVibePlatform } from '../../src/vibe';
 import type { Browser, Page } from '@playwright/test';
 
 /**
@@ -180,8 +181,25 @@ test('without Pro: Pro AI options are marked, refused with a dialog, the free on
     await expect(dialog).toHaveCount(0);
     await expect(providerBtn).toContainText('OpenAI');
 
+    // Mistral, where the core offers the Mistral Vibe terminal: free through
+    // it (its API key stays Pro) - no pill, and picking it picks that
+    // terminal at once.
+    if (currentVibePlatform()) {
+      await providerBtn.click();
+      await expect(option('Mistral').locator('.a-pro-pill')).toHaveCount(0);
+      await option('Mistral').click();
+      await expect(dialog).toHaveCount(0);
+      await expect(providerBtn).toContainText('Mistral');
+      await expect(
+        settings.getByRole('radio', { name: 'Mistral Vibe terminal (allow Mistral account)' }),
+      ).toBeChecked();
+      await expect(
+        settings.locator('label').filter({ hasText: 'Use my own API key' }).locator('.a-pro-pill'),
+      ).toHaveText('Pro');
+    }
+
     // "Enter a Pro serial" leads to the License section.
-    await chooseAiProvider(settings, 'Mistral');
+    await chooseAiProvider(settings, 'DeepSeek');
     await dialog.getByRole('button', { name: 'Enter a Pro serial' }).click();
     await expect(dialog).toHaveCount(0);
     await expect(

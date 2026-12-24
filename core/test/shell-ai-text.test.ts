@@ -7,6 +7,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { VIBE_PIN } from '../src/vibe.ts';
 import {
   agentChannelLabel,
   agentCompany,
@@ -14,6 +15,7 @@ import {
   agentOfChoice,
   agentUpdatePolicy,
   antigravityDownloadSize,
+  vibeDownloadSize,
   antigravityMacWarning,
   billingLabel,
   billingPhrase,
@@ -135,6 +137,27 @@ test('antigravityMacWarning: what its cage lets through on macOS, in both langua
   assert.match(dit, /\(Réglages Système > Réseau > Coupe-feu > Options\)\.$/);
 });
 
+test("vibeDownloadSize: both programs, from the pin's sizes", () => {
+  assert.equal(vibeDownloadSize(en, 'linux', 'x64'), 'about 300 MB, about 560 MB once unpacked');
+  assert.equal(
+    vibeDownloadSize(fr, 'linux', 'arm64'),
+    'environ 280 Mo, environ 560 Mo une fois décompressé',
+  );
+  assert.equal(vibeDownloadSize(en, 'darwin', 'x64'), 'about 240 MB');
+  assert.equal(vibeDownloadSize(en, 'darwin', 'arm64'), 'about 230 MB');
+  assert.equal(vibeDownloadSize(en, 'win32', 'x64'), 'about 230 MB');
+  assert.equal(vibeDownloadSize(fr, 'win32', 'arm64'), 'environ 200 Mo');
+
+  // Every build's text is its two pinned downloads, to the nearest 10 MB.
+  for (const [build, d] of Object.entries(VIBE_PIN)) {
+    const [os, cpu] = build.split('-');
+    const platform = os === 'windows' ? 'win32' : os;
+    const arch = cpu === 'x86_64' ? 'x64' : 'arm64';
+    const mb = Math.round((d.acp.size + d.appServer.size) / 1e7) * 10;
+    assert.match(vibeDownloadSize(en, platform, arch), new RegExp(`^about ${mb} MB`), build);
+  }
+});
+
 test('antigravityDownloadSize: a bare .exe on Windows, an archive elsewhere', () => {
   assert.equal(antigravityDownloadSize(en, 'win32', 'x64'), 'about 270 MB');
   assert.equal(antigravityDownloadSize(en, 'win32', 'arm64'), 'about 250 MB');
@@ -173,7 +196,7 @@ test('frOf / frThat: the French elision before a product name that starts with a
 });
 
 test('the terminal agents: one entry each, and the AI choice that runs each one', () => {
-  assert.deepEqual(TERMINAL_AGENTS, ['claude-code', 'codex', 'grok-build', 'antigravity']);
+  assert.deepEqual(TERMINAL_AGENTS, ['claude-code', 'codex', 'grok-build', 'antigravity', 'vibe']);
   for (const agent of TERMINAL_AGENTS) {
     const { provider } = TERMINAL_AGENT_FACTS[agent];
     assert.ok(PROVIDERS.includes(provider), `${agent}: ${provider} is a provider`);
@@ -185,6 +208,8 @@ test('the terminal agents: one entry each, and the AI choice that runs each one'
   assert.equal(agentOfChoice(undefined, undefined), null);
   assert.equal(agentOfChoice('anthropic', 'codex'), null);
   assert.equal(agentOfChoice('openai', 'antigravity'), null);
+  assert.equal(agentOfChoice('mistral', 'key'), null);
+  assert.equal(agentOfChoice('google', 'vibe'), null);
 });
 
 test("an agent's version texts and its not-available notice, for every agent, in both languages", () => {

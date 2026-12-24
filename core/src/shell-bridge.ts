@@ -79,6 +79,22 @@ export type AppScreenshot =
       maxMB?: number;
     };
 
+/**
+ * A terminal agent's private copy as the panel reaches it (shell-preload.ts
+ * agentCliIpc: the same calls on each agent's own `shell:<agent>-...` IPC
+ * channels): its version state, its update check and rollback, its install
+ * (whose progress streams to onInstallOutput) and the push when any of it
+ * changes. An agent with more extends it (ShellBridge: claudeCode, codex...).
+ */
+export interface AgentCliBridge {
+  status(): Promise<AgentCliStatus>;
+  checkUpdate(): Promise<AgentCliStatus>;
+  rollback(): Promise<{ ok: boolean; error?: string }>;
+  onChanged(cb: () => void): () => void;
+  install(): Promise<{ ok: boolean; binary?: string; error?: string }>;
+  onInstallOutput(cb: (text: string) => void): () => void;
+}
+
 export interface ShellBridge {
   /**
    * The OS platform (process.platform). On 'darwin' the titlebar defers to the
@@ -179,16 +195,15 @@ export interface ShellBridge {
   terminal: {
     available(): Promise<boolean>;
     /**
-     * Start the coding-agent CLI - Claude Code, Codex, Grok Build or
-     * Antigravity (error 'not-installed' until installed; Antigravity:
+     * Start the coding-agent CLI - Claude Code, Codex, Grok Build, Antigravity
+     * or Mistral Vibe (error 'not-installed' until installed; Antigravity:
      * 'agent-busy' while another app's core runs it, `heldBy` = that app's
      * name, '' when unknown, `canTakeOver` = a start with `takeOver` can move
      * it here: that core then stops its session; `takeOverFailed` = it did
-     * not). `resume` opens the agent's own picker of its
-     * past sessions in this app. `id` tags this session's data / exit events
-     * (a replaced session's late events are ignored); `caged` = the agent runs
-     * inside the sandbox (false = Unconfined level, or no cage on this
-     * machine).
+     * not). `resume` opens the agent's own picker of its past sessions in this
+     * app. `id` tags this session's data / exit events (a replaced session's
+     * late events are ignored); `caged` = the agent runs inside the sandbox
+     * (false = Unconfined level, or no cage on this machine).
      */
     start(
       cols: number,
@@ -249,10 +264,7 @@ export interface ShellBridge {
    * before use - agent-updates.ts). The install's npm output streams to
    * onInstallOutput.
    */
-  claudeCode: {
-    status(): Promise<AgentCliStatus>;
-    checkUpdate(): Promise<AgentCliStatus>;
-    rollback(): Promise<{ ok: boolean; error?: string }>;
+  claudeCode: AgentCliBridge & {
     /**
      * Windows: the one-time admin grant the caged terminal needs (PowerShell
      * must be able to enter the app folder: the folders above it, e.g.
@@ -260,27 +272,18 @@ export interface ShellBridge {
      */
     adminStatus(): Promise<{ needed: boolean; folders: string[] }>;
     adminGrant(): Promise<{ ok: boolean; cancelled?: boolean; error?: string }>;
-    onChanged(cb: () => void): () => void;
-    install(): Promise<{ ok: boolean; binary?: string; error?: string }>;
-    onInstallOutput(cb: (text: string) => void): () => void;
   };
   /**
    * OpenAI's Codex for the terminal (codex.ts): its private copy + its version
    * state, like Claude Code's (the newest release out for a week, each version
    * tested in the sandbox before use - codex-updates.ts).
    */
-  codex: {
-    status(): Promise<AgentCliStatus>;
+  codex: AgentCliBridge & {
     /**
      * The model catalog shipped inside the Codex version in use (null = not
      * installed / not readable).
      */
     models(): Promise<CodexModelInfo[] | null>;
-    checkUpdate(): Promise<AgentCliStatus>;
-    rollback(): Promise<{ ok: boolean; error?: string }>;
-    onChanged(cb: () => void): () => void;
-    install(): Promise<{ ok: boolean; binary?: string; error?: string }>;
-    onInstallOutput(cb: (text: string) => void): () => void;
   };
   /**
    * xAI's Grok Build for the terminal (grok.ts): its private copy (a download
@@ -289,18 +292,12 @@ export interface ShellBridge {
    * sandbox before use - grok-updates.ts). The install's progress streams to
    * onInstallOutput.
    */
-  grokBuild: {
-    status(): Promise<AgentCliStatus>;
+  grokBuild: AgentCliBridge & {
     /**
      * The signed-in account's models (a caged `grok models`; null = not
      * installed, or not readable).
      */
     models(): Promise<GrokModelsInfo | null>;
-    checkUpdate(): Promise<AgentCliStatus>;
-    rollback(): Promise<{ ok: boolean; error?: string }>;
-    onChanged(cb: () => void): () => void;
-    install(): Promise<{ ok: boolean; binary?: string; error?: string }>;
-    onInstallOutput(cb: (text: string) => void): () => void;
   };
   /**
    * Google's Antigravity for the terminal (antigravity.ts): its private copy
@@ -309,19 +306,22 @@ export interface ShellBridge {
    * each version tested in the sandbox before use - antigravity-updates.ts).
    * The install's progress streams to onInstallOutput.
    */
-  antigravity: {
-    status(): Promise<AgentCliStatus>;
+  antigravity: AgentCliBridge & {
     /**
      * The signed-in account's models (a caged `agy models`; null = not
      * installed, signed out, or not readable).
      */
     models(): Promise<AntigravityModelInfo[] | null>;
-    checkUpdate(): Promise<AgentCliStatus>;
-    rollback(): Promise<{ ok: boolean; error?: string }>;
-    onChanged(cb: () => void): () => void;
-    install(): Promise<{ ok: boolean; binary?: string; error?: string }>;
-    onInstallOutput(cb: (text: string) => void): () => void;
   };
+  /**
+   * Mistral's Vibe for the terminal (vibe.ts): its private copy (two
+   * downloads from Mistral's GitHub releases, checked - vibe-install.ts) + its
+   * version state, like Antigravity's (the newest release out for a week,
+   * each version tested in the sandbox before use - vibe-updates.ts). No
+   * model list: Vibe has no command that prints one. The install's progress
+   * streams to onInstallOutput.
+   */
+  vibe: AgentCliBridge;
   /**
    * The assistant panel's own theme (the app owns its own theme in its own
    * process).
@@ -1575,9 +1575,9 @@ export interface ContainmentInfo {
 export type RunNetMode = 'broker' | 'none' | 'open' | 'refuse';
 /**
  * The coding-agent CLI the terminal panel runs: Anthropic's Claude Code,
- * OpenAI's Codex, xAI's Grok Build or Google's Antigravity.
+ * OpenAI's Codex, xAI's Grok Build, Google's Antigravity or Mistral's Vibe.
  */
-export type TerminalAgent = 'claude-code' | 'codex' | 'grok-build' | 'antigravity';
+export type TerminalAgent = 'claude-code' | 'codex' | 'grok-build' | 'antigravity' | 'vibe';
 /**
  * A terminal agent's private copy + its version state (Claude Code: Anthropic's
  * stable channel; Codex: the newest release out for a week - each version
@@ -1833,9 +1833,10 @@ export interface AssistantChunkMessage {
  * of the chat. With the OpenAI provider: an API key, or 'codex' = OpenAI's
  * Codex in the terminal the same way; with xAI: an API key, or 'grok-build' =
  * xAI's Grok Build in the terminal; with Google: a Gemini API key, or
- * 'antigravity' = Google's Antigravity in the terminal.
+ * 'antigravity' = Google's Antigravity in the terminal; with Mistral: an API
+ * key, or 'vibe' = Mistral's Vibe in the terminal.
  */
-export type AiBilling = 'key' | 'claude-code' | 'codex' | 'grok-build' | 'antigravity';
+export type AiBilling = 'key' | 'claude-code' | 'codex' | 'grok-build' | 'antigravity' | 'vibe';
 export type ClaudePermissionMode = 'acceptEdits' | 'auto' | 'ask' | 'bypass';
 
 export interface AssistantPublicConfig {

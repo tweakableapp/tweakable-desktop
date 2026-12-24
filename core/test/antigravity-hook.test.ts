@@ -26,7 +26,7 @@ import {
   antigravityToolDecision,
   ANTIGRAVITY_HOOK_SIGNALS,
 } from '../src/antigravity.ts';
-import { plainProgram } from './helpers.ts';
+import { plainProgram, runHookProgram } from './helpers.ts';
 
 const HOOK_PROGRAM = plainProgram('claude-hook');
 const NODE_FLAGS = ['--disable-warning=MODULE_TYPELESS_PACKAGE_JSON'];
@@ -36,22 +36,8 @@ const unix = process.platform !== 'win32';
  * Run the hook program in its Antigravity mode with `stdin`; its exit code and
  * what it printed.
  */
-function runHook(
-  env: Record<string, string>,
-  stdin: string,
-): Promise<{ code: number | null; stdout: string; ms: number }> {
-  const started = Date.now();
-  return new Promise((resolve) => {
-    const child = spawn(process.execPath, [...NODE_FLAGS, HOOK_PROGRAM, ANTIGRAVITY_HOOK_FLAG], {
-      env: { PATH: process.env.PATH ?? '', ...env },
-      stdio: ['pipe', 'pipe', 'inherit'],
-    });
-    let stdout = '';
-    child.stdout.on('data', (b: Buffer) => (stdout += b.toString()));
-    child.on('close', (code) => resolve({ code, stdout, ms: Date.now() - started }));
-    child.stdin.end(stdin);
-  });
-}
+const runHook = (env: Record<string, string>, stdin: string) =>
+  runHookProgram(HOOK_PROGRAM, [ANTIGRAVITY_HOOK_FLAG], env, stdin);
 
 /**
  * An event as Antigravity sends it (its common fields + the event's own).

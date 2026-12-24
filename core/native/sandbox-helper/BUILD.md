@@ -319,7 +319,7 @@ never mistaken for a launch failure, and a crashed `--try-*` probe reads as deni
 
 - Windows, with the **MSVC Build Tools** and a **Windows 10 SDK (1703 or later)**. The shipped binaries
   are built with MSVC 17.14 (the helpers: `cl` 19.44.35229; the three shims: `cl` 19.44.35228 since core
-  1.2.26).
+  1.2.26; last rebuilt for core 1.8.29).
 - For `arm64`: also the MSVC "ARM64 build tools" (the vcvarsall `amd64_arm64` cross toolset), so an x64
   machine can cross-compile.
 - The vendored **Microsoft Detours** source in [`../detours/`](../detours/VENDORED.md) (in the tree;
@@ -492,8 +492,9 @@ AppContainer:
   with piped stdio; the binaries before this fix fail it with `0xC000007B`).
 - Its own path reaches children as ANSI (Detours' `LoadLibraryA`): a path the ANSI code page cannot
   spell goes as its 8.3 short name; the helper refuses a `--shim` path with neither.
-- **A job per command (opt-in, `CAGE_SHIM_COMMAND_JOBS=1` in the cage's environment; the core sets it
-  for Claude Code - `claude-code.ts CLAUDE_WIN_COMMAND_JOBS_ENV`).** An AppContainer refuses `taskkill`
+- **A job per command (opt-in, `CAGE_SHIM_COMMAND_JOBS` in the cage's environment; the core sets `1`
+  for Claude Code - `claude-code.ts CLAUDE_WIN_COMMAND_JOBS_ENV` - and `vibe-app-server.exe` for Mistral
+  Vibe - `vibe.ts VIBE_WIN_CAGE_ENV`).** An AppContainer refuses `taskkill`
   ("ERROR: The user name or password is incorrect.", with or without `/T`), and no caged process can
   list the others, so a caged program cannot stop a command TREE it started: `TerminateProcess` on its
   own child works, the grandchildren run on. Claude Code's only way to stop a command is `taskkill /PID
@@ -502,12 +503,16 @@ AppContainer:
   `taskkill /PID <pid> /T /F` (any order, `/` or `-`, any case, several `/PID`) for children it holds a
   job for, the shim ends those jobs - the whole trees, orphans included - and starts `cmd /d /c exit 0`
   in taskkill's place. Any other taskkill call (another process, no `/T`, `/IM`...) runs as it is.
-  - Only the first program does it: a shimmed process marks every child it starts (a Detours payload),
-    and a marked process makes no jobs. A job per child at EVERY level would break a node / libuv
-    program's own kill-on-close job, which is one job shared by all its children: a process that
-    already has a job of its own can join a shared job only when it is the first one in it (the second
-    gets `ERROR_ACCESS_DENIED`, which libuv ignores - measured). For the first program itself that
-    shared job is not needed: the helper ends the whole cage when it exits.
+  - `1` = the cage's first program; any other value is a `|`-separated list of program file names (any
+    case), and a process with one of those names does it wherever it sits in the tree (since core
+    1.8.24: Vibe's commands and its `taskkill /F /T /PID` come from `vibe-app-server.exe`, a child of
+    `vibe-rs.exe`).
+  - Only that one program does it: a shimmed process marks every child it starts (a Detours payload),
+    and a marked process makes no jobs (unless named in the list). A job per child at EVERY level would
+    break a node / libuv program's own kill-on-close job, which is one job shared by all its children:
+    a process that already has a job of its own can join a shared job only when it is the first one in
+    it (the second gets `ERROR_ACCESS_DENIED`, which libuv ignores - measured). For the first program
+    itself that shared job is not needed: the helper ends the whole cage when it exits.
   - The jobs carry no limit (no kill-on-close: a child that outlives its parent still does) and nest
     under the cage's kill-on-close job. At most 512 live children have one; an ended child frees its
     slot, and what it left running stays in the cage's job.
@@ -520,12 +525,42 @@ AppContainer:
     and the empty stand-in does not cover (it hooks the Win32 entry points): cmd answers "Access is
     denied." without starting anything. By name (`cmd /c tool`) or without the drive (`\dir\tool.exe`)
     it works.
+- **Hidden names (opt-in, `CAGE_SHIM_HIDE_NAMES` in the cage's environment, since core 1.8.24; the
+  core sets `bash.exe|pwsh.exe` for Mistral Vibe - `vibe.ts VIBE_WIN_CAGE_ENV`).** `|`-separated file
+  names (any case): a path whose last part is one of them answers "not found" (`ERROR_FILE_NOT_FOUND`)
+  to `CreateFileW` / `CreateFileA`, `GetFileAttributesW` / `ExW`, `FindFirstFileExW` and
+  `GetFileInformationByName` (Windows 11 24H2+, Python 3.12's `os.stat`; hooked only where kernelbase
+  has it). Vibe runs its commands AND hooks in Git Bash whenever it finds a `bash.exe` (the PATH, beside
+  `git.exe`, `%ProgramFiles%\Git` - which no env can hide: Windows resets `%ProgramFiles%` in every
+  process), and no MSYS2 program starts in an AppContainer (`0xC0000142`); hidden, Vibe takes Windows
+  PowerShell (`pwsh.exe` hidden too: one shell on every PC). It grants nothing: a hidden program could
+  not have run in the cage. `test/sandbox-win-shim.test.ts` covers it (on and off).
+- **Private ACLs (opt-in, `CAGE_SHIM_PRIVATE_ACL=1` in the cage's environment, since core 1.8.25; the
+  core sets it for Mistral Vibe - `vibe.ts VIBE_WIN_CAGE_ENV`).** A program that makes a file or folder
+  "private" gives it a protected permission list (no entry inherited) for SYSTEM, Administrators and the
+  owner. Python does: `os.mkdir(mode=0o700)` (so `tempfile.mkdtemp` too; SDDL
+  `D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)`) and the `filelock` package's `mode=0o600` lock
+  files (the same list without `OICI`), both through
+  `ConvertStringSecurityDescriptorToSecurityDescriptorW`. An AppContainer process is let in only when
+  the list ALSO names its container, so in the cage such a program **cannot open what it has just
+  made** ("Access is denied"; measured with Vibe 3.2.7: its `pending-callbacks` folder, and the lock of
+  its login file - a renewed login was never saved, Mistral refused the next renewal, "Your Mistral
+  sign-in has expired" within the hour). With the switch, the hook on that one call adds an entry to a
+  protected list converted from SDDL: **this process's own container SID** (`TokenAppContainerSid`) with
+  Modify + delete child (`0x1301ff`, what the core grants the cage on its folders - no right to change
+  permissions), with the inheritance flags of the list's last entry. It widens nothing: the list stays
+  protected and closed to everyone else (other users, other apps' cages), only the container that
+  builds it is added, and a caged program can already create items with inherited permissions wherever
+  it may write. Left as they are: a list built another way (not from SDDL), an unprotected or an empty
+  one, a list that already names the container, the ANSI call, and every process outside an
+  AppContainer. `test/sandbox-win-shim.test.ts` covers it (on and off, the resulting lists read from
+  outside the cage); Vibe's self-test checks it on every version (`vibe-check.ts` step 6).
 
 It widens nothing: the pipes stay in the container's own namespace, the jobs only hold processes the
-cage's own program started and could end one by one, and the caged code could unhook it anyway. A
-caged GUI program needs **no** window-station grant (an AppContainer reaches `WinSta0` by default), and
-the clipboard stays out of reach (a background AppContainer process reads it empty; its writes do not
-land).
+cage's own program started and could end one by one, a private list only gains the container that
+builds it, and the caged code could unhook it anyway. A caged GUI program needs **no** window-station
+grant (an AppContainer reaches `WinSta0` by default), and the clipboard stays out of reach (a
+background AppContainer process reads it empty; its writes do not land).
 
 The shim is built with the helper (the three `cl` steps above) against Detours `main` at `1dbd4ea`,
 because the `v4.0.1` tag does not compile for ARM64 (`detour_find_jmp_bounds`); see

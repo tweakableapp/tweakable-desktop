@@ -37,9 +37,11 @@ import path from 'node:path';
 import type http from 'node:http';
 import {
   CHECK_PROMPT,
-  CHECK_REPLY,
+  answerChatCompletion,
   judgeCheck,
   missingBinaryNames,
+  parseChatRequest,
+  requestToolNames,
   runCheckLaunch,
   startFakeApi,
   type CheckLaunch,
@@ -84,26 +86,10 @@ export function grokCheckConfigToml(apiPort: number): string {
   ].join('\n');
 }
 
-interface ChatRequest {
-  model?: unknown;
-  stream?: unknown;
-  messages?: { role?: unknown }[];
-  tools?: { function?: { name?: unknown } }[];
-}
-
 /**
- * The tool names a Chat Completions request offers.
+ * The tool names a Chat Completions request offers (agent-check.ts).
  */
-export function requestToolNames(body: string): string[] {
-  try {
-    const req = JSON.parse(body) as ChatRequest;
-    return (req.tools ?? [])
-      .map((t) => t?.function?.name)
-      .filter((n): n is string => typeof n === 'string');
-  } catch {
-    return [];
-  }
-}
+export { requestToolNames };
 
 /**
  * The fake API's answer to one request (pure): the TURN's first request
@@ -112,68 +98,28 @@ export function requestToolNames(body: string): string[] {
  * gets CHECK_REPLY.
  */
 export function fakeChatAnswer(body: string): 'tool' | 'reply' {
-  let req: ChatRequest;
-  try {
-    req = JSON.parse(body) as ChatRequest;
-  } catch {
-    return 'reply';
-  }
+  const req = parseChatRequest(body);
+  if (!req) return 'reply';
   const offersTool = requestToolNames(body).includes(GROK_CHECK_TOOL);
   const hasResult = (req.messages ?? []).some((m) => m?.role === 'tool');
   return offersTool && !hasResult ? 'tool' : 'reply';
 }
 
 function answer(res: http.ServerResponse, body: string, n: number): void {
-  let req: ChatRequest = {};
-  try {
-    req = JSON.parse(body) as ChatRequest;
-  } catch {
-    /* answered as text */
-  }
-  const kind = fakeChatAnswer(body);
-  const model = typeof req.model === 'string' ? req.model : GROK_CHECK_MODEL;
-  const id = `chatcmpl-tweakable-check-${n}`;
-  const call = {
-    id: `call_tweakable_check_${n}`,
-    type: 'function',
-    function: {
-      name: GROK_CHECK_TOOL,
-      arguments: JSON.stringify({ target_file: GROK_CHECK_FILE }),
-    },
-  };
-  const usage = { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 };
-  const finish = kind === 'tool' ? 'tool_calls' : 'stop';
-  if (req.stream) {
-    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
-    const chunk = (o: object) =>
-      res.write(
-        `data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created: 1, model, ...o })}\n\n`,
-      );
-    const delta =
-      kind === 'tool'
-        ? { role: 'assistant', tool_calls: [{ index: 0, ...call }] }
-        : { role: 'assistant', content: CHECK_REPLY };
-    chunk({ choices: [{ index: 0, delta, finish_reason: null }] });
-    chunk({ choices: [{ index: 0, delta: {}, finish_reason: finish }] });
-    chunk({ choices: [], usage });
-    res.end('data: [DONE]\n\n');
-    return;
-  }
-  const message =
-    kind === 'tool'
-      ? { role: 'assistant', content: null, tool_calls: [call] }
-      : { role: 'assistant', content: CHECK_REPLY };
-  res.writeHead(200, { 'content-type': 'application/json' });
-  res.end(
-    JSON.stringify({
-      id,
-      object: 'chat.completion',
-      created: 1,
-      model,
-      choices: [{ index: 0, message, finish_reason: finish }],
-      usage,
-    }),
-  );
+  const model = parseChatRequest(body)?.model;
+  answerChatCompletion(res, body, {
+    id: `chatcmpl-tweakable-check-${n}`,
+    model: typeof model === 'string' ? model : GROK_CHECK_MODEL,
+    call:
+      fakeChatAnswer(body) === 'tool'
+        ? {
+            id: `call_tweakable_check_${n}`,
+            name: GROK_CHECK_TOOL,
+            args: { target_file: GROK_CHECK_FILE },
+          }
+        : null,
+    usageChunk: true,
+  });
 }
 
 /**

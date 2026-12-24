@@ -41,7 +41,7 @@ import {
   type InstallResult,
   type SignerCheck,
 } from './agent-cli';
-import { DOWNLOAD_STALL_MS, downloadFile, megabytes } from './agent-download';
+import { DOWNLOAD_STALL_MS, downloadFile, isSha512Hex, megabytes } from './agent-download';
 import { errorText } from './error-text';
 import {
   antigravityBinaryMagicOk,
@@ -50,7 +50,6 @@ import {
   antigravityPinnedDownload,
   findAntigravityBinary,
   isAntigravityDownloadUrl,
-  isSha512Hex,
   type AntigravityDownload,
   type AntigravityPlatform,
 } from './antigravity';

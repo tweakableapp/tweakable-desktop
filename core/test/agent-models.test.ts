@@ -9,16 +9,20 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { VIBE_THINKING_LEVELS } from '../src/vibe.ts';
 import {
   CLAUDE_CODE_MODEL_ALIASES,
   EFFORT_LEVELS,
   STANDARD_EFFORT_LEVELS,
-  antigravityChoiceDefaults,
+  TERMINAL_CHOICE_DEFAULTS,
   antigravityDefaultEfforts,
   antigravityModelChoices,
   effortForModel,
   grokChoiceDefaults,
   isClaudeCodeModelAlias,
+  runsPlanModels,
+  standardChoiceDefaults,
+  terminalChoiceDefaults,
 } from '../shell/src/agentModels.ts';
 import { EFFORTS } from '../src/model-factory.ts';
 import { CODEX_EFFORT_LEVELS } from '../src/codex.ts';
@@ -120,14 +124,40 @@ test('antigravityDefaultEfforts: the levels the listed models have, else all fiv
   );
 });
 
-test("antigravityChoiceDefaults: Antigravity's own default model, the effort within its five levels", () => {
-  // Settings > AI and the "Connect an AI" screen save the same choice.
-  assert.deepEqual(antigravityChoiceDefaults('medium'), { model: '', effort: 'medium' });
-  assert.deepEqual(antigravityChoiceDefaults('max'), { model: '', effort: 'max' });
-  assert.deepEqual(antigravityChoiceDefaults('ultra'), { model: '', effort: 'max' });
-  assert.deepEqual(antigravityChoiceDefaults(undefined), { model: '', effort: 'high' });
+test("standardChoiceDefaults: the agent's own model, the effort within the standard five levels", () => {
+  assert.deepEqual(standardChoiceDefaults('medium'), { model: '', effort: 'medium' });
+  assert.deepEqual(standardChoiceDefaults('max'), { model: '', effort: 'max' });
+  assert.deepEqual(standardChoiceDefaults('ultra'), { model: '', effort: 'max' });
+  assert.deepEqual(standardChoiceDefaults(undefined), { model: '', effort: 'high' });
+
+  // The panel's five levels are Vibe's own --thinking words (vibe.ts).
+  for (const level of STANDARD_EFFORT_LEVELS)
+    assert.ok(VIBE_THINKING_LEVELS.includes(level), level);
+
   // The panel's five levels are Antigravity's own.
   assert.deepEqual([...STANDARD_EFFORT_LEVELS], [...ANTIGRAVITY_EFFORT_LEVELS]);
+});
+
+test('terminalChoiceDefaults: what each choice saves besides itself (Settings > AI, the "Connect an AI" screen)', () => {
+  // Grok Build, Antigravity and Mistral Vibe start on their plan's own model.
+  assert.deepEqual(Object.keys(TERMINAL_CHOICE_DEFAULTS).sort(), [
+    'antigravity',
+    'grok-build',
+    'vibe',
+  ]);
+  for (const effort of [...EFFORT_LEVELS, undefined]) {
+    assert.deepEqual(terminalChoiceDefaults('grok-build', effort), grokChoiceDefaults(effort));
+    assert.deepEqual(terminalChoiceDefaults('antigravity', effort), standardChoiceDefaults(effort));
+    assert.deepEqual(terminalChoiceDefaults('vibe', effort), standardChoiceDefaults(effort));
+  }
+
+  // The API key, Claude Code and Codex keep the saved model and effort.
+  for (const billing of ['key', 'claude-code', 'codex', undefined] as const) {
+    assert.equal(terminalChoiceDefaults(billing, 'max'), undefined, String(billing));
+    assert.equal(runsPlanModels(billing), false, String(billing));
+  }
+  for (const billing of ['grok-build', 'antigravity', 'vibe'] as const)
+    assert.equal(runsPlanModels(billing), true, billing);
 });
 
 test('a model the panel saves starts Antigravity with that model AND the chosen effort', () => {

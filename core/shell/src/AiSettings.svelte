@@ -4,12 +4,12 @@
 <!--
   Settings > AI: which AI the assistant uses - the provider (a rich dropdown),
   its billing (an API key, or a terminal agent: Claude Code, Codex, Grok Build,
-  Antigravity), the model (+ effort), the server URL of a custom endpoint - and
-  each terminal agent's version card. Most choices save at once; the key, the
-  server URL and a typed model wait for their button, so the leave guard asks
-  about them (guardSection). The terminal agents' state and what the choice
-  makes of the panel (terminalMode) live in ai.svelte.ts; App.svelte owns the
-  Pro dialog, the Claude Code admin dialog and the "Connect an AI" screen.
+  Antigravity, Mistral Vibe), the model (+ effort), the server URL of a custom
+  endpoint - and each terminal agent's version card. Most choices save at once;
+  the key, the server URL and a typed model wait for their button, so the leave
+  guard asks about them (guardSection). The terminal agents' state and what the
+  choice makes of the panel (terminalMode) live in ai.svelte.ts; App.svelte owns
+  the Pro dialog, the Claude Code admin dialog and the "Connect an AI" screen.
 -->
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
@@ -43,12 +43,12 @@
     EFFORT_LEVELS,
     GROK_PLAN_EFFORT_LEVELS,
     STANDARD_EFFORT_LEVELS,
-    antigravityChoiceDefaults,
     antigravityDefaultEfforts,
     antigravityModelChoices,
     effortForModel,
-    grokChoiceDefaults,
     isClaudeCodeModelAlias,
+    runsPlanModels,
+    terminalChoiceDefaults,
     type EffortLevel,
   } from './agentModels';
   import {
@@ -153,8 +153,8 @@
       { value: 'openai', label: 'OpenAI' },
       { value: 'google', label: context.t('Google Gemini', 'Google Gemini') },
       { value: 'xai', label: context.t('xAI Grok', 'xAI Grok') },
-      { value: 'deepseek', label: 'DeepSeek' },
       { value: 'mistral', label: 'Mistral' },
+      { value: 'deepseek', label: 'DeepSeek' },
       { value: 'ollama', label: context.t('Ollama (local)', 'Ollama (local)') },
       { value: 'ollama-cloud', label: context.t('Ollama Cloud', 'Ollama Cloud') },
       { value: 'lmstudio', label: context.t('LM Studio (local)', 'LM Studio (local)') },
@@ -188,9 +188,16 @@
   );
 
   /**
+   * The Mistral Vibe terminal can run here: Mistral's free way in (ai-pro.ts -
+   * its API key stays Pro).
+   */
+  const vibeOffered = $derived(ai.terminalAvailable && !!ai.statuses.vibe?.supported);
+
+  /**
    * How many paths the "Connect an AI" screen shows here, in words: its three
-   * fixed ones (ConnectAi.svelte), + the Grok card and the Google account card
-   * where the core offers those terminals (the same tests as App.svelte's).
+   * fixed ones (ConnectAi.svelte), + the Grok card, the Google account card
+   * and the Mistral account card where the core offers those terminals (the
+   * same tests as App.svelte's).
    * Where the Google account is the free start (ai.svelte.ts freeStartKind),
    * it is one of the three, not a card of its own; while the free start is
    * not known yet, ConnectAi.svelte shows no Google card either.
@@ -198,21 +205,24 @@
   const guidedWays = $derived.by(() => {
     const free = freeStartKind();
     const googleCard = antigravityOffered && free !== null && free !== 'google';
-    const n = (grokOffered ? 1 : 0) + (googleCard ? 1 : 0);
+    const n = (grokOffered ? 1 : 0) + (googleCard ? 1 : 0) + (vibeOffered ? 1 : 0);
     return [
       context.t('three', 'trois'),
       context.t('four', 'quatre'),
       context.t('five', 'cinq'),
+      context.t('six', 'six'),
     ][n];
   });
 
   /**
    * Does picking this provider need Pro? xAI does not where the Grok Build
-   * terminal is offered (like Anthropic: the Pro option - xAI's API key -
-   * carries its own pill).
+   * terminal is offered, nor Mistral where the Mistral Vibe terminal is (like
+   * Anthropic: the Pro option - their API key - carries its own pill).
    */
   function providerNeedsPro(provider: string): boolean {
-    return provider === 'xai' && grokOffered ? false : aiProviderNeedsPro(provider);
+    if (provider === 'xai' && grokOffered) return false;
+    if (provider === 'mistral' && vibeOffered) return false;
+    return aiProviderNeedsPro(provider);
   }
 
   /**
@@ -302,21 +312,15 @@
     // The Grok Build terminal starts on Grok's own default model (empty): the
     // xAI API's model names (grok-4...) are not the plan's (grok-4.7...); a
     // Max / Ultra effort moves down to the plan's top level. The Antigravity
-    // terminal too: a Gemini API model name is not one of the account's. And
-    // back from either to the API key: the plan's model names are not the
-    // API's - its default (empty) then.
-    const fromPlanModels =
-      billing === 'key' &&
-      (panel.config?.billing === 'grok-build' || panel.config?.billing === 'antigravity');
+    // terminal too: a Gemini API model name is not one of the account's; and
+    // the Mistral Vibe terminal: a Mistral API model id is not a Vibe alias
+    // (its start fails at once). And back from any of them to the API key:
+    // the plan's model names are not the API's - its default (empty) then.
+    const defaults = terminalChoiceDefaults(billing, panel.config?.effort);
+    const fromPlanModels = billing === 'key' && runsPlanModels(panel.config?.billing);
     await saveConfig(
       context,
-      billing === 'grok-build'
-        ? { billing, ...grokChoiceDefaults(panel.config?.effort) }
-        : billing === 'antigravity'
-          ? { billing, ...antigravityChoiceDefaults(panel.config?.effort) }
-          : fromPlanModels
-            ? { billing, model: '' }
-            : { billing },
+      defaults ? { billing, ...defaults } : fromPlanModels ? { billing, model: '' } : { billing },
       context.t(
         `Saved. The assistant now uses ${phrase}.`,
         `Enregistré. L'assistant utilise maintenant ${phrase}.`,
@@ -338,11 +342,24 @@
     }
     const label = aiProviders.find((p) => p.value === provider)?.label ?? provider;
     // xAI without Pro: its free option, the Grok Build terminal (its model
-    // empty = Grok's default for the plan, see setBilling).
-    const grokFree = provider === 'xai' && !panel.config?.aiPro;
+    // empty = Grok's default for the plan, see setBilling); Mistral without
+    // Pro: the Mistral Vibe terminal the same way.
+    const freeTerminal: TerminalAgent | null = panel.config?.aiPro
+      ? null
+      : provider === 'xai'
+        ? 'grok-build'
+        : provider === 'mistral'
+          ? 'vibe'
+          : null;
     const config = await saveConfig(
       context,
-      grokFree ? { provider, billing: 'grok-build', ...grokChoiceDefaults(panel.config?.effort) } : { provider },
+      freeTerminal
+        ? {
+            provider,
+            billing: freeTerminal,
+            ...terminalChoiceDefaults(freeTerminal, panel.config?.effort),
+          }
+        : { provider },
       context.t(
         `Saved. The AI provider is now ${label}.`,
         `Enregistré. Le fournisseur d'IA est maintenant ${label}.`,
@@ -895,9 +912,9 @@
 
 <!-- A provider's billing choice between its terminal agent - a program that
      replaces the chat, signed in with the user's own plan - and an API key
-     (Codex, Grok Build, Antigravity; Claude Code's has its trial and its
-     Windows permission), shown where the core offers that agent or once it
-     is chosen; then the agent's help and version. -->
+     (Codex, Grok Build, Antigravity, Mistral Vibe; Claude Code's has its trial
+     and its Windows permission), shown where the core offers that agent or once
+     it is chosen; then the agent's help and version. -->
 {#snippet terminalBilling(
   agent: TerminalAgent,
   choiceLabel: string,
@@ -1310,7 +1327,23 @@
       ),
     )}
   {/if}
-  {#if !ai.codexChosen && !ai.grokChosen && !ai.antigravityChosen}
+  {#if panel.config?.provider === 'mistral'}
+    <!-- Free in Tweakable (ai-pro.ts); Mistral's API key stays a Pro
+         choice. -->
+    {@render terminalBilling(
+      'vibe',
+      context.t(
+        'Mistral Vibe terminal (allow Mistral account)',
+        'Terminal Mistral Vibe (permet le compte Mistral)',
+      ),
+      context.t(
+        "The assistant panel runs Mistral Vibe, Mistral's own program, in the app folder instead of the chat. Sign in inside it with your Mistral account: a free account allows limited use, a Vibe Pro or Team plan more. Pick another option above to go back to the chat.",
+        "Le panneau de l'assistant exécute Mistral Vibe, le programme de Mistral, dans le dossier de l'application à la place de la discussion. Connectez-vous dans Mistral Vibe avec votre compte Mistral : un compte gratuit permet un usage limité, un forfait Vibe Pro ou Team davantage. Choisissez une autre option ci-dessus pour revenir à la discussion.",
+      ),
+      true,
+    )}
+  {/if}
+  {#if !ai.codexChosen && !ai.grokChosen && !ai.antigravityChosen && !ai.vibeChosen}
   <!-- The custom OpenAI-compatible endpoint: its server URL (the presets use
        their fixed endpoint). -->
   {#if panel.config?.provider === 'openai-compatible'}
@@ -1476,6 +1509,17 @@
         "Transmis à Antigravity au démarrage. Laissez-le vide pour utiliser le modèle par défaut d'Antigravity. Une fois connecté dans Antigravity, les modèles de votre compte sont listés ici. Les changements s'appliquent au prochain démarrage (Nouvelle discussion le redémarre) ; dans Antigravity, /model le change aussi.",
       )}
     </p>
+  {:else if ai.vibeChosen}
+    <!-- Mistral Vibe gets the model through its --model flag, for a new
+         session only (History keeps the session's own). No list: Vibe has no
+         command that prints one. An alias it does not know stops its start
+         at once, so empty (its plan's model) is the safe choice. -->
+    <p class="a-help">
+      {context.t(
+        "Passed to Mistral Vibe when it starts a new session. Leave it empty to use your plan's model (recommended): a name Mistral Vibe does not know stops it at its start. Changes apply at the next start (New chat restarts it); inside Mistral Vibe, /model changes it too.",
+        "Transmis à Mistral Vibe quand il démarre une nouvelle session. Laissez-le vide pour utiliser le modèle de votre forfait (recommandé) : un nom que Mistral Vibe ne connaît pas l'arrête à son démarrage. Les changements s'appliquent au prochain démarrage (Nouvelle discussion le redémarre) ; dans Mistral Vibe, /model le change aussi.",
+      )}
+    </p>
   {:else if ai.codexChosen}
     <!-- Codex gets the model through its -m flag (none = Codex's own default).
          No list (Codex not installed yet, or its catalog unreadable): the
@@ -1583,7 +1627,9 @@
       bind:value={modelDraft}
       placeholder={ai.antigravityChosen
         ? 'gemini-4-hydrogen'
-        : modelPlaceholder(panel.config?.provider)} />
+        : ai.vibeChosen
+          ? 'mistral-large-4'
+          : modelPlaceholder(panel.config?.provider)} />
     <div class="a-btn-row">
       <button class="a-btn" type="button" onclick={saveModel}
         >{context.t('Save model', 'Enregistrer le modèle')}</button>
@@ -1637,6 +1683,12 @@
       >{context.t(
         "Passed to Antigravity when it starts (--effort); changes apply at the next start. If its model lacks the level, Antigravity says so when it starts and uses that model's own default.",
         "Transmis à Antigravity au démarrage (--effort) ; les changements s'appliquent au prochain démarrage. Si son modèle n'a pas ce niveau, Antigravity le signale à son démarrage et utilise le niveau par défaut de ce modèle.",
+      )}</span>
+  {:else if ai.vibeChosen}
+    <span class="a-help"
+      >{context.t(
+        'Passed to Mistral Vibe when it starts a new session (--thinking); changes apply at the next start. The levels offered depend on the model.',
+        "Transmis à Mistral Vibe quand il démarre une nouvelle session (--thinking) ; les changements s'appliquent au prochain démarrage. Les niveaux offerts dépendent du modèle.",
       )}</span>
   {:else if ai.codexChosen && codexModelInfo?.efforts.length}
     <span class="a-help"

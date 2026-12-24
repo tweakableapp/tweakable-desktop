@@ -26,7 +26,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import fs from 'node:fs';
-import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { CHECK_PROMPT, CHECK_REPLY, judgeCheck, missingBinaryNames } from '../src/agent-check.ts';
@@ -68,6 +67,7 @@ import {
   isAntigravityOverrideEnv,
 } from '../src/antigravity.ts';
 import { startHookServer } from '../src/agent-hooks.ts';
+import { forwardTo } from './helpers.ts';
 
 /**
  * `s` as a literal inside a RegExp (a version's dots).
@@ -398,32 +398,6 @@ test('missingBinaryNames: each name found across read chunks, the missing ones n
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
-
-/**
- * A loopback port forwarding every connection to `port` (the Windows in-cage
- * forwarder's role in the check), and how many it forwarded.
- */
-function forwardTo(
-  port: number,
-): Promise<{ port: number; count: () => number; close: () => void }> {
-  let count = 0;
-  const server = net.createServer((sock) => {
-    count++;
-    const up = net.connect(port, '127.0.0.1');
-    sock.pipe(up).pipe(sock);
-    sock.on('error', () => up.destroy());
-    up.on('error', () => sock.destroy());
-  });
-  return new Promise((resolve) => {
-    server.listen(0, '127.0.0.1', () =>
-      resolve({
-        port: (server.address() as net.AddressInfo).port,
-        count: () => count,
-        close: () => server.close(),
-      }),
-    );
-  });
-}
 
 /**
  * A stand-in for Antigravity 1.5.25 on our flags (see the header). The

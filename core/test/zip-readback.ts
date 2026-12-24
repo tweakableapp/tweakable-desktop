@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Tweakable
 // Copyright (c) Tweakable - https://tweakable.app/license
 //==============================================================================
-// zip-reader.ts - reads back a ZIP the core wrote (zip-writer.ts), for its
+// zip-readback.ts - reads back a ZIP the core wrote (zip-writer.ts), for its
 // tests: the entries of the central directory, each with its bytes taken from
 // where its local header says, the CRC checked on the way.
 //==============================================================================

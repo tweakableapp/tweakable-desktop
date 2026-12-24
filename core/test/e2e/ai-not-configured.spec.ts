@@ -37,6 +37,7 @@ import {
   closeCore,
 } from './core-harness';
 import { currentAntigravityPlatform } from '../../src/antigravity';
+import { currentVibePlatform } from '../../src/vibe';
 import { currentCodexPlatform } from '../../src/codex';
 
 type Bridge = {
@@ -190,20 +191,23 @@ test('ai guard: a fresh install opens on "Connect an AI", and a working key conn
     await expect(a.locator('.a-body')).toBeHidden();
     await expect(a.locator('.a-setup[role="alert"]')).toHaveCount(0);
 
-    // Up to five paths, in order: the recommended Claude subscription (the
+    // Up to six paths, in order: the recommended Claude subscription (the
     // Claude Code terminal, a free trial on a fresh install - its end is
     // claude-code-trial.spec.ts), a Claude key, a Grok subscription (the Grok
     // Build terminal, offered on all three OSes - no Pro), a Google account
     // (the Antigravity terminal, where the core offers it: antigravity.ts
-    // currentAntigravityPlatform), the free start - a ChatGPT account where the
+    // currentAntigravityPlatform), a Mistral account (the Mistral Vibe
+    // terminal, where the core offers it: vibe.ts currentVibePlatform), the
+    // free start - a ChatGPT account where the
     // core offers Codex (codex.ts currentCodexPlatform); where it does not
     // (Windows) that Google account IS the free start, one card tagged Free
     // (else a free Gemini key).
     const codex = !!currentCodexPlatform();
     const google = !!currentAntigravityPlatform();
     const googleCard = google && codex;
+    const vibe = !!currentVibePlatform();
     const cards = screen.locator('button.cx-card');
-    await expect(cards).toHaveCount(googleCard ? 5 : 4);
+    await expect(cards).toHaveCount(4 + (googleCard ? 1 : 0) + (vibe ? 1 : 0));
     await expect(cards.nth(0)).toContainText('A Claude subscription');
     await expect(cards.nth(0)).toContainText('Recommended');
     await expect(cards.nth(0)).toContainText('Free 14-day trial');
@@ -215,6 +219,12 @@ test('ai guard: a fresh install opens on "Connect an AI", and a working key conn
       await expect(cards.nth(3)).toContainText('A Google account');
       await expect(cards.nth(3)).toContainText('No Pro needed');
       await expect(cards.nth(3)).toContainText('Free with any Google account');
+    }
+    if (vibe) {
+      const mistral = cards.nth(googleCard ? 4 : 3);
+      await expect(mistral).toContainText('A Mistral account');
+      await expect(mistral).toContainText('No Pro needed');
+      await expect(mistral).toContainText('Free with any Mistral account');
     }
     await expect(cards.last()).toContainText('Free');
     await expect(cards.last()).toContainText(

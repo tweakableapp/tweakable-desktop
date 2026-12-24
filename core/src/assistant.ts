@@ -211,6 +211,18 @@ function readAgentCliInstructions(agent: { terminal: string; vendor: string }): 
 }
 
 /**
+ * `text` with an agent's own part (an asset file) appended after a blank
+ * line; `text` alone when the file cannot be read.
+ */
+function appendAgentPart(text: string, file: string): string {
+  try {
+    return `${text}\n\n${fs.readFileSync(file, 'utf8').trim()}`;
+  } catch {
+    return text;
+  }
+}
+
+/**
  * On Windows, the PowerShell part is appended
  * (claude-code-instructions-windows.md: Claude Code's shell tool there is
  * Windows PowerShell 5.1 - no Bash can run in the AppContainer cage).
@@ -220,12 +232,7 @@ export function readClaudeCodeInstructions(platform: NodeJS.Platform = process.p
     terminal: 'Claude Code terminal',
     vendor: 'Anthropic',
   });
-  if (platform !== 'win32') return text;
-  try {
-    return `${text}\n\n${fs.readFileSync(CLAUDE_CODE_WINDOWS_FILE, 'utf8').trim()}`;
-  } catch {
-    return text;
-  }
+  return platform === 'win32' ? appendAgentPart(text, CLAUDE_CODE_WINDOWS_FILE) : text;
 }
 
 /**
@@ -237,9 +244,8 @@ export function readCodexInstructions(): string {
 }
 
 /**
- * Grok Build is offered on Linux and macOS for now (grok.ts GROK_PLATFORMS): no
- * Windows part yet (its shell tool there is Windows PowerShell 5.1 - measured;
- * build plan step 5).
+ * Grok Build (offered on Linux, macOS and Windows - grok.ts GROK_PLATFORMS):
+ * the shared text alone, no part of its own.
  */
 export function readGrokInstructions(): string {
   return readAgentCliInstructions({ terminal: 'Grok Build terminal', vendor: 'xAI' });
@@ -258,13 +264,26 @@ const ANTIGRAVITY_INSTRUCTIONS_FILE = path.join(
 );
 
 export function readAntigravityInstructions(): string {
-  const text = readAgentCliInstructions({ terminal: 'Antigravity terminal', vendor: 'Google' });
-  try {
-    return `${text}\n\n${fs.readFileSync(ANTIGRAVITY_INSTRUCTIONS_FILE, 'utf8').trim()}`;
-  } catch {
-    return text;
-  }
+  return appendAgentPart(
+    readAgentCliInstructions({ terminal: 'Antigravity terminal', vendor: 'Google' }),
+    ANTIGRAVITY_INSTRUCTIONS_FILE,
+  );
 }
+
+/**
+ * Mistral Vibe's own part, appended: how it runs commands in this app (its
+ * `bash` tool on pipes, no terminal) and what is turned off (vibe.ts
+ * VIBE_OFF_ENV: subagents, background processes).
+ */
+const VIBE_INSTRUCTIONS_FILE = path.join(__dirname, '..', 'assets', 'vibe-instructions.md');
+
+export function readVibeInstructions(): string {
+  return appendAgentPart(
+    readAgentCliInstructions({ terminal: 'Mistral Vibe terminal', vendor: 'Mistral' }),
+    VIBE_INSTRUCTIONS_FILE,
+  );
+}
+
 const AGENT_CLI_FALLBACK =
   'You are the assistant of a malleable app in Tweakable: the user reshapes it by asking you. ' +
   'Read AGENTS.md in this folder first. Your edits reach the running app only through ' +
@@ -424,6 +443,23 @@ export function buildGrokPrompt(
   commands: AgentCommandBlocks = {},
 ): string {
   return buildCodexPrompt(app, applyMode, grants, appLogFile, commands, readGrokInstructions());
+}
+
+/**
+ * Mistral Vibe's instructions (vibe.ts writeVibeAgentFile: this app's agent
+ * file, whose `instructions` Vibe appends to its own system prompt): the same
+ * layers as Codex's - it reads the app's AGENTS.md itself - with the Vibe
+ * contract. Read once per start (measured 3.2.7): an apply-mode change during
+ * its session reaches it through its prompt hook, as Claude Code's.
+ */
+export function buildVibePrompt(
+  app: AppInstructionsSource,
+  applyMode: ApplyMode,
+  grants: string[],
+  appLogFile = '',
+  commands: AgentCommandBlocks = {},
+): string {
+  return buildCodexPrompt(app, applyMode, grants, appLogFile, commands, readVibeInstructions());
 }
 
 /**

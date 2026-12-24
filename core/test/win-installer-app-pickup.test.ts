@@ -17,7 +17,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { appPayloadExtension } from '../src/install-app.ts';
 import { KIT_BUNDLE_ZIP_APP_FOLDER, writeKitBundle } from '../src/kit-bundle.ts';
-import { readZip } from './zip-reader.ts';
+import { readZip } from './zip-readback.ts';
 import { TARGET, installerBytes, signedInfo } from './kit-installer-fixture.ts';
 
 const CORE = path.resolve(import.meta.dirname, '..');

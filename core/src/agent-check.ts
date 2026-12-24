@@ -25,7 +25,9 @@
 
 import fs from 'node:fs';
 import http from 'node:http';
-import { spawn } from 'node:child_process';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
 import { WIN_FORWARDER_FAILURE } from './claude-code';
 
 export const CHECK_REPLY = 'TWEAKABLE-CHECK-REPLY';
@@ -247,4 +249,160 @@ export function startFakeApi(
       resolve({ port, bodies, close: () => server.close() });
     });
   });
+}
+
+/**
+ * The parts of a Chat Completions request (OpenAI's API, as the fake APIs of
+ * Grok Build's and Mistral Vibe's checks take it) a check reads.
+ */
+export interface ChatRequest {
+  model?: unknown;
+  stream?: unknown;
+  messages?: {
+    role?: unknown;
+    content?: unknown;
+    tool_calls?: { id?: unknown; function?: { name?: unknown } }[];
+    tool_call_id?: unknown;
+  }[];
+  tools?: { function?: { name?: unknown } }[];
+}
+
+/**
+ * A request body as a Chat Completions request, or null when it is no JSON
+ * object.
+ */
+export function parseChatRequest(body: string): ChatRequest | null {
+  try {
+    const req = JSON.parse(body) as ChatRequest | null;
+    return req && typeof req === 'object' ? req : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The tool names a Chat Completions request offers.
+ */
+export function requestToolNames(body: string): string[] {
+  const tools = parseChatRequest(body)?.tools;
+  return (Array.isArray(tools) ? tools : [])
+    .map((t) => t?.function?.name)
+    .filter((n): n is string => typeof n === 'string');
+}
+
+/**
+ * Every string a value holds (a tool's answer as the model got it), one per
+ * line, nested objects and lists included; empty ones left out.
+ */
+export function stringsIn(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (!value || typeof value !== 'object') return '';
+  return Object.values(value as Record<string, unknown>)
+    .map(stringsIn)
+    .filter(Boolean)
+    .join('\n');
+}
+
+/**
+ * A fake API's answer to one Chat Completions request: one scripted tool call
+ * (`call`), or with none the text CHECK_REPLY - streamed when the request
+ * asks for it, else one JSON object. `usageChunk`: the stream's token usage in
+ * a chunk of its own with no choice (OpenAI's `include_usage` form - Grok
+ * Build's check), else on the last choice's chunk (Mistral Vibe's).
+ */
+export function answerChatCompletion(
+  res: http.ServerResponse,
+  body: string,
+  opts: {
+    id: string;
+    model: string;
+    call: { id: string; name: string; args: unknown } | null;
+    usageChunk?: boolean;
+  },
+): void {
+  const call = opts.call && {
+    id: opts.call.id,
+    type: 'function',
+    function: { name: opts.call.name, arguments: JSON.stringify(opts.call.args) },
+  };
+  const message = call
+    ? { role: 'assistant', content: null, tool_calls: [call] }
+    : { role: 'assistant', content: CHECK_REPLY };
+  const finish = call ? 'tool_calls' : 'stop';
+  const usage = { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 };
+  const base = { id: opts.id, created: 1, model: opts.model };
+  if (parseChatRequest(body)?.stream) {
+    const delta = call ? { ...message, tool_calls: [{ index: 0, ...call }] } : message;
+    const chunk = (fields: Record<string, unknown>) =>
+      `data: ${JSON.stringify({ ...base, object: 'chat.completion.chunk', ...fields })}\n\n`;
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+    res.write(chunk({ choices: [{ index: 0, delta, finish_reason: null }] }));
+    const last = { choices: [{ index: 0, delta: {}, finish_reason: finish }] };
+    if (opts.usageChunk) {
+      res.write(chunk(last));
+      res.write(chunk({ choices: [], usage }));
+    } else {
+      res.write(chunk({ ...last, usage }));
+    }
+    res.end('data: [DONE]\n\n');
+    return;
+  }
+  res.writeHead(200, { 'content-type': 'application/json' });
+  res.end(
+    JSON.stringify({
+      ...base,
+      object: 'chat.completion',
+      choices: [{ index: 0, message, finish_reason: finish }],
+      usage,
+    }),
+  );
+}
+
+/**
+ * The names in an `icacls <folder> /save` listing (pairs of lines: a name,
+ * then its permission list as SDDL) whose list admits no AppContainer: no
+ * container SID ("S-1-15-2-...") and no "AC" (all app packages) in it. A
+ * program in an AppContainer cannot open such a file or folder, even one it
+ * has just made itself - what Python's private folders and lock files are
+ * without the cage shim's switch (vibe.ts VIBE_WIN_CAGE_ENV).
+ */
+export function closedToContainers(listing: string): string[] {
+  const lines = listing.split(/\r?\n/);
+  const closed: string[] = [];
+  for (let i = 0; i + 1 < lines.length; i += 2) {
+    if (lines[i] && !/;S-1-15-2-[\d-]+\)|;AC\)/.test(lines[i + 1])) closed.push(lines[i]);
+  }
+  return closed;
+}
+
+/**
+ * Windows: the files and folders of `dir` (itself included; names relative
+ * to its parent) that no AppContainer may open - closedToContainers on
+ * `icacls /save`, the one listing that spells every entry as a SID whatever
+ * the system's language. A self-test runs it on its throwaway folder AFTER
+ * the caged runs: anything listed is something the agent made there and can
+ * never open again. Throws when the listing cannot be made or is empty.
+ */
+export function winItemsClosedToContainers(dir: string): string[] {
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'tweakable-acl-'));
+  try {
+    const file = path.join(out, 'acl.txt');
+    const icacls = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'icacls.exe');
+    const r = spawnSync(icacls, [dir, '/save', file, '/T', '/C', '/Q'], {
+      encoding: 'utf8',
+      timeout: 60_000,
+      windowsHide: true,
+    });
+    if (r.status !== 0 || !fs.existsSync(file)) {
+      throw new Error(
+        `icacls: ${r.error?.message ?? `${r.stdout}${r.stderr}`.trim().slice(0, 200)}`,
+      );
+    }
+    // (An absent folder: exit 0 and an empty listing.)
+    const listing = fs.readFileSync(file, 'utf16le');
+    if (!listing.trim()) throw new Error(`icacls: nothing listed for ${dir}`);
+    return closedToContainers(listing);
+  } finally {
+    fs.rmSync(out, { recursive: true, force: true });
+  }
 }

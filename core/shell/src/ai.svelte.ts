@@ -2,15 +2,15 @@
 // Copyright (c) Tweakable - https://tweakable.app/license
 //==============================================================================
 // ai.svelte.ts - the assistant's AI choice as the panel's components share it:
-// whether a terminal agent (Claude Code / Codex / Grok Build / Antigravity) can
-// run on this computer, each agent's version state, and what the current
-// choice makes of the panel - the terminal replacing the chat (terminalMode),
-// or a Pro choice locked (no Pro, or the Claude Code trial over). App seeds it
-// and follows the core's pushes; Settings > AI and the "Connect an AI" screen
-// read it too.
+// whether a terminal agent (Claude Code / Codex / Grok Build / Antigravity /
+// Mistral Vibe) can run on this computer, each agent's version state, and what
+// the current choice makes of the panel - the terminal replacing the chat
+// (terminalMode), or a Pro choice locked (no Pro, or the Claude Code trial
+// over). App seeds it and follows the core's pushes; Settings > AI and the
+// "Connect an AI" screen read it too.
 //==============================================================================
 
-import type { AgentCliStatus, TerminalAgent } from '../../src/shell-bridge';
+import type { AgentCliBridge, AgentCliStatus, TerminalAgent } from '../../src/shell-bridge';
 import { aiChoiceUsable } from '../../src/ai-pro';
 import { agentLabel, agentOfChoice } from './ai-text';
 import { panel } from './panel.svelte';
@@ -21,13 +21,15 @@ class AiState {
    * Chosen in Settings > AI: with the Claude provider, "Claude Code terminal"
    * REPLACES the chat with Claude Code running in the app folder; with the
    * OpenAI provider, "Codex terminal" does the same with Codex, with the xAI
-   * provider "Grok Build terminal" with Grok Build, and with the Google
-   * provider "Antigravity terminal" with Antigravity - until the user picks
+   * provider "Grok Build terminal" with Grok Build, with the Google provider
+   * "Antigravity terminal" with Antigravity, and with the Mistral provider
+   * "Mistral Vibe terminal" with Mistral Vibe - until the user picks
    * another option there (no toolbar toggle). Offered only when the core says
    * so (a dev launch, or a packaged core where the agent runs caged:
    * terminal-preview.ts terminalOffered), and each agent only on the
    * platforms its core module supports (codex.ts CODEX_PLATFORMS - not
-   * Windows -, grok.ts GROK_PLATFORMS, antigravity.ts ANTIGRAVITY_PLATFORMS).
+   * Windows -, grok.ts GROK_PLATFORMS, antigravity.ts ANTIGRAVITY_PLATFORMS,
+   * vibe.ts VIBE_PLATFORMS).
    * The panel is mounted while the mode is on (Settings opens over it, so the
    * session survives) and unmounted - the agent stopped - when the user leaves
    * the mode.
@@ -47,13 +49,15 @@ class AiState {
     codex: null,
     'grok-build': null,
     antigravity: null,
+    vibe: null,
   });
 
   /**
    * The terminal agent the user picked (Settings > AI: a provider billed
    * through its terminal - Claude Code, Codex through a ChatGPT plan, Grok
    * Build through an X Subscription plan, Antigravity through a Google
-   * account), whether it can run here or not; null for an API key.
+   * account, Mistral Vibe through a Mistral account), whether it can run here
+   * or not; null for an API key.
    */
   chosenAgent = $derived(agentOfChoice(panel.config?.provider, panel.config?.billing));
   /**
@@ -64,6 +68,7 @@ class AiState {
   codexChosen = $derived(this.chosenAgent === 'codex');
   grokChosen = $derived(this.chosenAgent === 'grok-build');
   antigravityChosen = $derived(this.chosenAgent === 'antigravity');
+  vibeChosen = $derived(this.chosenAgent === 'vibe');
   /**
    * The user picked one of the terminal agents (Settings > AI then offers no
    * connection test: the agent signs in on its own).
@@ -139,10 +144,11 @@ export function freeStartKind(): FreeStartKind | null {
  * A terminal agent's bridge to the core: its install and its version state
  * (Claude Code: Anthropic's stable channel; Codex: the newest release out for
  * a week; Grok Build: xAI's `stable` pointer once it held a week; Antigravity:
- * the release Google's manifest named for a week - each version tested in the
- * sandbox before use, agent-updates.ts): what is in use, the channel's
- * version at the last check, the last test, a rollback. The agents' bridges
- * answer alike.
+ * the release Google's manifest named for a week; Mistral Vibe: the newest
+ * release out for a week - each version tested in the sandbox before use,
+ * agent-updates.ts): what is in use, the channel's version at the last check,
+ * the last test, a rollback. The agents' bridges answer alike (shell-bridge.ts
+ * AgentCliBridge).
  */
 export const agentBridge = (agent: TerminalAgent) => AGENT_BRIDGES[agent]();
 
@@ -154,7 +160,8 @@ const AGENT_BRIDGES = {
   codex: () => window.shell.codex,
   'grok-build': () => window.shell.grokBuild,
   antigravity: () => window.shell.antigravity,
-} satisfies Record<TerminalAgent, () => unknown>;
+  vibe: () => window.shell.vibe,
+} satisfies Record<TerminalAgent, () => AgentCliBridge>;
 
 /**
  * An agent's version state as the panel last read it.

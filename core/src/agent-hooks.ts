@@ -334,6 +334,29 @@ export function hookCommand(node: NodeInvocation, script: string): string {
 }
 
 /**
+ * The hook command of an agent that runs it through a shell and tells its
+ * events apart by a flag of the hook program (Antigravity, Mistral Vibe):
+ *   POSIX: hookCommand + `flag` (one shell-quoted line, as `sh -c` runs it);
+ *   Windows: a BARE `node` - the bundled node's folder is first on the
+ *     agent's PATH (in the AppContainer cmd.exe cannot start a program named
+ *     by its full path under the user's folders, measured; a POSIX line fails
+ *     in PowerShell) - with the node flags that keep the module loader off the
+ *     drive root the cage cannot stat (node-runtime.ts CAGED_REALPATH_FLAGS)
+ *     and the script double-quoted, a line cmd.exe and PowerShell both read.
+ */
+export function agentHookCommand(
+  node: NodeInvocation,
+  script: string,
+  flag: string,
+  platform: string = process.platform,
+): string {
+  if (platform === 'win32') {
+    return ['node', ...CAGED_REALPATH_FLAGS, ...node.prefixArgs, `"${script}"`, flag].join(' ');
+  }
+  return `${hookCommand(node, script)} ${flag}`;
+}
+
+/**
  * Windows: the same hook as Claude Code's EXEC form ({command, args}: spawned
  * with no shell - there is no POSIX shell in the cage, and no quoting to get
  * wrong). The node flags keep the module loader off the drive root the cage

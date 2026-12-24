@@ -20,6 +20,7 @@ import {
   readCodexInstructions,
   readAntigravityInstructions,
   readGrokInstructions,
+  readVibeInstructions,
   readBuiltInInstructions,
   readAppInstructions,
   writeAppInstructions,
@@ -179,6 +180,7 @@ export function registerAiSettingsIpc(): void {
       codex: readCodexInstructions,
       'grok-build': readGrokInstructions,
       antigravity: readAntigravityInstructions,
+      vibe: readVibeInstructions,
     } satisfies Record<typeof billing, () => string>;
     return read[billing]();
   };

@@ -498,6 +498,12 @@ function withCanonical(paths: string[]): string[] {
 }
 
 /**
+ * The macOS version file: what HelperNetOpts.macOsVersionFile lets a caged
+ * tree read.
+ */
+export const MAC_OS_VERSION_FILE = '/System/Library/CoreServices/SystemVersion.plist';
+
+/**
  * Build the Seatbelt profile (SBPL) that enforces `scope` for macOS.
  * Deny-by-default, then: import the OS base profile (system.sb - the dyld
  * shared cache, frameworks, sysctls and mach services a process needs,
@@ -585,6 +591,9 @@ export function macProfile(scope: ContainmentScope, opts: HelperNetOpts = {}): s
   // then a harmless no-op, kept for older macOS).
   lines.push('(deny file-read* (subpath "/System/Library"))');
   lines.push('(allow file-read* (subpath "/System/Library/dyld"))');
+  // The OS version file alone (HelperNetOpts.macOsVersionFile), after the
+  // deny above (last-match-wins).
+  if (opts.macOsVersionFile) lines.push(`(allow file-read* (literal "${MAC_OS_VERSION_FILE}"))`);
   // The app copy's GUI needs (HelperNetOpts.macGui): AppKit reads its
   // appearance bundle + the OS version from /System/Library as files
   // (last-match-wins: this re-allow follows the deny above), the WindowServer
@@ -917,6 +926,14 @@ export interface HelperNetOpts {
    * background-only (app-repro.ts macReproBundle).
    */
   macGui?: { bundleId: string };
+  /**
+   * macOS only - let the tree read the OS version file
+   * (MAC_OS_VERSION_FILE) and nothing else of /System/Library: Mistral
+   * Vibe's back end (a PyInstaller Python) dies at its start without it -
+   * `platform.mac_ver()` reads it, measured 3.2.7 (vibe.ts
+   * VIBE_MAC_PROFILE_OPTS). It holds the macOS version and build only.
+   */
+  macOsVersionFile?: boolean;
   /**
    * macOS only - folders where the confined tree CREATES and reaches its own
    * unix sockets (Chromium's single-instance socket under the copy's temp).

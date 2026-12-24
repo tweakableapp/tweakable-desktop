@@ -46,7 +46,7 @@ import {
 import { extractPayload, readPayloadAppJson } from '../../src/install-app';
 import { buildKitArtifactManifest, canonicalManifestString } from '../../src/signing-manifest';
 import { macBundledAppFile } from '../../src/kit-bundle';
-import { readZip } from '../zip-reader';
+import { readZip } from '../zip-readback';
 
 const APP = 'notes-pro';
 const LINUX = { os: 'linux', arch: 'x64' };

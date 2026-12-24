@@ -6,12 +6,13 @@
 // endpoints, model placeholders, billing and effort labels, the Claude Code
 // model aliases' labels, the terminal agents' names (and the French elision
 // before them), the Claude Code trial, the Antigravity terminal's macOS
-// warning.
+// warning, the agents' download sizes.
 //==============================================================================
 
 import type { AiBilling, ProTrialAccess, TerminalAgent } from '../../src/shell-bridge';
 import type { Translate } from './context.svelte';
 import type { EffortLevel } from './agentModels';
+import { VIBE_PIN, vibeDownloadSize as vibeDownloadBytes, vibePlatform } from '../../src/vibe-pin';
 
 /**
  * A billing option's name (the Pro dialog, Settings > AI's locked-choice
@@ -82,6 +83,28 @@ export function antigravityDownloadSize(
 }
 
 /**
+ * The size of the Mistral Vibe download on its consent card
+ * (TerminalPanel.svelte): BOTH of its programs for this machine's build, from
+ * the pin's own sizes (the core's vibe-pin.ts VIBE_PIN), to the nearest 10 MB.
+ * On Linux also what it takes once unpacked (measured on the pinned builds:
+ * about 560 MB on both).
+ */
+export function vibeDownloadSize(context: Translate, platform: string, arch: string): string {
+  const plat = vibePlatform(platform, arch);
+  const bytes = plat
+    ? vibeDownloadBytes(plat)
+    : Math.max(...Object.values(VIBE_PIN).map((d) => d.acp.size + d.appServer.size));
+  const mb = Math.round(bytes / 1e7) * 10;
+  if (platform === 'linux') {
+    return context.t(
+      `about ${mb} MB, about 560 MB once unpacked`,
+      `environ ${mb} Mo, environ 560 Mo une fois décompressé`,
+    );
+  }
+  return context.t(`about ${mb} MB`, `environ ${mb} Mo`);
+}
+
+/**
  * Settings > AI, an agent's version: what its update channel is, before the
  * channel's version (each agent follows its vendor its own way:
  * agent-updates.ts in the core).
@@ -104,6 +127,11 @@ export function agentChannelLabel(context: Translate, agent: TerminalAgent): str
       return context.t(
         "Google's newest release out for a week:",
         'Dernière version de Google publiée depuis une semaine :',
+      );
+    case 'vibe':
+      return context.t(
+        "Mistral's newest release out for a week:",
+        'Dernière version de Mistral publiée depuis une semaine :',
       );
   }
 }
@@ -132,6 +160,11 @@ export function agentUpdatePolicy(context: Translate, agent: TerminalAgent): str
       return context.t(
         "Tweakable keeps Antigravity on Google's releases once they have been out for a week: about once a day it looks for a newer one, tests it in the sandbox before using it, and switches at the next start.",
         'Tweakable garde Antigravity sur les versions de Google publiées depuis au moins une semaine : environ une fois par jour, il cherche une version plus récente, la teste dans le bac à sable avant de l’utiliser, et l’adopte au prochain démarrage.',
+      );
+    case 'vibe':
+      return context.t(
+        "Tweakable keeps Mistral Vibe on Mistral's releases once they have been out for a week: about once a day it looks for a newer one, tests it in the sandbox before using it, and switches at the next start.",
+        'Tweakable garde Mistral Vibe sur les versions de Mistral publiées depuis au moins une semaine : environ une fois par jour, il cherche une version plus récente, la teste dans le bac à sable avant de l’utiliser, et l’adopte au prochain démarrage.',
       );
   }
 }
@@ -291,6 +324,7 @@ export const TERMINAL_AGENT_FACTS: Readonly<Record<TerminalAgent, TerminalAgentF
   codex: { name: 'Codex', company: 'OpenAI', provider: 'openai' },
   'grok-build': { name: 'Grok Build', company: 'xAI', provider: 'xai' },
   antigravity: { name: 'Antigravity', company: 'Google', provider: 'google' },
+  vibe: { name: 'Mistral Vibe', company: 'Mistral', provider: 'mistral' },
 };
 
 /**

@@ -36,6 +36,18 @@
 //     back as an injected system message; the later ones are not forwarded;
 //   Stop: forwarded (the turn ended).
 //
+// For Vibe (its hooks.toml passes `--vibe`, vibe.ts vibeHookCommand): Vibe's
+// own event and field names, forwarded under Claude Code's (vibeEvent):
+//   pre_tool: our decision, with no core needed (vibeDecision): a denial is
+//     printed as {"decision": "deny", "reason": ...}, an allowed tool prints
+//     nothing (Vibe's pass-through);
+//   pre_agent (a user message): forwarded as UserPromptSubmit with its
+//     `prompt`; the core's context comes back as
+//     {"hook_specific_output": {"additional_context": ...}}, which Vibe adds
+//     after that message;
+//   session_start, post_agent, a turn_failed notification: forwarded
+//     (SessionStart, Stop, StopFailure), nothing printed.
+//
 // Second mode, `claude-hook.js --open-url URL`: the agent's $BROWSER
 // (agent-hooks.ts openUrlLauncherScript). It asks the core to open URL in the
 // user's browser and exits 0 only when the core did (sign-in pages only), else
@@ -93,6 +105,42 @@ function openUrl(url: string): void {
 const CONTEXT_EVENTS = new Set(['UserPromptSubmit', 'PreToolUse', 'PreInvocation']);
 const GROK_FLAG = '--grok';
 const ANTIGRAVITY_FLAG = '--antigravity';
+const VIBE_FLAG = '--vibe';
+
+/**
+ * Vibe's tools our hook denies - the same list as vibe.ts VIBE_DENIED_TOOLS
+ * (standalone: no imports - a unit test keeps the two in step), matched on the
+ * name after its group (`file_system.bash` -> `bash`).
+ */
+const VIBE_DENIED_TOOLS = new Set(['task', 'wait']);
+
+/**
+ * The pre_tool answer for a Vibe tool (vibe.ts vibeToolDecision), or null for
+ * an allowed one (printed as nothing).
+ */
+function vibeDecision(tool: unknown): { decision: string; reason: string } | null {
+  if (typeof tool !== 'string') return null;
+  const name = tool.split('.').pop() ?? '';
+  return VIBE_DENIED_TOOLS.has(name)
+    ? { decision: 'deny', reason: `${name} is turned off in this app.` }
+    : null;
+}
+
+/**
+ * The name a Vibe event is forwarded under, or null (vibe.ts
+ * vibeForwardedEvent - kept in step by a unit test).
+ */
+function vibeEvent(hook: Record<string, unknown>): string | null {
+  if (hook.parent_session_id !== null && hook.parent_session_id !== undefined) return null;
+  const event = hook.hook_event_name;
+  if (event === 'session_start') return 'SessionStart';
+  if (event === 'pre_agent') {
+    return hook.input_kind === undefined || hook.input_kind === 'user' ? 'UserPromptSubmit' : null;
+  }
+  if (event === 'post_agent') return 'Stop';
+  if (event === 'notification' && hook.notification_type === 'turn_failed') return 'StopFailure';
+  return null;
+}
 
 /**
  * Antigravity's tools our hook answers for - the same values as antigravity.ts
@@ -275,6 +323,38 @@ function antigravityMain(): void {
   }, none);
 }
 
+/**
+ * The Vibe mode: an answer only for a denied tool or the core's context, else
+ * nothing; always exit 0 (a failing hook would be a warning in its screen).
+ */
+function vibeMain(): void {
+  let replied = false;
+  const reply = (out: object | null): void => {
+    if (replied) return;
+    replied = true;
+    if (!out) done();
+    process.stdout.write(JSON.stringify(out) + '\n', () => done());
+  };
+  setTimeout(() => reply(null), TIMEOUT_MS);
+  readInput(
+    (parsed) => {
+      if (parsed.hook_event_name === 'pre_tool') return reply(vibeDecision(parsed.tool_name));
+      const event = vibeEvent(parsed);
+      const socketPath = process.env[SOCKET_ENV];
+      const token = process.env[TOKEN_ENV];
+      if (!event || !socketPath || !token) return reply(null);
+      const prompt =
+        event === 'UserPromptSubmit' && typeof parsed.prompt === 'string'
+          ? parsed.prompt.slice(0, MAX_PROMPT)
+          : null;
+      forward(socketPath, token, event, prompt, (context) =>
+        reply(context ? { hook_specific_output: { additional_context: context } } : null),
+      );
+    },
+    () => reply(null),
+  );
+}
+
 function main(grok: boolean): void {
   const socketPath = process.env[SOCKET_ENV];
   const token = process.env[TOKEN_ENV];
@@ -298,4 +378,5 @@ function main(grok: boolean): void {
 
 if (process.argv[2] === '--open-url') openUrl(process.argv[3] ?? '');
 else if (process.argv.slice(2).includes(ANTIGRAVITY_FLAG)) antigravityMain();
+else if (process.argv.slice(2).includes(VIBE_FLAG)) vibeMain();
 else main(process.argv.slice(2).includes(GROK_FLAG));

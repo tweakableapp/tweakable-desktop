@@ -15,6 +15,7 @@
     terminalAvailable,
     grokAvailable,
     antigravityAvailable,
+    vibeAvailable,
     onserial,
     onclose,
   }: {
@@ -37,6 +38,11 @@
      * other free option, beside its API key).
      */
     antigravityAvailable: boolean;
+    /**
+     * The Mistral Vibe terminal can be offered on this computer (Mistral's
+     * free option).
+     */
+    vibeAvailable: boolean;
     /**
      * "Enter a Pro serial": Settings > License.
      */
@@ -109,6 +115,14 @@
             {context.t(
               'xAI Grok - the Grok Build terminal with an X Subscription plan',
               "xAI Grok - le terminal Grok Build avec un forfait de l'abonnement X",
+            )}
+          </li>
+        {/if}
+        {#if vibeAvailable}
+          <li>
+            {context.t(
+              'Mistral - the Mistral Vibe terminal with a Mistral account',
+              'Mistral - le terminal Mistral Vibe avec un compte Mistral',
             )}
           </li>
         {/if}

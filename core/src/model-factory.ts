@@ -504,10 +504,11 @@ export interface AiReadiness {
  * OpenAI's own Codex CLI in the terminal the same way; with the xAI provider:
  * the key, or 'grok-build' = xAI's own Grok Build CLI; with the Google
  * provider: the Gemini API key, or 'antigravity' = Google's own Antigravity
- * CLI. One setting; each value means something only with its provider
+ * CLI; with the Mistral provider: the key, or 'vibe' = Mistral's own Vibe CLI.
+ * One setting; each value means something only with its provider
  * (effectiveBilling).
  */
-export type AiBilling = 'key' | 'claude-code' | 'codex' | 'grok-build' | 'antigravity';
+export type AiBilling = 'key' | 'claude-code' | 'codex' | 'grok-build' | 'antigravity' | 'vibe';
 
 /**
  * The billings that run a terminal agent instead of the built-in assistant
@@ -521,6 +522,7 @@ export const AGENT_CLI_BILLINGS: Readonly<
   codex: { provider: 'openai', name: 'Codex' },
   'grok-build': { provider: 'xai', name: 'Grok Build' },
   antigravity: { provider: 'google', name: 'Antigravity' },
+  vibe: { provider: 'mistral', name: 'Mistral Vibe' },
 };
 
 export function isAiBilling(v: unknown): v is AiBilling {
@@ -641,12 +643,12 @@ export function evaluateAiReadiness(input: {
  * Names the free options so the way out is obvious.
  */
 export const AI_PRO_REQUIRED_REASON =
-  'This AI option is a **Tweakable Pro** feature. Without Pro, the assistant can use **OpenAI** (an API key, or the Codex terminal with a ChatGPT plan), **Claude** with an API key, **Google Gemini** (an API key, or the Antigravity terminal with a Google account), or **xAI** through the Grok Build terminal with an X Subscription: pick one in **Settings** > **AI**, or register your Pro serial in **Settings** > **License**.';
+  'This AI option is a **Tweakable Pro** feature. Without Pro, the assistant can use **OpenAI** (an API key, or the Codex terminal with a ChatGPT plan), **Claude** with an API key, **Google Gemini** (an API key, or the Antigravity terminal with a Google account), **xAI** through the Grok Build terminal with an X Subscription, or **Mistral** through the Mistral Vibe terminal with a Mistral account: pick one in **Settings** > **AI**, or register your Pro serial in **Settings** > **License**.';
 
 export function readinessSettingsMessage(code: AiReadinessCode): string {
   switch (code) {
     case 'pro-required':
-      return 'This AI option is a Tweakable Pro feature. Pick OpenAI, Claude with an API key, Google Gemini or the Grok Build terminal above, or register your Pro serial in the License section.';
+      return 'This AI option is a Tweakable Pro feature. Pick OpenAI, Claude with an API key, Google Gemini, the Grok Build terminal or the Mistral Vibe terminal above, or register your Pro serial in the License section.';
     case 'no-key':
       return 'No API key saved for this provider. Enter your key above and click Save key, then test again.';
     case 'no-model':

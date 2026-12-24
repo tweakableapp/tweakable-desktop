@@ -36,6 +36,7 @@ import {
   netnsAvailable,
   LANDLOCK_NET_ABI,
   LANDLOCK_UNIX_ABI,
+  MAC_OS_VERSION_FILE,
 } from '../src/sandbox.ts';
 import { macAgentCageScope, macAgentProfileOpts } from '../src/agent-cli.ts';
 import type { ContainmentScope } from '../src/containment.ts';
@@ -50,6 +51,7 @@ const scope: ContainmentScope = {
   read: ['/opt/core', '/apps/appA'],
   write: ['/apps/appA'],
   hosts: ['api.anthropic.com'],
+  grants: [],
 };
 
 test('helperArgv emits --ro per read dir then --rw per write dir, in order', () => {
@@ -358,6 +360,51 @@ test('macProfile signals: itself only, unless the tree may signal its own proces
   assert.ok(!own.includes('(target children)'));
 });
 
+test('macProfile OS version file: that one file of /System/Library, on demand, after the deny', () => {
+  const rule = `(allow file-read* (literal "${MAC_OS_VERSION_FILE}"))`;
+  assert.ok(!macProfile(scope).includes(MAC_OS_VERSION_FILE), 'not read by default');
+  const p = macProfile(scope, { macOsVersionFile: true });
+  assert.ok(p.includes(rule));
+  assert.ok(
+    p.indexOf('(deny file-read* (subpath "/System/Library"))') < p.indexOf(rule),
+    'emitted AFTER the /System/Library deny (last-match-wins)',
+  );
+  // Nothing else of /System/Library comes with it.
+  assert.equal(p.match(/\(allow [^)]*"\/System\/Library[^"]*"/g)?.length, 2);
+});
+
+test(
+  'macOS kernel: the OS version file is readable caged only with its option',
+  { skip: process.platform !== 'darwin' && 'needs Seatbelt (/usr/bin/sandbox-exec)' },
+  () => {
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tweakable-osver-')));
+    try {
+      const cage = macAgentCageScope(
+        { level: 'confined', unconfined: false, read: [dir], write: [dir], hosts: [], grants: [] },
+        { installDir: dir, configDir: dir, hosts: [] },
+      );
+      const read = (file: string, opts: Parameters<typeof macConfinedArgv>[3]) => {
+        const c = macConfinedArgv(cage, '/bin/cat', [file], opts);
+        return spawnSync(c.file, c.args, {
+          cwd: dir,
+          encoding: 'utf8',
+          env: { PATH: '/usr/bin:/bin' },
+        });
+      };
+      const agent = macAgentProfileOpts(9, []);
+      assert.notEqual(read(MAC_OS_VERSION_FILE, agent).status, 0, 'refused by default');
+      const allowed = read(MAC_OS_VERSION_FILE, { ...agent, macOsVersionFile: true });
+      assert.equal(allowed.status, 0, allowed.stderr);
+      assert.match(allowed.stdout, /ProductVersion/);
+      // Its neighbours stay refused.
+      const other = '/System/Library/CoreServices/SystemVersionCompat.plist';
+      assert.notEqual(read(other, { ...agent, macOsVersionFile: true }).status, 0);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
 test('macAgentProfileOpts: one port out, the core sockets, signals inside the cage; listening on demand', () => {
   assert.deepEqual(macAgentProfileOpts(4000, ['/tmp/hooks']), {
     denyTcp: true,
@@ -394,7 +441,7 @@ test(
     ].join('\n');
     const run = (opts: Parameters<typeof macConfinedArgv>[3]) => {
       const cage = macAgentCageScope(
-        { level: 'confined', unconfined: false, read: [dir], write: [dir], hosts: [] },
+        { level: 'confined', unconfined: false, read: [dir], write: [dir], hosts: [], grants: [] },
         { installDir: dir, configDir: dir, hosts: [] },
       );
       const c = macConfinedArgv(cage, '/bin/bash', ['-c', script], opts);
@@ -655,6 +702,7 @@ test('spawnConfined REFUSES an unconfined scope (never silently runs unconfined)
     read: [],
     write: [],
     hosts: ['*'],
+    grants: [],
   };
   assert.throws(() => spawnConfined('/opt/core', un, 'ls', []), /unconfined/);
 });

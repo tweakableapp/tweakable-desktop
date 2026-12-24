@@ -418,6 +418,7 @@ import {
   antigravitySignInLinkWatcher,
   watchAntigravityReady,
 } from './antigravity';
+import { VIBE_READY_HOOK, vibeDeviceCodeWatcher } from './vibe';
 import {
   GROK_AUTH_FILE,
   GROK_CONTEXT_HOOK,
@@ -4781,7 +4782,7 @@ async function startTerminal(
   // session HAS started (USING it starts the trial, not trying to: not a start
   // with Claude Code not installed, nor one stopped by the one-time Windows
   // permission or a failed spawn).
-  const proFeature = aiChoiceProFeature(a.provider, a.billing);
+  const proFeature = aiChoiceProFeature(a.provider, a.id);
   if (proFeature === 'ai' && !proFeatureUnlocked('ai')) {
     return { ok: false, error: 'pro-required' };
   }
@@ -4790,12 +4791,14 @@ async function startTerminal(
   }
   // The agent: Anthropic's Claude Code, OpenAI's Codex (codex.ts - Linux +
   // macOS), xAI's Grok Build (grok.ts) or Google's Antigravity
-  // (antigravity.ts) - both Linux, macOS + Windows; the macOS sign-in cage and
+  // (antigravity.ts) - both Linux, macOS + Windows - or Mistral's Vibe
+  // (vibe.ts - Linux, macOS + Windows); the macOS sign-in cage and
   // the Windows console restart below are Claude Code's alone, the macOS
   // sign-in run outside the cage Codex's and Grok's.
   const codex = a.id === 'codex';
   const grok = a.id === 'grok-build';
   const antigravity = a.id === 'antigravity';
+  const vibe = a.id === 'vibe';
   const claude = a.id === 'claude-code';
   const dirs = a.dirs();
   const bin = a.findBinary(dirs.installDir);
@@ -4809,7 +4812,7 @@ async function startTerminal(
   // replaced, and a Stop during the wait below is seen.
   const id = ++session.terminalPreviewSeq;
   // An agent that keeps its conversation locked while its process lives
-  // (Antigravity: terminal-agents.ts waitsForPreviousExit) waits for the
+  // (Antigravity, Vibe: terminal-agents.ts waitsForPreviousExit) waits for the
   // previous session's process to be gone, a few seconds at most.
   if (a.waitsForPreviousExit) {
     await Promise.race([
@@ -4867,18 +4870,20 @@ async function startTerminal(
   let toldApplyMode = gateApplyMode();
   // Whether the agent can take a pasted request now: past its first-run screens
   // (trust, sign-in, theme - a paste there is swallowed by their menus). Claude
-  // Code and Grok say so with their SessionStart hook (claude-code.ts
-  // CLAUDE_READY_HOOK, grok.ts GROK_READY_HOOK); Codex has no such event (its
-  // SessionStart comes with the first prompt, measured 0.162.1), but with the
-  // core's settings it opens straight on its prompt once signed in - so a
-  // signed-in start is ready at once; a signed-out one once the user has left
-  // its sign-in screen in the panel (codex.ts watchCodexSignInEnd: the Enter on
-  // "Signed in"). Antigravity has none either (its SessionStart also comes
-  // with the first prompt): a start that is signed in and past its first-run
-  // screens is ready at once (antigravity.ts antigravityOpensOnPrompt); any
-  // other start is watched until the user has got through them in the panel
-  // (watchAntigravityReady). All: any prompt. Reset at every new attempt (a
-  // restart after the sign-in, the Windows console fix).
+  // Code, Grok and Vibe say so with their SessionStart hook (claude-code.ts
+  // CLAUDE_READY_HOOK, grok.ts GROK_READY_HOOK, vibe.ts VIBE_READY_HOOK - Vibe
+  // fires none on its first-run screens, measured 3.2.7); Codex has no such
+  // event (its SessionStart comes with the first prompt, measured 0.162.1), but
+  // with the core's settings it opens straight on its prompt once signed in -
+  // so a signed-in start is ready at once; a signed-out one once the user has
+  // left its sign-in screen in the panel (codex.ts watchCodexSignInEnd: the
+  // Enter on "Signed in"). Antigravity has none either (its SessionStart also
+  // comes with the first prompt): a start that is signed in and past its
+  // first-run screens is ready at once (antigravity.ts
+  // antigravityOpensOnPrompt); any other start is watched until the user has
+  // got through them in the panel (watchAntigravityReady). All: any prompt.
+  // Reset at every new attempt (a restart after the sign-in, the Windows
+  // console fix).
   let ready = false;
   let stopReadyWatch = (): void => {};
   // Codex signing in on its own screen: what the user types goes to it too.
@@ -4911,7 +4916,8 @@ async function startTerminal(
       if (
         event === promptEvent ||
         (claude && event === CLAUDE_READY_HOOK) ||
-        (grok && event === GROK_READY_HOOK)
+        (grok && event === GROK_READY_HOOK) ||
+        (vibe && event === VIBE_READY_HOOK)
       )
         setReady(true);
       if (event !== promptEvent) return;
@@ -5253,8 +5259,10 @@ async function startTerminal(
       // rules and our command tool name the real path. Started under another
       // name of the same folder (a link on the way: macOS's temp folder), it
       // asks to trust the folder, then for each file written in it
-      // (measured).
-      let cwd = antigravity ? trustFrom : session.appDir || os.homedir();
+      // (measured). Vibe too: its folder's sessions (History) and this app's
+      // agent file are then keyed on the same name (terminal-agents.ts
+      // prepareVibeStart).
+      let cwd = antigravity || vibe ? trustFrom : session.appDir || os.homedir();
       let launch: Awaited<ReturnType<typeof launchCommand>>;
       if (signingIn && !signInConfirmed) {
         // Ask first: Enter runs the sign-in (the browser opens), Ctrl+C ends
@@ -5326,12 +5334,22 @@ async function startTerminal(
       // Caged Antigravity: it never uses $BROWSER - the core opens Google's
       // sign-in page when its link shows on the screen (antigravity.ts
       // antigravitySignInLinkWatcher). Uncaged it opens the page itself.
+      // Vibe, caged or not: on Windows it always signs in by device code
+      // (vibe.ts VIBE_WIN_ENV), and caged elsewhere it never opens the
+      // browser either (nor asks $BROWSER; on macOS its "Launch browser"
+      // first wants a callback port, which the cage refuses) - the core
+      // opens Mistral's device page for the code on its screen (vibe.ts
+      // vibeDeviceCodeWatcher). Uncaged on Linux or macOS it opens its own
+      // browser sign-in, whose screen shows no device link: the watcher
+      // stays idle.
       const deviceWatch =
         grok && launch.caged && process.platform === 'win32'
           ? grokDeviceCodeWatcher()
           : antigravity && launch.caged
             ? antigravitySignInLinkWatcher()
-            : null;
+            : vibe
+              ? vibeDeviceCodeWatcher()
+              : null;
       const started = await getPtyHost().start({
         file: launch.file,
         args: launch.args,

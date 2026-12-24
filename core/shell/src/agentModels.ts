@@ -10,6 +10,9 @@
 //     the Effort choice follows.
 //==============================================================================
 
+import type { AiBilling, TerminalAgent } from '../../src/shell-bridge';
+import { nearestLevel } from '../../src/nearest-level';
+
 export const CLAUDE_CODE_MODEL_ALIASES = ['opus', 'sonnet', 'haiku', 'fable'] as const;
 
 export function isClaudeCodeModelAlias(model: string): boolean {
@@ -44,14 +47,20 @@ export const STANDARD_EFFORT_LEVELS: readonly EffortLevel[] = [
 export const GROK_PLAN_EFFORT_LEVELS: readonly EffortLevel[] = ['low', 'medium', 'high', 'xhigh'];
 
 /**
+ * What picking a terminal agent saves besides the choice: its model ('' = the
+ * agent's own default) and effort.
+ */
+export interface ChoiceDefaults {
+  model: string;
+  effort: EffortLevel;
+}
+
+/**
  * What picking the Grok Build terminal saves besides the choice (Settings > AI,
  * the "Connect an AI" screen): Grok's own default model (empty) and the effort
  * within its plan's levels (a Max / Ultra becomes Extra high).
  */
-export function grokChoiceDefaults(current: EffortLevel | undefined): {
-  model: string;
-  effort: EffortLevel;
-} {
+export function grokChoiceDefaults(current: EffortLevel | undefined): ChoiceDefaults {
   return { model: '', effort: effortForModel(current ?? 'high', GROK_PLAN_EFFORT_LEVELS) };
 }
 
@@ -110,27 +119,59 @@ export function antigravityDefaultEfforts(
 }
 
 /**
- * What picking the Antigravity terminal saves besides the choice (Settings >
- * AI, the "Connect an AI" screen): Antigravity's own default model (empty -
- * another provider's model id left there would be refused at its start) and
- * the effort within its five levels (Codex's Ultra becomes Max).
+ * What picking the Antigravity or the Mistral Vibe terminal saves besides the
+ * choice (Settings > AI, the "Connect an AI" screen): the agent's own default
+ * model (empty - another provider's model id left there would fail at its
+ * start: Antigravity refuses a Gemini API model name, a Mistral API model id is
+ * no Vibe alias) and the effort within the standard five levels (Antigravity's
+ * five, Vibe's thinking levels: Codex's Ultra becomes Max).
  */
-export function antigravityChoiceDefaults(current: EffortLevel | undefined): {
-  model: string;
-  effort: EffortLevel;
-} {
+export function standardChoiceDefaults(current: EffortLevel | undefined): ChoiceDefaults {
   return { model: '', effort: effortForModel(current ?? 'high', STANDARD_EFFORT_LEVELS) };
+}
+
+/**
+ * The terminal agents that start on their plan's own models, and what picking
+ * each saves besides the choice. Claude Code and Codex are not in it: they
+ * keep the saved model and effort.
+ */
+export const TERMINAL_CHOICE_DEFAULTS: Readonly<
+  Partial<Record<TerminalAgent, (current: EffortLevel | undefined) => ChoiceDefaults>>
+> = {
+  'grok-build': grokChoiceDefaults,
+  antigravity: standardChoiceDefaults,
+  vibe: standardChoiceDefaults,
+};
+
+/**
+ * What picking `billing` saves besides the choice (TERMINAL_CHOICE_DEFAULTS),
+ * or undefined for a choice that keeps the saved model and effort (the API
+ * key, Claude Code, Codex).
+ */
+export function terminalChoiceDefaults(
+  billing: AiBilling | undefined,
+  current: EffortLevel | undefined,
+): ChoiceDefaults | undefined {
+  if (!billing || billing === 'key') return undefined;
+  return TERMINAL_CHOICE_DEFAULTS[billing]?.(current);
+}
+
+/**
+ * Whether `billing` is a terminal agent that runs its plan's own models
+ * (TERMINAL_CHOICE_DEFAULTS): its model names are not an API's.
+ */
+export function runsPlanModels(billing: AiBilling | undefined): boolean {
+  return terminalChoiceDefaults(billing, undefined) !== undefined;
 }
 
 /**
  * The effort to keep when switching to a Codex model that supports `efforts`
  * (in EFFORT_LEVELS order): the current one when it is supported (or nothing is
  * known about the model), else the nearest supported level BELOW it (a model
- * topping out at xhigh turns max into xhigh), else its lowest level.
+ * topping out at xhigh turns max into xhigh), else its lowest level (the
+ * core's nearest-level.ts rule).
  */
 export function effortForModel(current: EffortLevel, efforts: readonly EffortLevel[]): EffortLevel {
-  if (!efforts.length || efforts.includes(current)) return current;
-  const rank = EFFORT_LEVELS.indexOf(current);
-  const below = efforts.filter((e) => EFFORT_LEVELS.indexOf(e) < rank);
-  return below.length ? below[below.length - 1] : efforts[0];
+  if (!efforts.length) return current;
+  return nearestLevel(current, efforts, EFFORT_LEVELS) ?? current;
 }

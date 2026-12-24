@@ -46,6 +46,7 @@ import {
   missingBinaryNames,
   runCheckLaunch,
   startFakeApi,
+  stringsIn,
   type CheckLaunch,
   type CheckResult,
 } from './agent-check';
@@ -187,19 +188,6 @@ function toolResults(body: string): { name: string; response: unknown }[] {
     }
   }
   return out;
-}
-
-/**
- * Every string inside a JSON value, joined (a tool result is an object:
- * `{error}` for a refused call, `{output}` for our tool).
- */
-function stringsIn(value: unknown): string {
-  if (typeof value === 'string') return value;
-  if (!value || typeof value !== 'object') return '';
-  return Object.values(value as Record<string, unknown>)
-    .map(stringsIn)
-    .filter(Boolean)
-    .join('\n');
 }
 
 /**

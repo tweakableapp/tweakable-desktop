@@ -143,7 +143,8 @@ export interface ShellConfig {
    * (an API key) or 'claude-code' (the Claude Code terminal); OpenAI = 'key' or
    * 'codex' (the Codex terminal); xAI = 'key' or 'grok-build' (the Grok Build
    * terminal); Google = 'key' or 'antigravity' (the Antigravity terminal);
-   * the other providers are always key-or-none. Unset = 'key'
+   * Mistral = 'key' or 'vibe' (the Vibe terminal); the other providers are
+   * always key-or-none. Unset = 'key'
    * (effectiveBilling).
    */
   aiBilling?: AiBilling;

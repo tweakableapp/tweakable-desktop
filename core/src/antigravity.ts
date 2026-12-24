@@ -55,7 +55,8 @@ import {
 } from './agent-cli';
 import { readFileBelow, removeFileBelow, writeFileAtomic, writeFileBelow } from './atomic-file';
 import { pidAlive } from './agent-updates';
-import { hookCommand } from './agent-hooks';
+import { agentHookCommand } from './agent-hooks';
+import { executableMagicOk, isAgentReleaseVersion, isSha512Hex } from './agent-download';
 import { stripTerminalEscapes } from './agent-prompts';
 import { CAGED_REALPATH_FLAGS, type NodeInvocation } from './node-runtime';
 
@@ -155,7 +156,7 @@ export const ANTIGRAVITY_PIN: Readonly<Record<AntigravityManifestName, Antigravi
  * `agy --version` give).
  */
 export function isAntigravityVersion(v: unknown): v is string {
-  return typeof v === 'string' && /^\d{1,4}\.\d{1,4}\.\d{1,6}$/.test(v);
+  return isAgentReleaseVersion(v);
 }
 
 export interface AntigravityPaths {
@@ -427,14 +428,6 @@ export function parseAntigravityManifest(text: string): AntigravityManifest | nu
 }
 
 /**
- * Whether `s` is a SHA-512 checksum as Google's manifests write it (128
- * lowercase hex digits).
- */
-export function isSha512Hex(s: string): boolean {
-  return /^[0-9a-f]{128}$/.test(s);
-}
-
-/**
  * A parsed value as a release (only its three fields, checked as
  * parseAntigravityManifest says), or null. Also how the update channel reads
  * back the releases it recorded (antigravity-updates.ts).
@@ -475,12 +468,11 @@ export function antigravityDownloadMagicOk(plat: AntigravityPlatform, head: Uint
  * checked again before it is put in place.
  */
 export function antigravityBinaryMagicOk(plat: AntigravityPlatform, head: Uint8Array): boolean {
-  const starts = (...bytes: number[]) => bytes.every((b, i) => head[i] === b);
-  if (plat.manifest.startsWith('linux')) return starts(0x7f, 0x45, 0x4c, 0x46);
-  if (plat.manifest.startsWith('darwin')) {
-    return starts(0xcf, 0xfa, 0xed, 0xfe) || starts(0xca, 0xfe, 0xba, 0xbe);
-  }
-  return starts(0x4d, 0x5a);
+  const m = plat.manifest;
+  return executableMagicOk(
+    m.startsWith('linux') ? 'linux' : m.startsWith('darwin') ? 'macos' : 'windows',
+    head,
+  );
 }
 
 /**
@@ -667,11 +659,7 @@ export function antigravityHookCommand(
   script: string,
   platform: string = process.platform,
 ): string {
-  if (platform === 'win32') {
-    const args = [...CAGED_REALPATH_FLAGS, ...node.prefixArgs, `"${script}"`];
-    return ['node', ...args, ANTIGRAVITY_HOOK_FLAG].join(' ');
-  }
-  return `${hookCommand(node, script)} ${ANTIGRAVITY_HOOK_FLAG}`;
+  return agentHookCommand(node, script, ANTIGRAVITY_HOOK_FLAG, platform);
 }
 
 /**

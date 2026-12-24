@@ -496,6 +496,7 @@ test('evaluateAiReadiness (Anthropic): the Claude Code terminal turns the built-
   assert.equal(isAiBilling('codex'), true);
   assert.equal(isAiBilling('grok-build'), true);
   assert.equal(isAiBilling('antigravity'), true);
+  assert.equal(isAiBilling('vibe'), true);
   assert.equal(isAiBilling('key'), true);
   assert.equal(isAiBilling('terminal'), false);
   assert.equal(isAiBilling('subscription'), false);
@@ -516,6 +517,31 @@ test('effectiveBilling: as stored, key when unset or unknown; a terminal only wi
   assert.equal(effectiveBilling('grok-build', 'openai'), 'key');
   assert.equal(effectiveBilling('antigravity', 'google'), 'antigravity');
   assert.equal(effectiveBilling('antigravity', 'openai'), 'key');
+  assert.equal(effectiveBilling('vibe', 'mistral'), 'vibe');
+  assert.equal(effectiveBilling('vibe', 'google'), 'key');
+});
+
+test('Vibe billing: the Mistral provider runs Mistral Vibe in the terminal, its API key untouched', () => {
+  for (const hasKey of [false, true]) {
+    const r = evaluateAiReadiness({
+      provider: 'mistral',
+      billing: 'vibe',
+      model: '',
+      hasKey,
+      endpoint: resolveEndpoint('mistral'),
+    });
+    assert.equal(r.ready, false);
+    assert.equal(r.code, 'agent-cli');
+    assert.match(r.reason, /\*\*Mistral Vibe\*\* in its terminal/);
+  }
+  const keyed = evaluateAiReadiness({
+    provider: 'mistral',
+    billing: 'key',
+    model: 'mistral-large-latest',
+    hasKey: true,
+    endpoint: resolveEndpoint('mistral'),
+  });
+  assert.equal(keyed.ready, true);
 });
 
 test('Antigravity billing: the Google provider runs Antigravity in the terminal, other providers ignore it', () => {

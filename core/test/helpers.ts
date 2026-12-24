@@ -5,8 +5,10 @@
 // they run with plain node via `npm test`.
 //==============================================================================
 
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -152,6 +154,64 @@ export function plainProgram(name: string): string {
     fs.writeFileSync(file, stripTypeScriptTypes(source));
   }
   return file;
+}
+
+/**
+ * Run a hook program (plainProgram) the way an agent does: `args` after it,
+ * the hook JSON on stdin, our env over a bare PATH. Its exit code, what it
+ * printed and how long it took.
+ */
+export function runHookProgram(
+  program: string,
+  args: string[],
+  env: Record<string, string>,
+  stdin: string,
+): Promise<{ code: number | null; stdout: string; ms: number }> {
+  const started = Date.now();
+  return new Promise((resolve) => {
+    const child = spawn(
+      process.execPath,
+      ['--disable-warning=MODULE_TYPELESS_PACKAGE_JSON', program, ...args],
+      {
+        env: { PATH: process.env.PATH ?? '', ...env },
+        stdio: ['pipe', 'pipe', 'inherit'],
+      },
+    );
+    let stdout = '';
+    child.stdout.on('data', (b: Buffer) => (stdout += b.toString()));
+    child.on('close', (code) => resolve({ code, stdout, ms: Date.now() - started }));
+    child.stdin.end(stdin);
+  });
+}
+
+/**
+ * A loopback port forwarding every connection to `port` (the Windows in-cage
+ * forwarder's role in an agent check), and how many it forwarded. With
+ * `listenOn` (a socket or pipe path), it listens there instead (its `port`
+ * is then 0).
+ */
+export function forwardTo(
+  port: number,
+  listenOn: string | null = null,
+): Promise<{ port: number; count: () => number; close: () => void }> {
+  let count = 0;
+  const server = net.createServer((sock) => {
+    count++;
+    const up = net.connect(port, '127.0.0.1');
+    sock.pipe(up).pipe(sock);
+    sock.on('error', () => up.destroy());
+    up.on('error', () => sock.destroy());
+  });
+  return new Promise((resolve) => {
+    const done = () =>
+      resolve({
+        port: listenOn ? 0 : (server.address() as net.AddressInfo).port,
+        count: () => count,
+        close: () => server.close(),
+      });
+    if (listenOn) server.listen(listenOn, done);
+    else server.listen(0, '127.0.0.1', done);
+  });
 }
 
 // Re-export so test files import fixtures + the runner from one place.

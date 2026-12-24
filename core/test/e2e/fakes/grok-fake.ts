@@ -17,8 +17,10 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
-import cp from 'node:child_process';
 import { CORE_DIR } from '../core-harness';
+import { compileCs, fakeNodeLauncherCs } from './fake-common';
+
+export type { Bridge } from './fake-common';
 import { grokBinaryPath, currentGrokPlatform } from '../../../src/grok';
 
 export const win = process.platform === 'win32';
@@ -242,31 +244,6 @@ export const FAKE_GROK_WIN_PRELUDE = `
 `;
 
 /**
- * Windows: grok.exe = this C# program (compiled by installFakeGrok): it runs
- * the bundled node on the fake beside it with its own command line's arguments
- * passed on verbatim (node then splits them as Grok's own runtime would),
- * stdio inherited, its exit code returned.
- */
-export function fakeGrokLauncherCs(node: string, script: string): string {
-  const cs = (s: string) => `@"${s.replace(/"/g, '""')}"`;
-  return `using System;
-using System.Diagnostics;
-class FakeGrok {
-  static int Main() {
-    string cl = Environment.CommandLine;
-    int i = cl.StartsWith("\\"") ? cl.IndexOf('"', 1) + 1 : cl.IndexOf(' ');
-    if (i < 0) i = cl.Length;
-    var psi = new ProcessStartInfo(${cs(node)}, "\\"" + ${cs(script)} + "\\"" + cl.Substring(i));
-    psi.UseShellExecute = false;
-    var p = Process.Start(psi);
-    p.WaitForExit();
-    return p.ExitCode;
-  }
-}
-`;
-}
-
-/**
  * One line of the node fake's log.
  */
 export type LogEntry = {
@@ -278,10 +255,6 @@ export type LogEntry = {
   url?: string;
   results?: string[];
   result?: string;
-};
-
-export type Bridge = {
-  assistant: { getConfig(): Promise<{ model: string; effort: string; provider: string }> };
 };
 
 /**
@@ -301,14 +274,7 @@ export function installFakeGrok(installDir: string): string {
   fs.writeFileSync(script, FAKE_GROK_WIN_PRELUDE + FAKE_GROK_JS);
   const node = path.join(CORE_DIR, 'native', 'node', `win-${process.arch}`, 'bin', 'node.exe');
   const source = path.join(path.dirname(bin), 'fake-grok.cs');
-  fs.writeFileSync(source, fakeGrokLauncherCs(node, script));
-  const netfx = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'Microsoft.NET');
-  const csc = ['Framework64', 'Framework']
-    .map((d) => path.join(netfx, d, 'v4.0.30319', 'csc.exe'))
-    .find((f) => fs.existsSync(f));
-  if (!csc) throw new Error('no C# compiler (.NET Framework 4) on this Windows');
-  const r = cp.spawnSync(csc, ['-nologo', `-out:${bin}`, source], { encoding: 'utf8' });
-  if (r.status !== 0)
-    throw new Error(`could not compile the fake grok.exe: ${r.stdout}${r.stderr}`);
+  fs.writeFileSync(source, fakeNodeLauncherCs('FakeGrok', node, script));
+  compileCs(source, bin);
   return bin;
 }
