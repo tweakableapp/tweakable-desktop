@@ -6,6 +6,7 @@ import globals from 'globals';
 import tseslint from 'typescript-eslint';
 import prettier from 'eslint-config-prettier';
 import commentRules from './eslint.comment-rules.mjs';
+import i18nRules from './eslint.i18n-rules.mjs';
 
 // The recommended JS + TypeScript rules, with prettier last so formatting is
 // left to Prettier. Types are checked separately (npm run typecheck: `tsc
@@ -89,4 +90,6 @@ export default tseslint.config(
   prettier,
   // How comments are written (after prettier, which turns max-len off).
   ...commentRules,
+  // The translated labels: a plain text in every language.
+  ...i18nRules({ langs: ['en', 'fr', 'de', 'es', 'ja'] }),
 );

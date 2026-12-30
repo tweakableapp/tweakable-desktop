@@ -31,9 +31,10 @@ import {
   linkProblemText,
   terminalFailText,
 } from '../shell/src/linked-folder-text.ts';
+import { translator } from '../src/i18n';
 
-const en = { t: (enLabel: string) => enLabel };
-const fr = { t: (_enLabel: string, frLabel: string) => frLabel };
+const en = translator('en');
+const fr = translator('fr');
 
 type GitOk = Extract<LinkedGitInfo, { ok: true }>;
 type Status = GitOk['status'];
@@ -227,7 +228,7 @@ test('gitStrip: the three copies and what moves between them', () => {
   assert.deepEqual(sync.b, { cls: 'ok', text: 'pushed' });
 
   const toCommit = gitStrip(fr, dlg(view({ git: repo({ files: edited(2) }) })));
-  assert.deepEqual(toCommit.b, { cls: 'todo', text: '2 fichier(s) à valider', dir: 'right' });
+  assert.deepEqual(toCommit.b, { cls: 'todo', text: '2 fichiers à valider', dir: 'right' });
   assert.equal(toCommit.remote, 'behind');
 
   const local = gitStrip(en, dlg(view({ git: repo({ files: edited(2) }, { remote: null }) })));
@@ -240,7 +241,9 @@ test('gitStrip: the three copies and what moves between them', () => {
     dlg(view({ linked: folder({ status: 'conflict', conflictCount: 3 }) })),
   );
   assert.equal(conflict.app, 'bad');
-  assert.deepEqual(conflict.a, { cls: 'bad', text: '3 file(s) changed on both sides' });
+  assert.deepEqual(conflict.a, { cls: 'bad', text: '3 files changed on both sides' });
+  const one = gitStrip(fr, dlg(view({ git: repo({ files: edited(1) }) })));
+  assert.deepEqual(one.b, { cls: 'todo', text: '1 fichier à valider', dir: 'right' });
 
   const merging = gitStrip(fr, dlg(view({ git: repo({}, { inProgress: 'rebase' }) })));
   assert.deepEqual(merging.b, { cls: 'bad', text: 'rebasage en cours' });
@@ -333,7 +336,11 @@ test('linked-folder-text: sizes, import results and refusals, the terminal', () 
   assert.equal(dataSizeText(fr, 1.5 * 1024 * 1024), '1,5 Mo');
 
   const done = { ok: true as const, written: 2, deleted: 1, skipped: 0 };
-  assert.match(importResultText(en, done, false), /^Imported 3 file change\(s\)\. Review them/);
+  assert.match(importResultText(en, done, false), /^Imported 3 file changes\. Review them/);
+  assert.match(
+    importResultText(en, { ...done, written: 1, deleted: 0 }, false),
+    /^Imported 1 file change\. Review it/,
+  );
   assert.match(importResultText(en, done, true), /applying them now/);
   assert.equal(
     importResultText(en, { ...done, written: 0, deleted: 0, data: 'kept' }, false),

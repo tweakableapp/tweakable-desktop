@@ -35,6 +35,7 @@
 //==============================================================================
 
 import { CHANNEL_FILE, readChannelFile, writeChannelFile } from './agent-updates';
+import type { Translate } from './i18n';
 import { compareVersions } from './version-compare';
 import {
   ANTIGRAVITY_PIN,
@@ -182,35 +183,59 @@ export function writeAntigravityChannel(toolsDir: string, record: AntigravityCha
 }
 
 /**
- * The newest release of `plat`'s build, as Google's manifest names it.
+ * The newest release of `plat`'s build, as Google's manifest names it; a
+ * failure throws a text for Settings > AI, worded by `tr`.
  */
 export async function fetchAntigravityManifest(
   plat: AntigravityPlatform,
+  tr: Translate,
   fetchImpl: typeof fetch = fetch,
   timeoutMs = 15_000,
 ): Promise<AntigravityManifest> {
   const res = await fetchImpl(antigravityManifestUrl(plat), {
     signal: AbortSignal.timeout(timeoutMs),
   });
-  if (!res.ok) throw new Error(`Google's release manifest answered ${res.status}`);
+  if (!res.ok) {
+    throw new Error(
+      tr.t(
+        `Google's release manifest answered ${res.status}`,
+        `le manifeste des versions de Google a répondu ${res.status}`,
+        `Googles Release-Manifest hat mit ${res.status} geantwortet`,
+        `el manifiesto de versiones de Google respondió ${res.status}`,
+        `Googleのリリースマニフェストが${res.status}を返しました`,
+      ),
+    );
+  }
   const text = await res.text();
   const manifest =
     text.length <= ANTIGRAVITY_MANIFEST_MAX_CHARS ? parseAntigravityManifest(text) : null;
-  if (!manifest) throw new Error("Google's release manifest does not name a release");
+  if (!manifest) {
+    throw new Error(
+      tr.t(
+        "Google's release manifest does not name a release",
+        'le manifeste des versions de Google n’indique aucune version',
+        'Googles Release-Manifest nennt kein Release',
+        'el manifiesto de versiones de Google no indica ninguna versión',
+        'Googleのリリースマニフェストにリリースが示されていません',
+      ),
+    );
+  }
   return manifest;
 }
 
 /**
  * One channel check (the update run holds the update lock): read the manifest,
- * fold it into the record, return the channel's version.
+ * fold it into the record, return the channel's version (a failure: a text
+ * worded by `tr`).
  */
 export async function checkAntigravityChannel(
   toolsDir: string,
   plat: AntigravityPlatform,
+  tr: Translate,
   fetchImpl: typeof fetch = fetch,
   now: number = Date.now(),
 ): Promise<string> {
-  const manifest = await fetchAntigravityManifest(plat, fetchImpl);
+  const manifest = await fetchAntigravityManifest(plat, tr, fetchImpl);
   const record = nextAntigravityChannel(
     readAntigravityChannel(toolsDir),
     plat.manifest,

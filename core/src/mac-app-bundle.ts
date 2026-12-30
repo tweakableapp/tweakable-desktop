@@ -373,6 +373,21 @@ export async function ensureMacAppBundle(
     await run(PLUTIL, ['-convert', 'xml1', plist]); // macKitExeFromPlist reads it as XML
 
     await run('/usr/bin/codesign', ['--force', '--deep', '--sign', '-', tmp]);
+    // The app's process runs the Kit executable's copy (result.exe), not the
+    // bundle's CFBundleExecutable (the launch script): --deep leaves it with
+    // a generic ad-hoc identity ("tweakable-<hash>"), and macOS's input
+    // methods refuse such a client - no Japanese / Chinese / Korean typing in
+    // the app. Signed again under the bundle's identifier, then the bundle
+    // re-sealed around it (not --deep: the helpers keep their signatures).
+    await run('/usr/bin/codesign', [
+      '--force',
+      '--sign',
+      '-',
+      '--identifier',
+      inp.bundleId,
+      path.join(contents, 'MacOS', exeName),
+    ]);
+    await run('/usr/bin/codesign', ['--force', '--sign', '-', tmp]);
     await run('/usr/bin/codesign', ['--verify', '--deep', '--strict', tmp]);
     // Rebuilt from the Kit at will: never worth a ~400 MB copy in every Time
     // Machine backup. The marker `tmutil addexclusion` writes, written directly

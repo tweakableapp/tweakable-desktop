@@ -225,7 +225,7 @@ test('first export writes the applied tree and leaves .git + the user’s own fi
   put(folder, '.git/config', '[core]\n');
   put(folder, 'LICENSE', 'mine\n');
 
-  const r = await exportToFolder({ repo, fromOid: null, toOid: v1, folder });
+  const r = await exportToFolder({ context: en, repo, fromOid: null, toOid: v1, folder });
   assert.equal(r.ok, true);
   assert.deepEqual(r.ok && r.written, ['src/app.js', 'tweakable.json']);
   assert.equal(readFileOrNull(folder, 'src/app.js'), 'one\n');
@@ -240,7 +240,7 @@ test('incremental export: writes changes, deletes removed files + their emptied 
   writeFile(repo, 'gone/deep/file.txt', 'x\n');
   const v1 = await snapshotWorkingTree(repo, 'v1');
   const folder = makeFolder(repo.base);
-  await exportToFolder({ repo, fromOid: null, toOid: v1, folder });
+  await exportToFolder({ context: en, repo, fromOid: null, toOid: v1, folder });
   put(folder, 'NOTES.md', 'user file\n'); // the user's own file, never part of the app
 
   writeFile(repo, 'edit.txt', 'new\n');
@@ -248,7 +248,7 @@ test('incremental export: writes changes, deletes removed files + their emptied 
   fs.rmSync(path.join(repo.dir, 'gone'), { recursive: true });
   const v2 = await snapshotWorkingTree(repo, 'v2');
 
-  const r = await exportToFolder({ repo, fromOid: v1, toOid: v2, folder });
+  const r = await exportToFolder({ context: en, repo, fromOid: v1, toOid: v2, folder });
   assert.equal(r.ok, true);
   assert.deepEqual(r.ok && r.written, ['added.txt', 'edit.txt']);
   assert.deepEqual(r.ok && r.deleted, ['gone/deep/file.txt']);
@@ -264,18 +264,25 @@ test('a file the user edited in the folder stops the export - nothing is written
   writeFile(repo, 'b.txt', 'b1\n');
   const v1 = await snapshotWorkingTree(repo, 'v1');
   const folder = makeFolder(repo.base);
-  await exportToFolder({ repo, fromOid: null, toOid: v1, folder });
+  await exportToFolder({ context: en, repo, fromOid: null, toOid: v1, folder });
 
   put(folder, 'a.txt', 'edited by the user\n'); // drift, not imported
   writeFile(repo, 'a.txt', 'a2\n');
   writeFile(repo, 'b.txt', 'b2\n');
   const v2 = await snapshotWorkingTree(repo, 'v2');
 
-  const r = await exportToFolder({ repo, fromOid: v1, toOid: v2, folder });
+  const r = await exportToFolder({ context: en, repo, fromOid: v1, toOid: v2, folder });
   assert.deepEqual(r, { ok: false, conflicts: ['a.txt'] });
   assert.equal(readFileOrNull(folder, 'b.txt'), 'b1\n', 'all-or-nothing: b.txt not updated either');
 
-  const forced = await exportToFolder({ repo, fromOid: v1, toOid: v2, folder, force: true });
+  const forced = await exportToFolder({
+    context: en,
+    repo,
+    fromOid: v1,
+    toOid: v2,
+    folder,
+    force: true,
+  });
   assert.equal(forced.ok, true);
   assert.equal(readFileOrNull(folder, 'a.txt'), 'a2\n');
   assert.equal(readFileOrNull(folder, 'b.txt'), 'b2\n');
@@ -287,12 +294,12 @@ test('a user edit to a file the export does NOT touch is no conflict and is kept
   writeFile(repo, 'b.txt', 'b1\n');
   const v1 = await snapshotWorkingTree(repo, 'v1');
   const folder = makeFolder(repo.base);
-  await exportToFolder({ repo, fromOid: null, toOid: v1, folder });
+  await exportToFolder({ context: en, repo, fromOid: null, toOid: v1, folder });
   put(folder, 'b.txt', 'user work in progress\n');
   writeFile(repo, 'a.txt', 'a2\n');
   const v2 = await snapshotWorkingTree(repo, 'v2');
 
-  const r = await exportToFolder({ repo, fromOid: v1, toOid: v2, folder });
+  const r = await exportToFolder({ context: en, repo, fromOid: v1, toOid: v2, folder });
   assert.equal(r.ok, true);
   assert.equal(readFileOrNull(folder, 'b.txt'), 'user work in progress\n');
 });
@@ -303,14 +310,14 @@ test('deleting, in the folder, a file the app then changes is a conflict; deleti
   writeFile(repo, 'b.txt', 'b1\n');
   const v1 = await snapshotWorkingTree(repo, 'v1');
   const folder = makeFolder(repo.base);
-  await exportToFolder({ repo, fromOid: null, toOid: v1, folder });
+  await exportToFolder({ context: en, repo, fromOid: null, toOid: v1, folder });
   fs.rmSync(path.join(folder, 'a.txt'));
   fs.rmSync(path.join(folder, 'b.txt'));
   writeFile(repo, 'a.txt', 'a2\n');
   fs.rmSync(path.join(repo.dir, 'b.txt'));
   const v2 = await snapshotWorkingTree(repo, 'v2');
 
-  const r = await exportToFolder({ repo, fromOid: v1, toOid: v2, folder });
+  const r = await exportToFolder({ context: en, repo, fromOid: v1, toOid: v2, folder });
   assert.deepEqual(r, { ok: false, conflicts: ['a.txt'] });
 });
 
@@ -319,18 +326,18 @@ test('line endings rewritten by the user’s VCS are not edits, and the file is 
   writeFile(repo, 'a.txt', 'one\ntwo\n');
   const v1 = await snapshotWorkingTree(repo, 'v1');
   const folder = makeFolder(repo.base);
-  await exportToFolder({ repo, fromOid: null, toOid: v1, folder });
+  await exportToFolder({ context: en, repo, fromOid: null, toOid: v1, folder });
   put(folder, 'a.txt', 'one\r\ntwo\r\n'); // e.g. svn:eol-style=native on Windows
   writeFile(repo, 'a.txt', 'one\ntwo\nthree\n');
   const v2 = await snapshotWorkingTree(repo, 'v2');
-  const r = await exportToFolder({ repo, fromOid: v1, toOid: v2, folder });
+  const r = await exportToFolder({ context: en, repo, fromOid: v1, toOid: v2, folder });
   assert.equal(r.ok, true, 'CRLF of the previous version is not a conflict');
   assert.equal(readFileOrNull(folder, 'a.txt'), 'one\ntwo\nthree\n');
 
   // An export whose new content equals the folder's but for line endings
   // rewrites nothing.
   put(folder, 'a.txt', 'one\r\ntwo\r\nthree\r\n');
-  const again = await exportToFolder({ repo, fromOid: null, toOid: v2, folder });
+  const again = await exportToFolder({ context: en, repo, fromOid: null, toOid: v2, folder });
   assert.deepEqual(again.ok && again.written, []);
   assert.equal(readFileOrNull(folder, 'a.txt'), 'one\r\ntwo\r\nthree\r\n');
 });
@@ -341,7 +348,7 @@ test('a first export over a folder holding a same-named file with other content 
   const v1 = await snapshotWorkingTree(repo, 'v1');
   const folder = makeFolder(repo.base);
   put(folder, 'README.md', '# the GitHub-generated one\n');
-  const r = await exportToFolder({ repo, fromOid: null, toOid: v1, folder });
+  const r = await exportToFolder({ context: en, repo, fromOid: null, toOid: v1, folder });
   assert.deepEqual(r, { ok: false, conflicts: ['README.md'] });
   assert.equal(readFileOrNull(folder, 'README.md'), '# the GitHub-generated one\n');
 });
@@ -352,7 +359,7 @@ test('export never writes a tracked VCS-metadata path into the folder', async (t
   writeFile(repo, 'src/ok.ts', 'ok\n');
   const v1 = await snapshotWorkingTree(repo, 'v1');
   const folder = makeFolder(repo.base);
-  const r = await exportToFolder({ repo, fromOid: null, toOid: v1, folder });
+  const r = await exportToFolder({ context: en, repo, fromOid: null, toOid: v1, folder });
   assert.equal(r.ok, true);
   assert.deepEqual(r.ok && r.skipped, ['src/CVS/Root']);
   assert.equal(exists(folder, 'src/CVS'), false);
@@ -368,7 +375,7 @@ test(
     fs.chmodSync(path.join(repo.dir, 'run.sh'), 0o755);
     const v1 = await snapshotWorkingTree(repo, 'v1');
     const folder = makeFolder(repo.base);
-    await exportToFolder({ repo, fromOid: null, toOid: v1, folder });
+    await exportToFolder({ context: en, repo, fromOid: null, toOid: v1, folder });
     assert.equal(fs.statSync(path.join(folder, 'run.sh')).mode & 0o111, 0o111);
   },
 );
@@ -384,7 +391,7 @@ test(
     const outside = makeFolder(repo.base, 'outside');
     fs.symlinkSync(outside, path.join(folder, 'src'), 'junction');
     await assert.rejects(
-      exportToFolder({ repo, fromOid: null, toOid: v1, folder, force: true }),
+      exportToFolder({ context: en, repo, fromOid: null, toOid: v1, folder, force: true }),
       /linked folder/,
     );
     assert.equal(exists(outside, 'a.ts'), false);
@@ -401,7 +408,7 @@ async function appWithHistory(t: Parameters<typeof makeRepo>[0]) {
   writeFile(repo, 'src/b.ts', 'b1\n');
   const v1 = await snapshotWorkingTree(repo, 'v1');
   const folder = makeFolder(repo.base);
-  await exportToFolder({ repo, fromOid: null, toOid: v1, folder });
+  await exportToFolder({ context: en, repo, fromOid: null, toOid: v1, folder });
   return { repo, v1, folder };
 }
 
@@ -525,7 +532,7 @@ test('an import deleting a folder’s last file removes the emptied folder, like
   put(folder, 'docs/notes.md', 'notes\n');
   await importFromFolder({ repo, folder, baseOid: v1 });
   const v2 = await snapshotWorkingTree(repo, 'Import');
-  await exportToFolder({ repo, fromOid: v1, toOid: v2, folder, importedOids: [v2] });
+  await exportToFolder({ context: en, repo, fromOid: v1, toOid: v2, folder, importedOids: [v2] });
   fs.rmSync(path.join(folder, 'docs'), { recursive: true });
   const r = await importFromFolder({ repo, folder, baseOid: v2 });
   assert.deepEqual(r.ok && r.deleted, ['docs/notes.md']);
@@ -596,9 +603,16 @@ test('after an import, the app changing that file again exports without a confli
   writeFile(repo, 'src/a.ts', 'a - edited in the folder, then by the assistant\n');
   const v2 = await snapshotWorkingTree(repo, 'v2');
   // Without the import known, the folder's a.ts looks like a user edit.
-  const blind = await exportToFolder({ repo, fromOid: v1, toOid: v2, folder });
+  const blind = await exportToFolder({ context: en, repo, fromOid: v1, toOid: v2, folder });
   assert.deepEqual(blind, { ok: false, conflicts: ['src/a.ts'] });
-  const r = await exportToFolder({ repo, fromOid: v1, toOid: v2, folder, importedOids: [imp] });
+  const r = await exportToFolder({
+    context: en,
+    repo,
+    fromOid: v1,
+    toOid: v2,
+    folder,
+    importedOids: [imp],
+  });
   assert.deepEqual(r.ok && r.written, ['src/a.ts']);
   assert.equal(
     readFileOrNull(folder, 'src/a.ts'),
@@ -612,7 +626,14 @@ test('after an import, the app changing a file back to the exported version stil
   const imp = await importCommit(repo, folder, v1);
   writeFile(repo, 'src/a.ts', 'a1\n'); // back to v1's
   const v2 = await snapshotWorkingTree(repo, 'v2');
-  const r = await exportToFolder({ repo, fromOid: v1, toOid: v2, folder, importedOids: [imp] });
+  const r = await exportToFolder({
+    context: en,
+    repo,
+    fromOid: v1,
+    toOid: v2,
+    folder,
+    importedOids: [imp],
+  });
   assert.deepEqual(r.ok && r.written, ['src/a.ts']);
   assert.equal(readFileOrNull(folder, 'src/a.ts'), 'a1\n');
 });
@@ -625,7 +646,14 @@ test('an imported deletion and an imported new file: the app re-adding / removin
   writeFile(repo, 'src/b.ts', 'b - re-added by the assistant\n');
   fs.rmSync(path.join(repo.dir, 'README.md'));
   const v2 = await snapshotWorkingTree(repo, 'v2');
-  const r = await exportToFolder({ repo, fromOid: v1, toOid: v2, folder, importedOids: [imp] });
+  const r = await exportToFolder({
+    context: en,
+    repo,
+    fromOid: v1,
+    toOid: v2,
+    folder,
+    importedOids: [imp],
+  });
   assert.deepEqual(r.ok && [r.written, r.deleted], [['src/b.ts'], ['README.md']]);
 });
 
@@ -667,7 +695,14 @@ test('a discarded import no longer counts: offered again, and its file is a conf
   assert.deepEqual(dry.ok && dry.written, ['src/a.ts']);
   writeFile(repo, 'src/a.ts', 'a2 - the assistant\n');
   const v2 = await snapshotWorkingTree(repo, 'v2');
-  const r = await exportToFolder({ repo, fromOid: v1, toOid: v2, folder, importedOids: [imp] });
+  const r = await exportToFolder({
+    context: en,
+    repo,
+    fromOid: v1,
+    toOid: v2,
+    folder,
+    importedOids: [imp],
+  });
   assert.deepEqual(
     r,
     { ok: false, conflicts: ['src/a.ts'] },
@@ -681,11 +716,18 @@ test('even a forced export never removes a user folder standing where an app fil
   const v1 = await snapshotWorkingTree(repo, 'v1');
   const folder = makeFolder(repo.base);
   put(folder, 'notes/mine.txt', 'the user’s own folder\n');
-  assert.deepEqual(await exportToFolder({ repo, fromOid: null, toOid: v1, folder }), {
+  assert.deepEqual(await exportToFolder({ context: en, repo, fromOid: null, toOid: v1, folder }), {
     ok: false,
     conflicts: ['notes'],
   });
-  const forced = await exportToFolder({ repo, fromOid: null, toOid: v1, folder, force: true });
+  const forced = await exportToFolder({
+    context: en,
+    repo,
+    fromOid: null,
+    toOid: v1,
+    folder,
+    force: true,
+  });
   assert.deepEqual(forced.ok && forced.skipped, ['notes']);
   assert.equal(readFileOrNull(folder, 'notes/mine.txt'), 'the user’s own folder\n');
 });
@@ -697,15 +739,22 @@ test('a full pass restores files deleted from the folder (emptied to run git ini
   writeFile(repo, 'src/b.ts', 'b\n');
   const v1 = await snapshotWorkingTree(repo, 'v1');
   const folder = makeFolder(repo.base);
-  await exportToFolder({ repo, fromOid: null, toOid: v1, folder });
+  await exportToFolder({ context: en, repo, fromOid: null, toOid: v1, folder });
   // The user empties the folder and runs `git init` there.
   for (const n of fs.readdirSync(folder)) fs.rmSync(path.join(folder, n), { recursive: true });
   put(folder, '.git/HEAD', 'ref: refs/heads/main\n');
 
-  const incremental = await exportToFolder({ repo, fromOid: v1, toOid: v1, folder });
+  const incremental = await exportToFolder({ context: en, repo, fromOid: v1, toOid: v1, folder });
   assert.deepEqual(incremental.ok && incremental.written, [], 'nothing changed since the export');
 
-  const full = await exportToFolder({ repo, fromOid: v1, toOid: v1, folder, full: true });
+  const full = await exportToFolder({
+    context: en,
+    repo,
+    fromOid: v1,
+    toOid: v1,
+    folder,
+    full: true,
+  });
   assert.deepEqual(full.ok && full.written, ['src/a.ts', 'src/b.ts', 'tweakable.json']);
   assert.equal(readFileOrNull(folder, 'src/a.ts'), 'a\n');
   assert.equal(readFileOrNull(folder, '.git/HEAD'), 'ref: refs/heads/main\n');
@@ -717,13 +766,14 @@ test('a full pass still reports a file edited in the folder instead of overwriti
   writeFile(repo, 'b.ts', 'b\n');
   const v1 = await snapshotWorkingTree(repo, 'v1');
   const folder = makeFolder(repo.base);
-  await exportToFolder({ repo, fromOid: null, toOid: v1, folder });
+  await exportToFolder({ context: en, repo, fromOid: null, toOid: v1, folder });
   put(folder, 'a.ts', 'edited, not imported\n');
   fs.rmSync(path.join(folder, 'b.ts'));
-  const r = await exportToFolder({ repo, fromOid: v1, toOid: v1, folder, full: true });
+  const r = await exportToFolder({ context: en, repo, fromOid: v1, toOid: v1, folder, full: true });
   assert.deepEqual(r, { ok: false, conflicts: ['a.ts'] });
   assert.equal(exists(folder, 'b.ts'), false, 'all-or-nothing: the restore waits too');
   const forced = await exportToFolder({
+    context: en,
     repo,
     fromOid: v1,
     toOid: v1,
@@ -785,7 +835,7 @@ test('export never writes a .env or clutter file the app tracks', async (t) => {
   writeFile(repo, '.env', 'API_KEY=secret\n');
   const v1 = await snapshotWorkingTree(repo, 'v1');
   const folder = makeFolder(repo.base);
-  const r = await exportToFolder({ repo, fromOid: null, toOid: v1, folder });
+  const r = await exportToFolder({ context: en, repo, fromOid: null, toOid: v1, folder });
   assert.deepEqual(r.ok && [r.written, r.skipped], [['a.ts'], ['.env']]);
   assert.equal(exists(folder, '.env'), false);
 });
@@ -954,7 +1004,7 @@ test('case-insensitive FS: the app renaming a file only by case renames it in th
     writeFile(repo, `src/${from}`, 'foo1\n');
     const v1 = await snapshotWorkingTree(repo, 'v1');
     const folder = makeFolder(repo.base);
-    await exportToFolder({ repo, fromOid: null, toOid: v1, folder });
+    await exportToFolder({ context: en, repo, fromOid: null, toOid: v1, folder });
     fs.rmSync(path.join(repo.dir, 'src', from));
     writeFile(repo, `src/${to}`, edit ? 'foo2\n' : 'foo1\n');
     const v2 = await snapshotWorkingTree(repo, 'v2');
@@ -963,6 +1013,7 @@ test('case-insensitive FS: the app renaming a file only by case renames it in th
     caseInsensitiveUnder(restore, repo.base);
     try {
       const r = await exportToFolder({
+        context: en,
         repo,
         fromOid: v1,
         toOid: v2,
@@ -984,7 +1035,7 @@ test('case-insensitive FS: a file renamed only by case in the folder is renamed 
   writeFile(repo, 'src/Foo.svelte', 'foo1\n');
   const v1 = await snapshotWorkingTree(repo, 'v1');
   const folder = makeFolder(repo.base);
-  await exportToFolder({ repo, fromOid: null, toOid: v1, folder });
+  await exportToFolder({ context: en, repo, fromOid: null, toOid: v1, folder });
   fs.renameSync(path.join(folder, 'src/Foo.svelte'), path.join(folder, 'src/foo.svelte'));
   caseInsensitiveUnder(t, repo.base);
   const r = await importFromFolder({ repo, folder, baseOid: v1, caseInsensitive: true });
@@ -1021,7 +1072,7 @@ test('tweakable-data/ is never imported, never counted as incoming, and never to
   // An export (incremental and full) leaves it as it is.
   writeFile(repo, 'src/a.ts', 'a2\n');
   const v2 = await snapshotWorkingTree(repo, 'v2');
-  const e = await exportToFolder({ repo, fromOid: v1, toOid: v2, folder, full: true });
+  const e = await exportToFolder({ context: en, repo, fromOid: v1, toOid: v2, folder, full: true });
   assert.equal(e.ok, true);
   assert.equal(readFileOrNull(folder, 'tweakable-data/meta.json'), '{"format":1}\n');
   // A folder holding only the data (and VCS metadata) holds no app source:
@@ -1039,13 +1090,13 @@ test('an app file under tweakable-data/ is never exported over the Core-owned da
   const v1 = await snapshotWorkingTree(repo, 'v1');
   const folder = makeFolder(repo.base);
   put(folder, 'tweakable-data/meta.json', '{"format":1}\n');
-  const r = await exportToFolder({ repo, fromOid: null, toOid: v1, folder });
+  const r = await exportToFolder({ context: en, repo, fromOid: null, toOid: v1, folder });
   assert.deepEqual(r.ok && [r.written, r.skipped], [['a.ts'], ['tweakable-data/meta.json']]);
   assert.equal(readFileOrNull(folder, 'tweakable-data/meta.json'), '{"format":1}\n');
   // ... nor deleted when the app drops it.
   fs.rmSync(path.join(repo.dir, 'tweakable-data'), { recursive: true });
   const v2 = await snapshotWorkingTree(repo, 'v2');
-  const r2 = await exportToFolder({ repo, fromOid: v1, toOid: v2, folder });
+  const r2 = await exportToFolder({ context: en, repo, fromOid: v1, toOid: v2, folder });
   assert.deepEqual(r2.ok && r2.deleted, []);
   assert.equal(readFileOrNull(folder, 'tweakable-data/meta.json'), '{"format":1}\n');
 });

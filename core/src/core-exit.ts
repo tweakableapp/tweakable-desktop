@@ -12,6 +12,7 @@ import { ozoneArgsForChild } from './display-platform';
 import { errorText } from './error-text';
 import { takeExitCodeFile, writeExitCode } from './exit-code-file';
 import { armHardExitWatchdogOnline, armExternalExitWatchdog } from './exit-watchdog';
+import type { Translate } from './i18n';
 import { ASSISTANT_ICON } from './kit-identity';
 import { BACKGROUND_LAUNCH_FLAG } from './launch-mode';
 import { withoutDocumentArgs } from './open-files';
@@ -44,8 +45,11 @@ export function configureCoreExit(hooks: typeof exitHooks): void {
  *      Windows copy-switch wedge), which that worker cannot see.
  * Headless callers (CLI / e2e) get console + exit code only. Teardown is
  * best-effort: nothing a fatal path left half-open may block the exit.
+ * `context` = the language of the dialog's button (the caller's: the OS
+ * language before core.db is open, the assistant's after).
  */
 export async function fatalExit(
+  context: Translate,
   title: string,
   message: string,
   code: number,
@@ -58,7 +62,7 @@ export async function fatalExit(
         icon: ASSISTANT_ICON,
         title,
         message,
-        buttons: ['OK'],
+        buttons: [context.t('OK', 'OK', 'OK', 'Aceptar', 'OK')],
         noLink: true,
       });
     } catch (err) {

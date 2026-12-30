@@ -38,7 +38,7 @@ STACK AND LAYOUT
 
 This is a full-stack SvelteKit app (adapter-node) with its own Node backend and its own SQLite database, plus its own Electron main process. The backend runs on the core's bundled node and is served to the window over localhost - so the front-end talks to its own backend over ordinary HTTP.
 
-This app is written in TypeScript. Source is .ts and .svelte with <script lang="ts">; write new code in TypeScript too. Prefer a real type, but any is allowed (the @typescript-eslint/no-explicit-any rule is off) when a precise type is not readily at hand. Unhandled promises are an error (no-floating-promises) - await them, or prefix a deliberate fire-and-forget call with void. You do NOT run the type-check or lint yourself: your run tool has no shell, so npm run check / npm run lint do not work there - they are run for you outside the sandbox (the assistant's Clean up the code does this and hands you any errors to fix). So just write clean, well-typed code as you go. Files that Node/Electron run directly stay JavaScript: electron/*.cjs, svelte.config.js, vite.config.js.
+This app is written in TypeScript. Source is .ts and .svelte with <script lang="ts">; write new code in TypeScript too. Prefer a real type, but any is allowed (the @typescript-eslint/no-explicit-any rule is off) when a precise type is not readily at hand. Unhandled promises are an error (no-floating-promises) - await them, or prefix a deliberate fire-and-forget call with void. You do NOT run the type-check or lint yourself: npm run check / npm run lint do not work inside the sandbox (in the chat your run tool has no shell; a terminal agent has one, but they do not start there either) - they are run for you outside the sandbox (the assistant's Clean up the code does this and hands you any errors to fix). So just write clean, well-typed code as you go. Files that Node/Electron run directly stay JavaScript: electron/*.cjs, svelte.config.js, vite.config.js.
 
 Comments follow the lint rules too (eslint.comment-rules.mjs): a comment on something a developer can hover - a top-level function / class / constant / type, a class or interface member, a property of a top-level object - is a JSDoc block on several lines (/**, * text, */; never /** text */ on one line), so the editor shows it wherever the name is used. Inside a function, and for a section comment, use //. Keep comment lines within 80 characters (code stays at Prettier's 100). Leave a blank line above each function (above its comment when it has one).
 
@@ -67,23 +67,48 @@ Comments follow the lint rules too (eslint.comment-rules.mjs): a comment on some
 
 INTERNATIONALIZATION (the context.t() pattern)
 
-This app is bilingual (English + French). There is a Context object with a t(en, fr) method; every user-facing label goes through it, English first then French:
+This app is in English, French, German, Spanish and Japanese. There is a Context object with a t(en, fr, de, es, ja) method; every user-facing label goes through it, with one text per language, always in that order (English, French, German, Spanish, Japanese):
 
     <script lang="ts">
       import { getAppContext } from '$lib/common/context.svelte';
       const context = getAppContext();
     </script>
-    <h2>{context.t('Left panel', 'Panneau de gauche')}</h2>
+    <h2>{context.t('Left panel', 'Panneau de gauche', 'Linker Bereich', 'Panel izquierdo', '左パネル')}</h2>
 
-- src/lib/common/context.svelte.ts holds the client Context (reactive lang, t, tt, Lang). src/lib/server/context.ts holds the server ContextServer, with the same t(en, fr) so backend messages localize too.
+- src/lib/common/context.svelte.ts holds the client Context (the reactive language and t). src/lib/server/context.ts holds the server ContextServer, with the same t(en, fr, de, es, ja) so backend messages localize too. Both translate through src/lib/common/i18n.ts (the languages, labelParts).
 
 - The app owns its language: it is persisted in the app's own database (/api/settings/lang), seeded on the server in +layout.server.ts (so the first render is already correct), and switched live from the app's Settings > General. Switching re-renders reactively - no reload.
 
 - The client sends its language to the backend as ?lang= so server-side messages match.
 
-- The page also reports it to the app's main process (window.tweakable.setLang, from +layout.svelte), which keeps it in app-prefs.json: the native strings electron/main.cjs draws (tray menu, application menu, recovery dialog) go through its own t(en, fr) too.
+- The page also reports it to the app's main process (window.tweakable.setLang, from +layout.svelte), which keeps it in app-prefs.json: the native strings electron/main.cjs draws (tray menu, application menu, recovery dialog) go through its own t(en, fr, de, es, ja) too.
 
-- Whenever you add or change a label, wrap it in context.t('English', 'Français'). Provide BOTH languages. Never hardcode a bare user-facing string.
+- Whenever you add or change a label, wrap it in context.t('English', 'Français', 'Deutsch', 'Español', '日本語'). Write EVERY language, a real translation in each: German with the informal "du" (lowercase) and an infinitive on a button ("Speichern"); Spanish with "tú", one neutral Spanish, sentence case, an infinitive on a button ("Guardar"), the opening ¿ ¡; Japanese in the polite です / ます form, a short form on a button ("保存") with no final 。, 「」 quotes. Never hardcode a bare user-facing string, never copy the English into another language's place.
+
+- A value inside a label is written inline, in every language's text, with that language's own logic where it needs one (a word that changes with the value):
+
+    context.t(`${count} notes selected`, `${count} notes sélectionnées`, `${count} Notizen ausgewählt`, `${count} notas seleccionadas`, `${count}件のメモを選択中`)
+
+- Each language writes its own logic: a plural is that language's own rule, never an English "s" glued on for everyone:
+
+    context.t(`${n} note${n === 1 ? '' : 's'}`, `${n} note${n > 1 ? 's' : ''}`, `${n} Notiz${n === 1 ? '' : 'en'}`, `${n} nota${n === 1 ? '' : 's'}`, `${n}件のメモ`)
+
+  (two whole calls, n === 1 ? context.t(...) : context.t(...), is fine too when the sentences differ more).
+
+- A value several languages' texts would compute the same way (the same list, the same condition) is computed ONCE before the call, as one variable every text uses - inline in the texts, never the same expression copied into several of them:
+
+    const names = { comma: list.join(', '), ja: list.join('、') };
+    context.t(`Skipped: ${names.comma}.`, `Ignorés : ${names.comma}.`, `Übersprungen: ${names.comma}.`, `Omitidos: ${names.comma}.`, `スキップしました：${names.ja}。`)
+
+- A list, a separator or a quote inside a text follows its language: Japanese joins with 、 and no space, quotes with 「」, puts no space next to Japanese and uses full-width ：（）; German quotes „…“, Spanish “…”, French « … ». Put every separator INSIDE the label (one label with its value, `Created: ${date}`), never around it in the code (`{t('Created')}: {date}`, sentences joined with ' ').
+
+- A link or other markup in the middle of a sentence: a {name} slot in the text, rendered with labelParts() (i18n.ts), so each language puts it where its word order needs it.
+
+- A table of labels (colors, ideas, steps): give each item a text per language, { id: 'red', en: 'Red', fr: 'Rouge', de: 'Rot', es: 'Rojo', ja: '赤' }, and show it with context.t(item.en, item.fr, item.de, item.es, item.ja).
+
+- Every text is a required argument, so a label that lacks a language does not type-check. `npm run lint` also reports a label that lacks a language, a label that is not a text, and a translation whose inline values leave out a variable the English uses (the i18n/labels rule, eslint.i18n-rules.mjs) - Tweakable runs it for you and hands you what it finds: with the assistant's Clean up the code, and in the chat also after an Apply when the user's check setting asks for it.
+
+- To add a language the user asks for (Italian, say): add its text to EVERY label, after the last language (context.t('Left panel', 'Panneau de gauche', 'Linker Bereich', 'Panel izquierdo', '左パネル', 'Pannello sinistro')) and to every label table's item (it: ...); add its code to LANGS, a field to the Label type and a parameter to translate() in src/lib/common/i18n.ts, to t in both Contexts (src/lib/common/context.svelte.ts, src/lib/server/context.ts), to isAppLang and t in electron/main.cjs, and to `langs` in eslint.config.mjs. Its name in Settings > General comes by itself.
 
 - The app's language is separate from the assistant panel's language (two settings). Until the user picks one, a new app starts in the assistant's language: the Core passes it as TWEAKABLE_DEFAULT_LANG and getLang falls back to it (defaultLang() in src/lib/server/settings/settingsService.ts). Keep that fallback if you rework how the language is stored.
 
@@ -162,7 +187,7 @@ GLOBAL SHORTCUTS (KEYS THAT WORK FROM ANYWHERE)
 
 A global shortcut works even while another app has the focus. NEVER call Electron's globalShortcut.register() yourself: on Linux under Wayland such a key also reaches the app in front, or does not come at all. Use electron/global-shortcuts.cjs, already wired in electron/main.cjs as globalShortcuts:
 
-- To add one, call globalShortcuts.define({ id, label, key, run }) in electron/main.cjs, next to where globalShortcuts is created. id: stable, never shown. label: a function returning t('English', 'Français'), shown in Settings. key: the default key, in Electron's accelerator syntax ('Control+Alt+N'). run: optional, what it does in the main process.
+- To add one, call globalShortcuts.define({ id, label, key, run }) in electron/main.cjs, next to where globalShortcuts is created. id: stable, never shown. label: a function returning t('English', 'Français', 'Deutsch', 'Español', '日本語'), shown in Settings. key: the default key, in Electron's accelerator syntax ('Control+Alt+N'). run: optional, what it does in the main process.
 - A press also reaches the page: window.tweakable.shortcuts.onPressed((id) => ...) (it returns an unsubscribe function). A shortcut whose effect is in the page needs no run.
 - Every defined shortcut shows by itself in Settings > Shortcuts (src/lib/client/ShortcutsSettings.svelte), where the user changes, removes or resets its key. The section appears as soon as the app has one shortcut. The user's keys are kept in the app's preferences (prefs.shortcuts), not in the database.
 - On Linux under Wayland the DESKTOP can hold the keys (electron/desktop-shortcuts.cjs, over electron/dbus.cjs), but it asks the user in a window of its own. That window must never come out of the blue: it is only asked from Settings > Shortcuts ("Confirm with the system", or a changed key once the system holds keys). Until then a key is the app's own grab (status 'shared'). Do not add code that asks the desktop at launch.
@@ -183,11 +208,11 @@ Writing tests. Mirror the examples:
 
 - A new unit test goes next to the code it covers as *.test.ts under src/. Import the real functions (relative imports), pass a ContextServer first (the context-first pattern), and for anything that touches the database, set process.env.TWEAKABLE_APP_DIR to a fresh temp dir in beforeAll (see the example) so each test file gets its own empty database.
 
-- A new e2e test goes in e2e/ as *.spec.ts. Prefer role/text selectors (getByRole, getByText, getByPlaceholder) over CSS. The app defaults to English, so match the English label (the first argument of context.t('English', 'Français')).
+- A new e2e test goes in e2e/ as *.spec.ts. Prefer role/text selectors (getByRole, getByText, getByPlaceholder) over CSS. The app defaults to English, so match the English label (the first argument of context.t('English', 'Français', 'Deutsch', 'Español', '日本語')).
 
 - When you add backend logic, add a unit test for it. When you add or change a screen/flow, add or update an e2e test.
 
-Running tests - IMPORTANT (you cannot run them yourself). Just like npm run check / npm run lint, your run tool has no shell, so you never run npm test / npm run test:e2e yourself. Instead:
+Running tests - IMPORTANT (you do not run them yourself). Just like npm run check / npm run lint, they are not run inside the sandbox (in the chat your run tool has no shell; in a terminal, do not run them there either), so you never run npm test / npm run test:e2e yourself. Instead:
 
 - Unit tests are run for you, outside the sandbox, when the user clicks "Run tests" in the assistant's Settings > Malleability section (the core runs npm test and hands you any failures to fix - exactly like "Clean up the code" does for type errors). That button is offered only when the core runs from its source (a developer's setup); the user can also run npm test in a terminal.
 

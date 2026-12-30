@@ -34,6 +34,9 @@ import {
   findOnPath,
   probeBuildTools,
 } from '../src/app-build.ts';
+import { translator } from '../src/i18n.ts';
+
+const en = translator('en');
 
 function tmpDir(t: { after: (fn: () => void) => void }): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tw-build-'));
@@ -348,7 +351,7 @@ test('findOnPath / probeBuildTools find executables in an injected PATH and repo
 });
 
 test('explainNativeInstallFailure names the packages, reports the probe, and gives per-OS options', () => {
-  const linux = explainNativeInstallFailure({
+  const linux = explainNativeInstallFailure(en, {
     packages: ['bcrypt'],
     platform: 'linux',
     compiler: '/usr/bin/cc',
@@ -373,7 +376,7 @@ test('explainNativeInstallFailure names the packages, reports the probe, and giv
   // The bundled musl toolchain (the Linux path) compiled it -> a real build
   // error; the host probe is never mentioned (it is irrelevant: nothing from
   // the machine is used).
-  const bundled = explainNativeInstallFailure({
+  const bundled = explainNativeInstallFailure(en, {
     packages: ['unix-dgram'],
     platform: 'linux',
     compiler: '/usr/bin/cc',
@@ -391,7 +394,7 @@ test('explainNativeInstallFailure names the packages, reports the probe, and giv
     'never tells a Linux user to install a compiler',
   );
 
-  const missing = explainNativeInstallFailure({
+  const missing = explainNativeInstallFailure(en, {
     packages: ['unix-dgram'],
     platform: 'linux',
     compiler: null,
@@ -404,7 +407,7 @@ test('explainNativeInstallFailure names the packages, reports the probe, and giv
 
   // The NEEDED guard: the install succeeded but an addon is linked against
   // glibc -> refused.
-  const glibc = explainNativeInstallFailure({
+  const glibc = explainNativeInstallFailure(en, {
     packages: ['@scope/pkg'],
     platform: 'linux',
     compiler: null,
@@ -429,7 +432,7 @@ test('explainNativeInstallFailure names the packages, reports the probe, and giv
   assert.match(glibc, /was not applied/);
   assert.match(glibc, /musl prebuilds/);
 
-  const win = explainNativeInstallFailure({
+  const win = explainNativeInstallFailure(en, {
     packages: ['bcrypt', 'sharp'],
     platform: 'win32',
     compiler: null,
@@ -439,7 +442,7 @@ test('explainNativeInstallFailure names the packages, reports the probe, and giv
   assert.match(win, /Visual Studio Build Tools/);
   assert.match(win, /Python 3/);
 
-  const mac = explainNativeInstallFailure({
+  const mac = explainNativeInstallFailure(en, {
     packages: [],
     platform: 'darwin',
     compiler: null,
@@ -447,4 +450,19 @@ test('explainNativeInstallFailure names the packages, reports the probe, and giv
   });
   assert.match(mac, /A dependency needs to be compiled/);
   assert.match(mac, /xcode-select --install/);
+
+  // In the user's language (the recovery dialog shows it): the packages in
+  // that language's quotes and list.
+  const ja = explainNativeInstallFailure(translator('ja'), {
+    packages: ['bcrypt', 'sharp'],
+    platform: 'win32',
+    compiler: null,
+    python: null,
+  });
+  assert.match(
+    ja,
+    /^パッケージ「bcrypt」、「sharp」はこのコンピューターでのコンパイル（node-gyp）が必要ですが、/,
+  );
+  assert.match(ja, /Cコンパイラー：なし、Python：なし/);
+  assert.match(ja, /Visual Studio Build Tools/);
 });

@@ -108,11 +108,17 @@
    */
   const statusText = $derived(
     titleMissing
-      ? context.t('A title is required.', 'Un titre est requis.')
+      ? context.t(
+          'A title is required.',
+          'Un titre est requis.',
+          'Ein Titel ist erforderlich.',
+          'El título es obligatorio.',
+          'タイトルは必須です。',
+        )
       : status === 'pending' || status === 'saving'
-        ? context.t('Saving…', 'Enregistrement…')
+        ? context.t('Saving…', 'Enregistrement…', 'Wird gespeichert…', 'Guardando…', '保存中…')
         : status === 'saved'
-          ? context.t('Saved', 'Enregistré')
+          ? context.t('Saved', 'Enregistré', 'Gespeichert', 'Guardado', '保存しました')
           : status === 'error'
             ? errorMsg
             : '',
@@ -124,6 +130,21 @@
       timeStyle: 'short',
     }),
   );
+
+  /**
+   * The labels several places show (a button's name and its tooltip, a field's
+   * name and its placeholder).
+   */
+  const closeLabel = $derived(
+    context.t(
+      'Close the note',
+      'Fermer la note',
+      'Notiz schließen',
+      'Cerrar la nota',
+      'メモを閉じる',
+    ),
+  );
+  const titleLabel = $derived(context.t('Title', 'Titre', 'Titel', 'Título', 'タイトル'));
 </script>
 
 <!-- A press on the dimmed area around the dialog (not in it) closes it. -->
@@ -138,12 +159,20 @@
     style={noteColorVars(note.color)}
   >
     <header class="head">
-      <h2 id="note-editor-title">{context.t('Edit note', 'Modifier la note')}</h2>
+      <h2 id="note-editor-title">
+        {context.t(
+          'Edit note',
+          'Modifier la note',
+          'Notiz bearbeiten',
+          'Editar nota',
+          'メモを編集',
+        )}
+      </h2>
       <button
         class="ui-icon-btn"
         type="button"
-        aria-label={context.t('Close the note', 'Fermer la note')}
-        title={context.t('Close the note', 'Fermer la note')}
+        aria-label={closeLabel}
+        title={closeLabel}
         onclick={onClose}>&times;</button
       >
     </header>
@@ -151,8 +180,8 @@
       <label class="title-line" class:invalid={titleMissing}>
         <input
           class="title"
-          aria-label={context.t('Title', 'Titre')}
-          placeholder={context.t('Title', 'Titre')}
+          aria-label={titleLabel}
+          placeholder={titleLabel}
           bind:value={title}
           oninput={onInput}
         />
@@ -162,31 +191,47 @@
       </label>
       <textarea
         class="body"
-        aria-label={context.t('Text', 'Texte')}
-        placeholder={context.t('Write something…', 'Écrivez quelque chose…')}
+        aria-label={context.t('Text', 'Texte', 'Text', 'Texto', 'テキスト')}
+        placeholder={context.t(
+          'Write something…',
+          'Écrivez quelque chose…',
+          'Schreib etwas…',
+          'Escribe algo…',
+          '何か書いてください…',
+        )}
         bind:value={body}
         bind:this={bodyEl}
         oninput={onInput}></textarea>
     </div>
 
     <div class="bar">
-      <div class="colors" role="radiogroup" aria-label={context.t('Color', 'Couleur')}>
+      <div
+        class="colors"
+        role="radiogroup"
+        aria-label={context.t('Color', 'Couleur', 'Farbe', 'Color', '色')}
+      >
         {#each NOTE_COLORS as c (c.id)}
+          {@const colorLabel = context.t(c.en, c.fr, c.de, c.es, c.ja)}
           <button
             class="swatch"
             type="button"
             role="radio"
             aria-checked={note.color === c.id}
-            aria-label={context.t(c.en, c.fr)}
-            title={context.t(c.en, c.fr)}
+            aria-label={colorLabel}
+            title={colorLabel}
             style={noteColorVars(c.id)}
             onclick={() => pickColor(c.id)}
           ></button>
         {/each}
       </div>
       <span class="meta">
-        {context.t('Created', 'Créée le')}
-        {created}
+        {context.t(
+          `Created ${created}`,
+          `Créée le ${created}`,
+          `Erstellt am ${created}`,
+          `Creada el ${created}`,
+          `作成日時：${created}`,
+        )}
         <span
           class="status"
           class:err={status === 'error' || titleMissing}
@@ -199,15 +244,10 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"
             ><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" /></svg
           >
-          {context.t('Delete', 'Supprimer')}
+          {context.t('Delete', 'Supprimer', 'Löschen', 'Eliminar', '削除')}
         </button>
-        <button
-          class="ui-btn"
-          type="button"
-          aria-label={context.t('Close the note', 'Fermer la note')}
-          onclick={onClose}
-        >
-          {context.t('Close', 'Fermer')}
+        <button class="ui-btn" type="button" aria-label={closeLabel} onclick={onClose}>
+          {context.t('Close', 'Fermer', 'Schließen', 'Cerrar', '閉じる')}
         </button>
       </div>
     </div>

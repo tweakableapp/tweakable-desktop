@@ -117,6 +117,10 @@ test('Linux: the autostart entry is the launcher command, no field codes, + --ba
   assert.match(text, /^\[Desktop Entry\]\n/);
   assert.match(text, new RegExp(`\\nExec="${coreExe}-launch" --app=my-app --background\\n`));
   assert.match(text, /\nName=My App\n/);
+  // The Comment in every language (the desktop picks its locale's).
+  assert.match(text, /\nComment=Start My App in the background at login\n/);
+  assert.match(text, /\nComment\[de\]=Startet My App bei der Anmeldung im Hintergrund\n/);
+  assert.match(text, /\nComment\[ja\]=ログイン時にMy Appをバックグラウンドで起動します\n/);
   assert.match(text, /\nIcon=tweakable-custom-my-app-1\n/);
   assert.match(text, /\nX-KDE-autostart-after=panel\n/);
   assert.equal(isRemovableLoginItem('linux', text, 'my-app', ours), true);

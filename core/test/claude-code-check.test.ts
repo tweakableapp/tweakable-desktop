@@ -32,6 +32,9 @@ import {
   WIN_FORWARDER_FAILURE,
 } from '../src/claude-code.ts';
 import { hookCommand, startHookServer } from '../src/agent-hooks.ts';
+import { translator } from '../src/i18n.ts';
+
+const en = translator('en');
 
 const unix = process.platform !== 'win32';
 const HOOK_PROGRAM = path.join(import.meta.dirname, '..', 'src', 'claude-hook.ts');
@@ -47,9 +50,9 @@ test('judgeCheck: passes only with a clean exit, the answer, our instructions, t
     instructionsVia: '--append-system-prompt-file',
     contextMarker: 'CTX',
   };
-  assert.equal(judgeCheck(good).ok, true);
+  assert.equal(judgeCheck(good, en).ok, true);
   const fail = (patch: Partial<typeof good>, why: RegExp) => {
-    const r = judgeCheck({ ...good, ...patch });
+    const r = judgeCheck({ ...good, ...patch }, en);
     assert.equal(r.ok, false);
     assert.match(r.detail, why);
   };
@@ -100,8 +103,11 @@ test('offeredOffTools: tool list entries + whole deferred-list lines, never a na
     messages: [{ role: 'user', content: 'before calling them:\nMonitor\nNotebookEdit\n' }],
   });
   assert.deepEqual(offeredOffTools([off, 'not json']), []);
-  assert.deepEqual(judgeOffTools([off]), { ok: true, detail: 'no tool we turned off is offered' });
-  const r = judgeOffTools([body({ tools: [{ name: 'Artifact' }, { name: 'CronList' }] })]);
+  assert.deepEqual(judgeOffTools([off], en), {
+    ok: true,
+    detail: 'no tool we turned off is offered',
+  });
+  const r = judgeOffTools([body({ tools: [{ name: 'Artifact' }, { name: 'CronList' }] })], en);
   assert.equal(r.ok, false);
   assert.match(r.detail, /Artifact, CronList/);
   assert.match(r.detail, /CLAUDE_CODE_DISABLE_ARTIFACT, CLAUDE_CODE_DISABLE_CRON no longer works/);
@@ -109,14 +115,14 @@ test('offeredOffTools: tool list entries + whole deferred-list lines, never a na
 
 test('judgeAgentViewProbe: passes only on a non-zero exit naming our switch', () => {
   const refused = "'--bg' is disabled by CLAUDE_CODE_DISABLE_AGENT_VIEW.\n";
-  assert.equal(judgeAgentViewProbe({ code: 1, output: refused }).ok, true);
+  assert.equal(judgeAgentViewProbe({ code: 1, output: refused }, en).ok, true);
   for (const run of [
     { code: 0, output: 'Started in the background: x' },
     { code: 0, output: refused },
     { code: 1, output: 'Workspace not trusted' },
     { code: null, output: 'something\n(timed out)' },
   ]) {
-    const r = judgeAgentViewProbe(run);
+    const r = judgeAgentViewProbe(run, en);
     assert.equal(r.ok, false, run.output);
     assert.match(r.detail, /background sessions are not refused by CLAUDE_CODE_DISABLE_AGENT_VIEW/);
   }
@@ -207,6 +213,7 @@ for (const [variant, { env: variantEnv, fails }] of Object.entries(VARIANTS)) {
       });
       const launches: string[][] = [];
       const result = await checkClaudeCode({
+        tr: en,
         binary: fake,
         cwd: dir,
         settingsFile,
@@ -266,6 +273,7 @@ for (const [variant, { env: variantEnv, fails }] of Object.entries(VARIANTS)) {
 
 test('checkClaudeCode retries only a lost forwarder port (Windows exit 8), cleans up every launch', async () => {
   const base = {
+    tr: en,
     binary: 'unused',
     cwd: os.tmpdir(),
     settingsFile: 'unused',

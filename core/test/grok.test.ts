@@ -545,7 +545,8 @@ test('the sign-in prompt: asked in the panel language before the browser opens',
     /Grok Build needs you to sign in to your xAI account\. Press Enter to open the sign-in page in your browser \(Ctrl\+C to cancel\)/,
   );
   assert.match(grokSignInPrompt('fr'), /Appuyez sur Entrée/);
-  assert.match(grokSignInPrompt('de'), /Press Enter/);
+  assert.match(grokSignInPrompt('de'), /Drücke Enter/);
+  assert.match(grokSignInPrompt('ja'), /Enterを押す/);
   assert.ok(grokSignInPrompt('en').endsWith('\r\n'));
 });
 

@@ -49,6 +49,7 @@ import {
   startAtLoginReplyLine,
 } from './start-at-login';
 import { encodeOpenFiles, splitOpenItems } from './open-files';
+import { type Lang, normalizeLang } from './i18n';
 
 export type AppProcessLogLevel = 'info' | 'warn' | 'error';
 
@@ -138,7 +139,7 @@ export interface AppProcessDeps {
    * start). Passed as TWEAKABLE_DEFAULT_LANG; the app uses it only while it has
    * no language saved of its own. Absent -> 'en'.
    */
-  defaultLang?: () => 'en' | 'fr';
+  defaultLang?: () => Lang;
   /**
    * A BACKGROUND launch (`--background` - an app's own "start at login" entry):
    * ask the app to start with no window (TWEAKABLE_START_HIDDEN=1). Read at
@@ -1111,7 +1112,7 @@ export function startAppProcess(deps: AppProcessDeps): AppProcess {
       TWEAKABLE_CORE_VERSION: deps.coreVersion,
       TWEAKABLE_LICENSE: deps.license,
       TWEAKABLE_RUNTIME: deps.runtimeMode,
-      TWEAKABLE_DEFAULT_LANG: deps.defaultLang?.() === 'fr' ? 'fr' : 'en',
+      TWEAKABLE_DEFAULT_LANG: normalizeLang(deps.defaultLang?.()),
     };
     // Never let the child Electron start in node mode - it must run as a real
     // Electron app.

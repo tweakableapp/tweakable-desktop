@@ -85,6 +85,7 @@ import {
   type JsonLineChannel,
 } from './json-line-channel';
 import { writeFileAtomic } from './atomic-file';
+import type { Lang } from './i18n';
 
 /**
  * The startup flag main.ts dispatches on (beside --run-app-dist): install the
@@ -957,7 +958,7 @@ export interface ReproDeps {
    */
   licenseBlocked: () => string | null;
   coreVersion: string;
-  defaultLang: () => 'en' | 'fr';
+  defaultLang: () => Lang;
   isRealDir: (p: string) => boolean;
   onLog?: (level: 'info' | 'warn' | 'error', message: string) => void;
   /**

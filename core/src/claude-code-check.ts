@@ -32,6 +32,7 @@ import {
   type CheckLaunch,
   type CheckResult,
 } from './agent-check';
+import { namesList, type Translate } from './i18n';
 
 /**
  * One /v1/messages answer, streamed (SSE) or plain JSON, saying CHECK_REPLY.
@@ -149,30 +150,48 @@ export function offeredOffTools(bodies: string[]): string[] {
 
 /**
  * Pure, for the tests: a tool we turned off is offered again -> its switch no
- * longer bites.
+ * longer bites (a failure worded by `tr`).
  */
-export function judgeOffTools(bodies: string[]): CheckResult {
+export function judgeOffTools(bodies: string[], tr: Translate): CheckResult {
   const offered = offeredOffTools(bodies);
   if (offered.length === 0) return { ok: true, detail: 'no tool we turned off is offered' };
-  const switches = [...new Set(offered.map((t) => CLAUDE_OFF_TOOLS[t]))].join(', ');
+  const tools = namesList(offered);
+  const switches = namesList([...new Set(offered.map((t) => CLAUDE_OFF_TOOLS[t]))]);
   return {
     ok: false,
-    detail: `offers a tool we turned off: ${offered.join(', ')} (${switches} no longer works)`,
+    detail: tr.t(
+      `offers a tool we turned off: ${tools.comma} (${switches.comma} no longer works)`,
+      `propose un outil que nous avons désactivé : ${tools.comma} (${switches.comma} ne fonctionne plus)`,
+      `bietet ein Werkzeug an, das wir ausgeschaltet haben: ${tools.comma} (${switches.comma} wirkt nicht mehr)`,
+      `ofrece una herramienta que desactivamos: ${tools.comma} (${switches.comma} ya no funciona)`,
+      `私たちが無効にしたツールを提供しています：${tools.ja}（${switches.ja}が機能しなくなりました）`,
+    ),
   };
 }
 
 /**
  * Pure, for the tests: the agent view probe (`--bg`) must be refused by our
- * switch.
+ * switch (a failure worded by `tr`).
  */
-export function judgeAgentViewProbe(run: { code: number | null; output: string }): CheckResult {
+export function judgeAgentViewProbe(
+  run: { code: number | null; output: string },
+  tr: Translate,
+): CheckResult {
   const tail = run.output.trim().split('\n').slice(-3).join(' | ').slice(0, 400);
   if (run.code !== 0 && run.code !== null && run.output.includes(CLAUDE_AGENT_VIEW_SWITCH)) {
     return { ok: true, detail: 'background sessions refused' };
   }
+  const flag = CLAUDE_AGENT_VIEW_SWITCH;
+  const code = run.code;
   return {
     ok: false,
-    detail: `background sessions are not refused by ${CLAUDE_AGENT_VIEW_SWITCH} (exit ${run.code}): ${tail}`,
+    detail: tr.t(
+      `background sessions are not refused by ${flag} (exit ${code}): ${tail}`,
+      `les sessions en arrière-plan ne sont pas refusées par ${flag} (code de sortie ${code}) : ${tail}`,
+      `Hintergrundsitzungen werden von ${flag} nicht abgelehnt (Exit-Code ${code}): ${tail}`,
+      `${flag} no rechaza las sesiones en segundo plano (código de salida ${code}): ${tail}`,
+      `バックグラウンドセッションが${flag}で拒否されません（終了コード${code}）：${tail}`,
+    ),
   };
 }
 
@@ -213,6 +232,10 @@ export interface CheckOptions {
     apiPort: number,
   ) => CheckLaunch | Promise<CheckLaunch>;
   timeoutMs?: number;
+  /**
+   * Words a failure's detail (Settings > AI shows it).
+   */
+  tr: Translate;
 }
 
 /**
@@ -241,27 +264,31 @@ export async function checkClaudeCode(opts: CheckOptions): Promise<CheckResult> 
         launch: () => opts.launch(opts.binary, args, env, api.port),
         cwd: opts.cwd,
         timeoutMs,
+        tr: opts.tr,
       });
     const main = await run([...launchArgs, '-p', CHECK_PROMPT], opts.timeoutMs ?? 90_000);
     if (main.error) return { ok: false, detail: main.error };
-    const verdict = judgeCheck({
-      ...main,
-      bodies: api.bodies,
-      events: opts.events(),
-      prompts: opts.prompts(),
-      instructionsMarker: opts.appendMarker,
-      instructionsVia: '--append-system-prompt-file',
-      contextMarker: opts.contextMarker,
-    });
+    const verdict = judgeCheck(
+      {
+        ...main,
+        bodies: api.bodies,
+        events: opts.events(),
+        prompts: opts.prompts(),
+        instructionsMarker: opts.appendMarker,
+        instructionsVia: '--append-system-prompt-file',
+        contextMarker: opts.contextMarker,
+      },
+      opts.tr,
+    );
     if (!verdict.ok) return verdict;
-    const off = judgeOffTools(api.bodies);
+    const off = judgeOffTools(api.bodies, opts.tr);
     if (!off.ok) return off;
     const probe = await run(
       [...launchArgs, ...CLAUDE_AGENT_VIEW_PROBE],
       Math.min(opts.timeoutMs ?? PROBE_TIMEOUT_MS, PROBE_TIMEOUT_MS),
     );
     if (probe.error) return { ok: false, detail: probe.error };
-    const bg = judgeAgentViewProbe(probe);
+    const bg = judgeAgentViewProbe(probe, opts.tr);
     if (!bg.ok) return bg;
     return {
       ok: true,

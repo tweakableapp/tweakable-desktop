@@ -17,6 +17,8 @@
 
 import { CODEX_PACKAGE } from './codex';
 import { isVersion, soakedRelease } from './agent-updates';
+import { npmRegistryAnswered } from './claude-code-updates';
+import type { Translate } from './i18n';
 import { compareVersions } from './version-compare';
 
 export const CODEX_PACKUMENT_URL = `https://registry.npmjs.org/${CODEX_PACKAGE}`;
@@ -62,9 +64,11 @@ export function codexChannelVersion(doc: CodexPackument, now: number): string | 
 }
 
 /**
- * The channel's current version from the npm registry.
+ * The channel's current version from the npm registry; a failure throws a
+ * text for Settings > AI, worded by `tr`.
  */
 export async function fetchCodexChannelVersion(
+  tr: Translate,
   fetchImpl: typeof fetch = fetch,
   now: number = Date.now(),
   timeoutMs = 60_000,
@@ -73,8 +77,18 @@ export async function fetchCodexChannelVersion(
     signal: AbortSignal.timeout(timeoutMs),
     headers: { accept: 'application/json' },
   });
-  if (!res.ok) throw new Error(`the npm registry answered ${res.status}`);
+  if (!res.ok) throw new Error(npmRegistryAnswered(tr, res.status));
   const version = codexChannelVersion((await res.json()) as CodexPackument, now);
-  if (!version) throw new Error('the npm registry has no Codex release out for a week');
+  if (!version) {
+    throw new Error(
+      tr.t(
+        'the npm registry has no Codex release out for a week',
+        'le registre npm n’a aucune version de Codex publiée il y a au moins une semaine',
+        'die npm-Registry hat kein Codex-Release, das schon mindestens eine Woche verfügbar ist',
+        'el registro de npm no tiene ninguna versión de Codex publicada hace al menos una semana',
+        'npmレジストリに、公開から1週間以上たったCodexのリリースがありません',
+      ),
+    );
+  }
   return version;
 }

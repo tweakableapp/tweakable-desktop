@@ -581,11 +581,18 @@ function createWindowsAppShortcut(appSlug: string, iconsDir: string | null, home
   );
   fs.mkdirSync(path.dirname(shortcutPath), { recursive: true });
   // A .lnk carries a single description string (unlike the Linux .desktop's
-  // Comment[fr]), so the generic one is localized by the Core's own interface
-  // language at write time (the peer of the Linux Comment[fr]).
+  // Comment[xx] lines), so the generic one is written in the OS language at
+  // write time (the peer of the Linux Comment[xx]).
   const context = ContextServer.createForLocale(app.getLocale());
   const description =
-    manifestDescription || context.t('A Tweakable app', 'Une application Tweakable');
+    manifestDescription ||
+    context.t(
+      'A Tweakable app',
+      'Une application Tweakable',
+      'Eine Tweakable-App',
+      'Una app de Tweakable',
+      'Tweakableアプリ',
+    );
   shell.writeShortcutLink(shortcutPath, 'create', {
     target: process.execPath,
     args: `--app=${appSlug}`,
@@ -689,8 +696,8 @@ function createLinuxAppLauncher(appSlug: string, iconsDir: string | null, home: 
   const iconName = linuxAppLauncherName(appSlug, CORE_MAJOR);
 
   // Display name = the app manifest's `name` (falls back to the slug) and its
-  // optional `description` (the entry's Comment; the generic en/fr one when
-  // absent), read from the placed template.
+  // optional `description` (the entry's Comment; the generic one, in every
+  // language, when absent), read from the placed template.
   const templateDir = tweakableKitAppTemplateDir(
     KIT_SLUG,
     appSlug,
@@ -848,7 +855,9 @@ export function notifyAssistantAppIdentity(): void {
   try {
     const identity = readAssistantAppIdentity();
     if (session.assistantWin && !session.assistantWin.isDestroyed())
-      session.assistantWin.setTitle(assistantWindowTitle(identity.name));
+      session.assistantWin.setTitle(
+        assistantWindowTitle(identity.name, ContextServer.createBasic()),
+      );
     sendToAssistant('shell:app-identity', identity);
   } catch (err) {
     console.warn('[assistant] could not refresh the app identity (non-fatal):', err);

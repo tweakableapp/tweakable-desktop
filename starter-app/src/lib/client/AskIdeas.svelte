@@ -16,7 +16,7 @@
   const tw = () => (typeof window !== 'undefined' ? window.tweakable : undefined);
 
   function ask(idea: Idea) {
-    void tw()?.assistant?.summon(context.t(idea.en, idea.fr));
+    void tw()?.assistant?.summon(context.t(idea.en, idea.fr, idea.de, idea.es, idea.ja));
   }
 </script>
 
@@ -25,13 +25,16 @@
     {context.t(
       'Click an idea to open the Assistant with it, ready to send.',
       "Cliquez sur une idée pour l'ouvrir dans l'Assistant, prête à envoyer.",
+      'Klicke auf eine Idee, um sie im Assistenten zu öffnen, bereit zum Senden.',
+      'Haz clic en una idea para abrir el asistente con ella, lista para enviar.',
+      'アイデアをクリックすると、それが入力された状態でアシスタントが開き、そのまま送信できます。',
     )}
   </p>
   <ul>
     {#each IDEAS as idea (idea.id)}
       <li>
         <button class="idea" type="button" onclick={() => ask(idea)}>
-          {context.t(idea.en, idea.fr)}
+          {context.t(idea.en, idea.fr, idea.de, idea.es, idea.ja)}
         </button>
       </li>
     {/each}

@@ -10,17 +10,12 @@
 //==============================================================================
 
 import { contextBridge, ipcRenderer } from 'electron';
+import type { LicenseWindowInfo } from './license-window';
 
 contextBridge.exposeInMainWorld('license', {
-  // Fetch the license TEXT to display + the localized chrome (heading / intro /
-  // buttons) for the Core's current interface language. Returns { text, lang,
-  // t: {...} }.
-  get: () =>
-    ipcRenderer.invoke('license:get') as Promise<{
-      text: string;
-      lang: 'en' | 'fr';
-      t: { heading: string; intro: string; agree: string; decline: string };
-    }>,
+  // Fetch the license TEXT to display + the window's own words (heading /
+  // intro / note / buttons) in the user's language (license-window.ts).
+  get: () => ipcRenderer.invoke('license:get') as Promise<LicenseWindowInfo>,
   // The user accepted: persist acceptance and let launch proceed to the app.
   accept: () => ipcRenderer.invoke('license:accept'),
   // The user declined: the app does not open; the Core quits.

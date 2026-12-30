@@ -137,12 +137,18 @@
   );
 
   /**
-   * The assistant's Context: the `context.t(en, fr)` i18n pattern (ported from
-   * the website). Every label below goes through it, and its language is the
-   * assistant's OWN setting - separate from the app's language. Seeded in
-   * onMount.
+   * The assistant's Context: one object carrying the language and the
+   * `context.t(en, fr, de, es, ja)` inline translation. Every label below goes
+   * through it, and its language is the assistant's OWN setting - separate from
+   * the app's language. Seeded in onMount.
    */
   const context = getAssistantContext();
+
+  // The page's lang follows the assistant's language: it picks the right glyphs
+  // (Japanese, not Chinese, forms of the same characters) and line breaking.
+  $effect(() => {
+    document.documentElement.lang = context.getCurrentLang();
+  });
 
   let input = $state('');
 
@@ -183,22 +189,22 @@
    * than to this app; the nav groups those LAST, below a divider.
    */
   const SECTIONS = $derived<{ id: SettingsSection; label: string; global?: boolean }[]>([
-    { id: 'assistant', label: context.t('Assistant', 'Assistant') },
-    { id: 'ai', label: context.t('AI', 'IA') },
-    { id: 'containment', label: context.t('Containment', 'Confinement') },
-    { id: 'malleability', label: context.t('Malleability', 'Malléabilité') },
+    { id: 'assistant', label: context.t('Assistant', 'Assistant', 'Assistent', 'Asistente', 'アシスタント') },
+    { id: 'ai', label: context.t('AI', 'IA', 'KI', 'IA', 'AI') },
+    { id: 'containment', label: context.t('Containment', 'Confinement', 'Isolierung', 'Aislamiento', '隔離') },
+    { id: 'malleability', label: context.t('Malleability', 'Malléabilité', 'Formbarkeit', 'Maleabilidad', '可変性') },
     // License (trial / Tweakable Pro): always shown - even a free app is where
     // a Pro serial is entered for the Kit-wide Pro features.
-    { id: 'license', label: context.t('License', 'Licence') },
-    { id: 'chat', label: context.t('Chat', 'Discussion') },
-    { id: 'history', label: context.t('Changes history', 'Historique des modifications') },
-    { id: 'vcs', label: context.t('Version control', 'Gestion de versions') },
-    { id: 'appearance', label: context.t('Appearance', 'Apparence') },
+    { id: 'license', label: context.t('License', 'Licence', 'Lizenz', 'Licencia', 'ライセンス') },
+    { id: 'chat', label: context.t('Chat', 'Discussion', 'Chat', 'Chat', 'チャット') },
+    { id: 'history', label: context.t('Changes history', 'Historique des modifications', 'Änderungsverlauf', 'Historial de cambios', '変更履歴') },
+    { id: 'vcs', label: context.t('Version control', 'Gestion de versions', 'Versionsverwaltung', 'Control de versiones', 'バージョン管理') },
+    { id: 'appearance', label: context.t('Appearance', 'Apparence', 'Darstellung', 'Apariencia', '外観') },
     // Global (Kit-wide options, below the divider). Its only subsection is
     // Apps, which needs an installed Core (a dev launch has no installed-apps
     // layout), so the whole section is gated on it.
     ...(apps.supported
-      ? [{ id: 'global' as const, label: context.t('Global', 'Global'), global: true }]
+      ? [{ id: 'global' as const, label: context.t('Global', 'Global', 'Global', 'Global', 'グローバル'), global: true }]
       : []),
   ]);
 
@@ -350,10 +356,16 @@
           ? context.t(
               'Saved. Changes now apply automatically.',
               "Enregistré. Les changements s'appliquent maintenant automatiquement.",
+              'Gespeichert. Änderungen werden jetzt automatisch übernommen.',
+              'Guardado. Ahora los cambios se aplican automáticamente.',
+              '保存しました。今後、変更は自動的に適用されます。',
             )
           : context.t(
               'Saved. Changes now wait for you to apply them.',
               'Enregistré. Les changements attendent maintenant que vous les appliquiez.',
+              'Gespeichert. Änderungen warten jetzt darauf, dass du sie übernimmst.',
+              'Guardado. Ahora los cambios esperan a que los apliques.',
+              '保存しました。今後、変更はあなたが適用するまで待機します。',
             ),
       );
     } finally {
@@ -628,6 +640,9 @@
         context.t(
           'Changes applied. The app runs the new version.',
           "Changements appliqués. L'application utilise la nouvelle version.",
+          'Änderungen übernommen. Die App läuft mit der neuen Version.',
+          'Cambios aplicados. La app ejecuta la nueva versión.',
+          '変更を適用しました。アプリは新しいバージョンで実行されています。',
         ),
       );
       logAppEvent('applied', count, result.restarted);
@@ -824,7 +839,7 @@
     if (!currentConversationId) {
       currentConversationId = crypto.randomUUID();
       if (!currentTitle)
-        currentTitle = titleFrom(text) || context.t('New conversation', 'Nouvelle conversation');
+        currentTitle = titleFrom(text) || context.t('New conversation', 'Nouvelle conversation', 'Neue Unterhaltung', 'Nueva conversación', '新しい会話');
     }
     // A new turn begins (a type-check fix, a cleanup, an apply-fix): retire any
     // pending pill and stop suppressing the check. The auto-fix budget is
@@ -895,7 +910,7 @@
       res = await window.shell.testApp();
     } catch {
       runTestsBusy = false;
-      toastError(context.t('Could not run the tests.', "Impossible de lancer les tests."));
+      toastError(context.t('Could not run the tests.', "Impossible de lancer les tests.", 'Die Tests konnten nicht ausgeführt werden.', 'No se pudieron ejecutar las pruebas.', 'テストを実行できませんでした。'));
       return;
     }
 
@@ -910,6 +925,9 @@
           context.t(
             'This app has no unit tests to run yet (no "test" script in package.json).',
             'Cette application n’a pas encore de tests unitaires à lancer (pas de script « test » dans package.json).',
+            'Diese App hat noch keine Unit-Tests zum Ausführen (kein „test“-Skript in package.json).',
+            'Esta app aún no tiene pruebas unitarias que ejecutar (no hay ningún script “test” en package.json).',
+            'このアプリにはまだ実行するユニットテストがありません（package.jsonに「test」スクリプトがありません）。',
           ),
         );
       } else {
@@ -917,6 +935,9 @@
           context.t(
             'Could not run the tests - ask the assistant why.',
             'Impossible de lancer les tests - demandez à l’assistant pourquoi.',
+            'Die Tests konnten nicht ausgeführt werden - frag den Assistenten nach dem Grund.',
+            'No se pudieron ejecutar las pruebas - pregunta al asistente por qué.',
+            'テストを実行できませんでした。理由をアシスタントに尋ねてください。',
           ),
         );
       }
@@ -926,7 +947,7 @@
     // Passed: a quiet confirmation, no assistant turn.
     if (res.ok) {
       runTestsBusy = false;
-      toastOk(context.t('All unit tests passed.', 'Tous les tests unitaires passent.'));
+      toastOk(context.t('All unit tests passed.', 'Tous les tests unitaires passent.', 'Alle Unit-Tests bestanden.', 'Se superaron todas las pruebas unitarias.', 'すべてのユニットテストに合格しました。'));
       return;
     }
 
@@ -1395,7 +1416,7 @@
     // seed the title.
     if (!currentConversationId) {
       currentConversationId = crypto.randomUUID();
-      if (!currentTitle) currentTitle = titleFrom(text) || context.t('New conversation', 'Nouvelle conversation');
+      if (!currentTitle) currentTitle = titleFrom(text) || context.t('New conversation', 'Nouvelle conversation', 'Neue Unterhaltung', 'Nueva conversación', '新しい会話');
     }
     // A fresh, human-initiated turn: drop any pending type-check pill, stop
     // suppressing the check (this isn't a Stop), and refill the auto-fix budget
@@ -1721,7 +1742,7 @@
   async function saveCurrentConversation() {
     const id = currentConversationId;
     if (!id || chat.messages.length === 0) return;
-    const title = currentTitle || context.t('New conversation', 'Nouvelle conversation');
+    const title = currentTitle || context.t('New conversation', 'Nouvelle conversation', 'Neue Unterhaltung', 'Nueva conversación', '新しい会話');
     await window.assistant.saveConversation({
       id,
       title,

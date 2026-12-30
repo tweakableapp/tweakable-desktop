@@ -7,7 +7,8 @@
 //     getMainWindow });
 //   shortcuts.define({
 //     id: 'new-note',                 // stable, never shown
-//     label: () => t('New note', 'Nouvelle note'),   // shown in Settings
+//     label: () => t('New note', 'Nouvelle note', 'Neue Notiz',
+//       'Nueva nota', '新しいメモ'),   // shown in Settings
 //     key: 'Control+Alt+N',           // the default key
 //     run: () => { ... },             // optional, in the main process
 //   });

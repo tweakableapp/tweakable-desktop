@@ -50,6 +50,7 @@ import { hookExecCommand } from './agent-hooks';
 import { executableMagicOk, isAgentReleaseVersion } from './agent-download';
 import type { NodeInvocation } from './node-runtime';
 import { writeFileBelow } from './atomic-file';
+import { normalizeLang, translate } from './i18n';
 
 /**
  * The pinned Grok Build version (xAI's `stable` channel, x.ai/cli/stable): the
@@ -942,10 +943,14 @@ export async function grokSignedInRenewed(
  * Enter starts it, Ctrl+C ends the session (agent-cli.ts signInPromptKey).
  */
 export function grokSignInPrompt(lang: string): string {
-  const text =
-    lang === 'fr'
-      ? 'Grok Build a besoin que vous vous connectiez à votre compte xAI. Appuyez sur Entrée pour ouvrir la page de connexion dans votre navigateur (Ctrl+C pour annuler).'
-      : 'Grok Build needs you to sign in to your xAI account. Press Enter to open the sign-in page in your browser (Ctrl+C to cancel).';
+  const text = translate(
+    normalizeLang(lang),
+    'Grok Build needs you to sign in to your xAI account. Press Enter to open the sign-in page in your browser (Ctrl+C to cancel).',
+    'Grok Build a besoin que vous vous connectiez à votre compte xAI. Appuyez sur Entrée pour ouvrir la page de connexion dans votre navigateur (Ctrl+C pour annuler).',
+    'Grok Build möchte, dass du dich bei deinem xAI-Konto anmeldest. Drücke Enter, um die Anmeldeseite in deinem Browser zu öffnen (Ctrl+C zum Abbrechen).',
+    'Grok Build necesita que inicies sesión en tu cuenta de xAI. Pulsa Enter para abrir la página de inicio de sesión en tu navegador (Ctrl+C para cancelar).',
+    'Grok BuildではxAIアカウントへのサインインが必要です。Enterを押すと、ブラウザーでサインインページが開きます（キャンセルはCtrl+C）。',
+  );
   return `\x1b[1m${text}\x1b[0m\r\n`;
 }
 

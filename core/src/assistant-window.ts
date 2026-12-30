@@ -73,6 +73,7 @@ import {
   trackWindowPlacement,
   showWithSavedPlacement,
 } from './window-placement';
+import { normalizeLang } from './i18n';
 
 /**
  * The Dock icon: ASSISTANT_ICON laid out on Apple's icon grid
@@ -462,7 +463,7 @@ function createFloatHost(): void {
     show: false,
     // Named after its app (assistantWindowTitle), kept in step after an apply
     // (notifyAssistantAppIdentity).
-    title: assistantWindowTitle(readAssistantAppIdentity().name),
+    title: assistantWindowTitle(readAssistantAppIdentity().name, ContextServer.createBasic()),
     icon: ASSISTANT_ICON,
     backgroundColor: '#ffffff',
   });
@@ -868,7 +869,14 @@ let summonKeys: SystemShortcut | null = null;
 function summonShortcut(): SystemShortcut {
   summonKeys ??= createSystemShortcut({
     idPrefix: 'assistant',
-    description: () => ContextServer.createBasic().t('Open the assistant', "Ouvrir l'assistant"),
+    description: () =>
+      ContextServer.createBasic().t(
+        'Open the assistant',
+        "Ouvrir l'assistant",
+        'Assistenten öffnen',
+        'Abrir el asistente',
+        'アシスタントを開く',
+      ),
     run: summonAssistant,
     keys: {
       register: (accelerator, run) => globalShortcut.register(accelerator, run),
@@ -1172,8 +1180,14 @@ export function registerAssistantWindowIpc(): void {
   // Context).
   ipcMain.handle('shell:get-assistant-lang', () => readConfig().assistantLang || 'en');
   ipcMain.handle('shell:set-assistant-lang', (_e, lang: string) => {
-    const l: 'en' | 'fr' = lang === 'fr' ? 'fr' : 'en';
+    const l = normalizeLang(lang);
     writeConfig(ContextServer.createBasic(), { assistantLang: l });
+    // Its window title is in that language too.
+    const win = session.assistantWin;
+    if (win && !win.isDestroyed())
+      win.setTitle(
+        assistantWindowTitle(readAssistantAppIdentity().name, ContextServer.createWithLang(l)),
+      );
     return l;
   });
 

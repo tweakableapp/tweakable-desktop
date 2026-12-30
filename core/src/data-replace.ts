@@ -35,6 +35,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import BetterSqlite3 from 'better-sqlite3';
 import { errorText } from './error-text';
+import { translator, type Translate } from './i18n';
 import { copyFileAtomic } from './atomic-file';
 
 export const PENDING_DATA_DIR = 'pending-data';
@@ -107,9 +108,10 @@ export function dataFilesIn(sourceAppDir: string): string[] {
 
 /**
  * Why `file` is not a usable SQLite database (it cannot be opened, or
- * integrity_check fails), or null.
+ * integrity_check fails), or null. In `context`'s language when the user reads
+ * it (English when none is given).
  */
-export function dataDbProblem(file: string): string | null {
+export function dataDbProblem(file: string, context: Translate): string | null {
   let db: BetterSqlite3.Database | null = null;
   try {
     db = new BetterSqlite3(file, { readonly: true, fileMustExist: true });
@@ -118,10 +120,23 @@ export function dataDbProblem(file: string): string | null {
       unknown
     >[];
     if (rows.length !== 1 || Object.values(rows[0])[0] !== 'ok')
-      return 'the database fails its integrity check';
+      return context.t(
+        'the database fails its integrity check',
+        "la base de données ne passe pas la vérification d'intégrité",
+        'die Datenbank besteht die Integritätsprüfung nicht',
+        'la base de datos no supera la comprobación de integridad',
+        'データベースが整合性チェックに失敗しました',
+      );
     return null;
   } catch (err) {
-    return `the database cannot be read (${errorText(err)})`;
+    const detail = errorText(err);
+    return context.t(
+      `the database cannot be read (${detail})`,
+      `la base de données ne peut pas être lue (${detail})`,
+      `die Datenbank kann nicht gelesen werden (${detail})`,
+      `no se puede leer la base de datos (${detail})`,
+      `データベースを読み取れません（${detail}）`,
+    );
   } finally {
     db?.close();
   }
@@ -162,20 +177,41 @@ export function readPendingData(
 /**
  * Why the file's data (`sourceAppDir`'s data.db + app-prefs.json) cannot be
  * used, or null. Checked BEFORE the safety copy is written (a broken file must
- * not cost one) and again when staging.
+ * not cost one) and again when staging. In `context`'s language: the "Data not
+ * replaced" dialog shows it (English when none is given).
  */
-export function fileDataProblem(sourceAppDir: string): string | null {
+export function fileDataProblem(sourceAppDir: string, context: Translate): string | null {
   const files = dataFilesIn(sourceAppDir);
-  if (files.length === 0) return 'the file holds no data';
+  if (files.length === 0)
+    return context.t(
+      'the file holds no data',
+      'le fichier ne contient aucune donnée',
+      'die Datei enthält keine Daten',
+      'el archivo no contiene datos',
+      'ファイルにデータが含まれていません',
+    );
   if (files.includes('data.db')) {
-    const problem = dataDbProblem(path.join(sourceAppDir, 'data.db'));
-    if (problem) return `the file's data cannot be used: ${problem}`;
+    const problem = dataDbProblem(path.join(sourceAppDir, 'data.db'), context);
+    if (problem)
+      return context.t(
+        `the file's data cannot be used: ${problem}`,
+        `les données du fichier ne sont pas utilisables : ${problem}`,
+        `die Daten der Datei sind nicht verwendbar: ${problem}`,
+        `los datos del archivo no se pueden usar: ${problem}`,
+        `ファイルのデータを使用できません：${problem}`,
+      );
   }
   if (files.includes('app-prefs.json')) {
     try {
       JSON.parse(fs.readFileSync(path.join(sourceAppDir, 'app-prefs.json'), 'utf8'));
     } catch {
-      return "the file's settings (app-prefs.json) are not valid";
+      return context.t(
+        "the file's settings (app-prefs.json) are not valid",
+        'les paramètres du fichier (app-prefs.json) ne sont pas valides',
+        'die Einstellungen der Datei (app-prefs.json) sind ungültig',
+        'los ajustes del archivo (app-prefs.json) no son válidos',
+        'ファイルの設定（app-prefs.json）が無効です',
+      );
     }
   }
   return null;
@@ -192,7 +228,9 @@ export function stagePendingData(
   info: { savedAt: string | null; safetyExport: string | null },
   kind: PendingDataKind = 'update',
 ): PendingDataInfo {
-  const problem = fileDataProblem(sourceAppDir);
+  // Its callers check the file first, in the user's language (install-flow.ts);
+  // this is the last guard.
+  const problem = fileDataProblem(sourceAppDir, translator('en'));
   if (problem) throw new Error(problem);
   const files = dataFilesIn(sourceAppDir);
   clearPendingData(storeDir, kind);

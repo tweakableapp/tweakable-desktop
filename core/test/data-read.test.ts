@@ -50,6 +50,7 @@ import {
   readCountText,
 } from '../shell/src/data-request-text.ts';
 import { plainProgram } from './helpers.ts';
+import { translator } from '../src/i18n';
 
 function tmpDir(t: { after: (fn: () => void) => void }): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tw-data-read-'));
@@ -252,13 +253,32 @@ test('runner: a failing query, and a function the app defines itself', async (t)
   assert.match((missing as { error: string }).error, /no such column: nope/);
   const fn = runReadJob(job(dbPath, 'SELECT lower_unicode(title) FROM notes'));
   assert.equal(fn.ok, false);
-  const text = failureText(fn as Extract<ReadOutcome, { ok: false }>);
+  const text = failureText(translator('en'), fn as Extract<ReadOutcome, { ok: false }>);
   assert.match(text, /lower_unicode is an SQL function the app defines on its own connection/);
   const noDb = runReadJob(job(path.join(tmpDir(t), 'none.db'), 'SELECT 1'));
   assert.deepEqual([noDb.ok, (noDb as { code: string }).code], [false, 'error']);
   assert.match(
-    failureText({ ok: false, code: 'not-a-query', error: 'the statement returns no rows' }),
+    failureText(translator('en'), {
+      ok: false,
+      code: 'not-a-query',
+      error: 'the statement returns no rows',
+    }),
     /one SELECT/,
+  );
+});
+
+test('runner: the texts the user reads follow the job language', async (t) => {
+  const { dbPath } = appWithData(t);
+  const db = new DatabaseSync(dbPath);
+  db.exec(`UPDATE notes SET picture = x'00010203' WHERE id = 1`);
+  db.close();
+  const r = ok(runReadJob(job(dbPath, 'SELECT picture FROM notes WHERE id = 1', { lang: 'fr' })));
+  assert.deepEqual(r.rows, [['(binaire, 4 octets)']]);
+  const none = runReadJob(job(dbPath, "UPDATE notes SET body = ''", { lang: 'de' }));
+  assert.equal((none as { error: string }).error, 'die Anweisung liefert keine Zeilen');
+  assert.equal(
+    failureText(translator('ja'), { ok: false, code: 'sql', error: 'x', statement: 2 }),
+    '2番目の文が失敗しました：x',
   );
 });
 
@@ -424,8 +444,8 @@ test('sharedRowsText: how many, what was cut, the columns, one JSON array per ro
 });
 
 test('the panel: how many rows a read found, in both languages', () => {
-  const en = { t: (e: string) => e };
-  const fr = { t: (_e: string, f: string) => f };
+  const en = translator('en');
+  const fr = translator('fr');
   assert.equal(SHELL_COUNT_UP_TO, READ_COUNT_UP_TO, 'the panel says the core own count');
   assert.equal(readCountText(en, shown([])), 'The query found no row.');
   assert.equal(readCountText(en, shown([[1, 'a']])), '1 row found.');

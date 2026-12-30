@@ -47,6 +47,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { NUMBERS_NOT_TEXT, unattendedRequestsNote } from './outside-guard';
+import { shareFolderHint } from './agent-ui-names';
+import type { Lang } from './i18n';
 
 /**
  * cap a single read so one file can't flood the context
@@ -230,7 +232,14 @@ function canonicalize(abs: string): string {
  *   scope   : an optional shell-owned containment scope. Missing -> confine to
  *             appRoot alone, so the gate never fails open.
  */
-export function makeScopeGate(opts: { appRoot: string; scope?: ContainmentScope }): ScopeGate {
+export function makeScopeGate(opts: {
+  appRoot: string;
+  scope?: ContainmentScope;
+  /**
+   * The assistant's language: the UI names in a refusal's hint.
+   */
+  lang?: Lang;
+}): ScopeGate {
   // Canonicalize the app root AND every scope dir up front, so the comparison
   // is real-path vs real-path. Necessary because the root itself can sit under
   // a symlink (e.g. macOS /tmp -> /private/tmp, /var -> /private/var): without
@@ -313,11 +322,9 @@ export function makeScopeGate(opts: { appRoot: string; scope?: ContainmentScope 
       // "paste or attach it". Never for a write: shares are read-only.
       const shareHint =
         mode === 'read' && path.isAbsolute(cleaned)
-          ? '. To let you read it, the user can share that folder with you READ-ONLY: in the ' +
-            'assistant, Settings > Containment > Extended > "Share a folder…", then "Restart to ' +
-            'apply" - in a French conversation name them as the French UI does instead: ' +
-            'Paramètres > Confinement > Étendu > "Partager un dossier…", then "Redémarrer pour ' +
-            'appliquer". You can never change anything in a shared folder.'
+          ? '. To let you read it, the user can share that folder with you READ-ONLY: ' +
+            `${shareFolderHint(opts.lang ?? 'en')}. You can never change anything in a shared ` +
+            'folder.'
           : '';
       throw new Error(
         (grantDirs.length
@@ -966,6 +973,10 @@ export function reproShotModelOutput(output: string): ToolModelOutput {
 export function agentToolSpecs(opts: {
   appDir: string;
   scope?: ContainmentScope;
+  /**
+   * The assistant's language (makeScopeGate).
+   */
+  lang?: Lang;
   runCommand?: (command: string, args: string[], signal?: AbortSignal) => Promise<string>;
   /**
    * The web_fetch executor (web-fetch.ts, wired by main.ts). When present, a
@@ -1016,7 +1027,7 @@ export function agentToolSpecs(opts: {
   uploads?: StagedUploads;
 }): AgentToolSpec[] {
   const appRoot = path.resolve(opts.appDir);
-  const gate = makeScopeGate({ appRoot, scope: opts.scope });
+  const gate = makeScopeGate({ appRoot, scope: opts.scope, lang: opts.lang });
   const str = (v: unknown): string => (v == null ? '' : String(v));
   // The read tools also reach the user's READ-ONLY shared folders (Extended),
   // by absolute path.

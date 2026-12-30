@@ -220,6 +220,20 @@
       query = '';
     }
   }
+
+  /**
+   * The row buttons' names and tooltips.
+   */
+  const editLabel = $derived(
+    context.t(
+      'Edit the note',
+      'Modifier la note',
+      'Notiz bearbeiten',
+      'Editar la nota',
+      'メモを編集',
+    ),
+  );
+  const deleteLabel = $derived(context.t('Delete', 'Supprimer', 'Löschen', 'Eliminar', '削除'));
 </script>
 
 <div class="notes-list">
@@ -232,12 +246,26 @@
       ><line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" /></svg
     >
     <input
-      placeholder={context.t('New note title…', 'Titre de la nouvelle note…')}
-      aria-label={context.t('New note title', 'Titre de la nouvelle note')}
+      placeholder={context.t(
+        'New note title…',
+        'Titre de la nouvelle note…',
+        'Titel der neuen Notiz…',
+        'Título de la nueva nota…',
+        '新しいメモのタイトル…',
+      )}
+      aria-label={context.t(
+        'New note title',
+        'Titre de la nouvelle note',
+        'Titel der neuen Notiz',
+        'Título de la nueva nota',
+        '新しいメモのタイトル',
+      )}
       bind:value={newTitle}
     />
     {#if newTitle.trim() !== ''}
-      <button class="ui-btn primary" type="submit">{context.t('Add', 'Ajouter')}</button>
+      <button class="ui-btn primary" type="submit"
+        >{context.t('Add', 'Ajouter', 'Hinzufügen', 'Añadir', '追加')}</button
+      >
     {/if}
   </form>
 
@@ -249,8 +277,20 @@
       <input
         class="ui-input"
         type="search"
-        placeholder={context.t('Search notes…', 'Rechercher des notes…')}
-        aria-label={context.t('Search notes', 'Rechercher des notes')}
+        placeholder={context.t(
+          'Search notes…',
+          'Rechercher des notes…',
+          'Notizen durchsuchen…',
+          'Buscar notas…',
+          'メモを検索…',
+        )}
+        aria-label={context.t(
+          'Search notes',
+          'Rechercher des notes',
+          'Notizen durchsuchen',
+          'Buscar notas',
+          'メモを検索',
+        )}
         bind:value={query}
         bind:this={searchEl}
         onkeydown={(e) => e.key === 'Escape' && onSearchClose()}
@@ -263,15 +303,32 @@
       {context.t(
         'No notes yet. Add your first one above.',
         "Aucune note pour l'instant. Ajoutez la première ci-dessus.",
+        'Noch keine Notizen. Füge oben deine erste hinzu.',
+        'Aún no hay notas. Añade la primera arriba.',
+        'まだメモがありません。上で最初のメモを追加してください。',
       )}
     </p>
   {:else if visible.length === 0}
-    <p class="empty">{context.t('No note matches.', 'Aucune note ne correspond.')}</p>
+    <p class="empty">
+      {context.t(
+        'No note matches.',
+        'Aucune note ne correspond.',
+        'Keine Notiz gefunden.',
+        'Ninguna nota coincide.',
+        '一致するメモがありません。',
+      )}
+    </p>
   {:else}
     <ul
       class="rows"
       class:reordering={drag !== null}
-      aria-label={context.t('Notes list', 'Liste des notes')}
+      aria-label={context.t(
+        'Notes list',
+        'Liste des notes',
+        'Notizliste',
+        'Lista de notas',
+        'メモの一覧',
+      )}
       bind:this={rowsEl}
     >
       {#each visible as note, i (note.id)}
@@ -299,8 +356,8 @@
           <button
             class="ui-icon-btn over edit"
             type="button"
-            aria-label={context.t('Edit the note', 'Modifier la note')}
-            title={context.t('Edit the note', 'Modifier la note')}
+            aria-label={editLabel}
+            title={editLabel}
             onclick={() => onOpen(note.id)}
           >
             <svg viewBox="0 0 24 24" aria-hidden="true"
@@ -310,8 +367,8 @@
           <button
             class="ui-icon-btn over remove"
             type="button"
-            aria-label={context.t('Delete', 'Supprimer')}
-            title={context.t('Delete', 'Supprimer')}
+            aria-label={deleteLabel}
+            title={deleteLabel}
             onclick={() => onRemove(note.id)}>&times;</button
           >
         </li>

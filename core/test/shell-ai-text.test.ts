@@ -31,9 +31,10 @@ import {
   TERMINAL_AGENTS,
   terminalUnavailable,
 } from '../shell/src/ai-text.ts';
+import { translator } from '../src/i18n';
 
-const en = { t: (enLabel: string) => enLabel };
-const fr = { t: (_enLabel: string, frLabel: string) => frLabel };
+const en = translator('en');
+const fr = translator('fr');
 
 /**
  * Every provider the Provider menu offers (core model-factory.ts).

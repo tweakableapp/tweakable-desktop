@@ -149,20 +149,36 @@
     // entry becomes "Restore: Original version", the official row "Restore:
     // Official version X"). Built here since the shell knows the display label
     // + language.
-    const title = context.t('Restore: ', 'Restauration : ') + versionLabel(context, entry);
+    const label = versionLabel(context, entry);
+    const title = context.t(
+      `Restore: ${label}`,
+      `Restauration : ${label}`,
+      `Wiederherstellung: ${label}`,
+      `Restaurar: ${label}`,
+      `復元：${label}`,
+    );
     try {
       const res = await window.shell.restoreVersion(entry.oid, title);
       if (res.ok) {
-        onrestored(versionLabel(context, entry));
+        onrestored(label);
         toastOk(
           context.t(
-            `Restored "${versionLabel(context, entry)}". The app now runs that version.`,
-            `Version « ${versionLabel(context, entry)} » restaurée. L'application utilise maintenant cette version.`,
+            `Restored "${label}". The app now runs that version.`,
+            `Version « ${label} » restaurée. L'application utilise maintenant cette version.`,
+            `„${label}“ wiederhergestellt. Die App läuft jetzt mit dieser Version.`,
+            `Se restauró “${label}”. La app ahora ejecuta esa versión.`,
+            `「${label}」を復元しました。アプリは現在そのバージョンで動作しています。`,
           ),
         );
       } else {
         toastError(
-          res.error || context.t('The version could not be restored.', "La version n'a pas pu être restaurée."),
+          res.error || context.t(
+            'The version could not be restored.',
+            "La version n'a pas pu être restaurée.",
+            'Die Version konnte nicht wiederhergestellt werden.',
+            'No se pudo restaurar la versión.',
+            'バージョンを復元できませんでした。',
+          ),
         );
       }
       await loadHistory();
@@ -213,12 +229,18 @@
   {context.t(
     'Every time you apply changes, the assistant saves a version you can come back to. Restoring is safe - it brings an older version back as a new one on top, so nothing is lost.',
     "Chaque fois que vous appliquez des changements, l'assistant enregistre une version à laquelle vous pouvez revenir. Restaurer est sans risque : la version plus ancienne revient comme une nouvelle version par-dessus, rien n'est perdu.",
+    'Jedes Mal, wenn du Änderungen übernimmst, speichert der Assistent eine Version, zu der du zurückkehren kannst. Wiederherstellen ist sicher - eine ältere Version kommt als neue Version obendrauf zurück, sodass nichts verloren geht.',
+    'Cada vez que aplicas cambios, el asistente guarda una versión a la que puedes volver. Restaurar es seguro: trae una versión anterior como una nueva encima, así que no se pierde nada.',
+    '変更を適用するたびに、アシスタントは後で戻れるバージョンを保存します。復元は安全です：古いバージョンを新しいバージョンとして上に重ねて戻すため、何も失われません。',
   )}
 </p>
 <p class="a-help a-vh-tip">
   {context.t(
     'Tip: to undo one change while keeping the rest, just ask the assistant in chat instead of restoring a whole version.',
     "Astuce : pour annuler un seul changement en gardant les autres, demandez-le simplement à l'assistant dans la discussion plutôt que de restaurer toute une version.",
+    'Tipp: Um eine Änderung rückgängig zu machen und den Rest zu behalten, bitte einfach den Assistenten im Chat darum, statt eine ganze Version wiederherzustellen.',
+    'Consejo: para deshacer un cambio y conservar el resto, pídeselo al asistente en el chat en lugar de restaurar una versión entera.',
+    'ヒント：1つの変更だけを元に戻して残りを保つには、バージョン全体を復元するのではなく、チャットでアシスタントに頼んでください。',
   )}
 </p>
 
@@ -244,8 +266,8 @@
         class:on={entry.starred}
         aria-pressed={entry.starred}
         title={entry.starred
-          ? context.t('Remove bookmark', 'Retirer le favori')
-          : context.t('Bookmark this version', 'Marquer cette version')}
+          ? context.t('Remove bookmark', 'Retirer le favori', 'Lesezeichen entfernen', 'Quitar marcador', 'ブックマークを削除')
+          : context.t('Bookmark this version', 'Marquer cette version', 'Diese Version markieren', 'Marcar esta versión', 'このバージョンをブックマーク')}
         onclick={() => toggleStar(entry)}>
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <path
@@ -261,7 +283,7 @@
         {:else if renamingOid === entry.oid}
           <InlineRename
             value={versionLabel(context, entry)}
-            label={context.t('Version name', 'Nom de la version')}
+            label={context.t('Version name', 'Nom de la version', 'Versionsname', 'Nombre de la versión', 'バージョン名')}
             oncommit={(name) => renameVersion(entry.oid, name)}
             oncancel={() => (renamingOid = null)} />
         {:else}
@@ -273,13 +295,13 @@
             <button
               type="button"
               class="a-vh-title"
-              title={context.t('Double-click to rename', 'Double-cliquez pour renommer')}
+              title={context.t('Double-click to rename', 'Double-cliquez pour renommer', 'Zum Umbenennen doppelklicken', 'Haz doble clic para cambiar el nombre', 'ダブルクリックして名前を変更')}
               ondblclick={() => (renamingOid = entry.oid)}>{versionLabel(context, entry)}</button>
             <button
               type="button"
               class="a-row-act a-vh-rename"
-              aria-label={context.t('Rename', 'Renommer')}
-              title={context.t('Rename', 'Renommer')}
+              aria-label={context.t('Rename', 'Renommer', 'Umbenennen', 'Cambiar nombre', '名前を変更')}
+              title={context.t('Rename', 'Renommer', 'Umbenennen', 'Cambiar nombre', '名前を変更')}
               onclick={() => (renamingOid = entry.oid)}>
               {@render pencilIcon()}
             </button>
@@ -287,32 +309,55 @@
         {/if}
         <div class="a-vh-meta">
           {#if isCurrent}
-            <span class="a-vh-badge a-vh-current">{context.t('Current', 'Actuelle')}</span>
+            <span class="a-vh-badge a-vh-current">{context.t('Current', 'Actuelle', 'Aktuell', 'Actual', '現在')}</span>
           {/if}
           {#if isOfficial}
-            <span class="a-vh-badge a-vh-official-badge">{context.t('Official', 'Officielle')}</span>
+            <span class="a-vh-badge a-vh-official-badge">{context.t(
+              'Official',
+              'Officielle',
+              'Offiziell',
+              'Oficial',
+              '公式',
+            )}</span>
             <span
               >{isOfficialNow
-                ? context.t('Your app is this version', 'Votre application est cette version')
-                : context.t('Without your changes', 'Sans vos modifications')}</span>
+                ? context.t('Your app is this version', 'Votre application est cette version', 'Deine App läuft mit dieser Version', 'Tu app está en esta versión', 'アプリはこのバージョンです')
+                : context.t('Without your changes', 'Sans vos modifications', 'Ohne deine Änderungen', 'Sin tus cambios', '変更なし')}</span>
             <span class="a-vh-dot">-</span>
           {:else if entry.base && entry.installedVersion !== undefined}
-            <span class="a-vh-badge a-vh-base">{context.t('First install', '1re installation')}</span>
+            <span class="a-vh-badge a-vh-base">{context.t(
+              'First install',
+              '1re installation',
+              'Erstinstallation',
+              'Primera instalación',
+              '初回インストール',
+            )}</span>
             {#if entry.installedVersion}
               <span>{entry.installedVersion}</span>
               <span class="a-vh-dot">-</span>
             {/if}
           {:else if entry.base}
-            <span class="a-vh-badge a-vh-base">{context.t('Original', 'Origine')}</span>
+            <span class="a-vh-badge a-vh-base">{context.t('Original', 'Origine', 'Original', 'Original', 'オリジナル')}</span>
           {/if}
           <span>{timeAgo(context, entry.timestamp)}</span>
           {#if entry.files > 0}
             <span class="a-vh-dot">-</span>
             <span
-              >{entry.files}
-              {entry.files === 1
-                ? context.t('file changed', 'fichier modifié')
-                : context.t('files changed', 'fichiers modifiés')}</span>
+              >{entry.files === 1
+                ? context.t(
+                    `${entry.files} file changed`,
+                    `${entry.files} fichier modifié`,
+                    `${entry.files} Datei geändert`,
+                    `${entry.files} archivo cambiado`,
+                    `${entry.files}件のファイルを変更`,
+                  )
+                : context.t(
+                    `${entry.files} files changed`,
+                    `${entry.files} fichiers modifiés`,
+                    `${entry.files} Dateien geändert`,
+                    `${entry.files} archivos cambiados`,
+                    `${entry.files}件のファイルを変更`,
+                  )}</span>
           {/if}
         </div>
       </div>
@@ -324,7 +369,7 @@
           class="a-vh-act"
           onclick={() => onviewchanges(entry)}
           disabled={!diffable}>
-          {context.t('View changes', 'Voir les changements')}
+          {context.t('View changes', 'Voir les changements', 'Änderungen anzeigen', 'Ver cambios', '変更を表示')}
         </button>
       {/if}
       {#if !entry.base && !isOfficial}
@@ -337,8 +382,11 @@
           title={context.t(
             'Ask the assistant to undo only this change',
             "Demander à l'assistant d'annuler seulement ce changement",
+            'Den Assistenten bitten, nur diese Änderung rückgängig zu machen',
+            'Pedir al asistente que deshaga solo este cambio',
+            'この変更だけを元に戻すようアシスタントに依頼',
           )}>
-          {context.t('Undo just this', 'Annuler seulement ceci')}
+          {context.t('Undo just this', 'Annuler seulement ceci', 'Nur dies rückgängig machen', 'Deshacer solo esto', 'これだけ元に戻す')}
         </button>
       {/if}
       {#if !isCurrent && !isOfficialNow}
@@ -349,13 +397,13 @@
               class="a-btn"
               disabled={historyBusy}
               onclick={() => void doRestore(entry)}>
-              {context.t('Restore', 'Restaurer')}
+              {context.t('Restore', 'Restaurer', 'Wiederherstellen', 'Restaurar', '復元')}
             </button>
             <button
               type="button"
               class="a-vh-act"
               onclick={() => (confirmRestoreOid = null)}>
-              {context.t('Cancel', 'Annuler')}
+              {context.t('Cancel', 'Annuler', 'Abbrechen', 'Cancelar', 'キャンセル')}
             </button>
           </span>
         {:else}
@@ -364,7 +412,7 @@
             class="a-vh-act a-vh-restore"
             disabled={historyBusy}
             onclick={() => (confirmRestoreOid = entry.oid)}>
-            {context.t('Restore this version', 'Restaurer cette version')}
+            {context.t('Restore this version', 'Restaurer cette version', 'Diese Version wiederherstellen', 'Restaurar esta versión', 'このバージョンを復元')}
           </button>
         {/if}
       {/if}
@@ -375,11 +423,17 @@
           {context.t(
             `This restarts your app as version ${entry.official} is published, without your changes. It is safe: your changes stay in the list, so you can bring them back. Your data (saved content) is not changed.`,
             `Cela redémarre votre application telle que la version ${entry.official} est publiée, sans vos modifications. Sans risque : vos modifications restent dans la liste, vous pourrez les retrouver. Vos données (contenu enregistré) ne sont pas modifiées.`,
+            `Das startet deine App mit Version ${entry.official} neu, so wie sie veröffentlicht wurde, ohne deine Änderungen. Es ist sicher: Deine Änderungen bleiben in der Liste, sodass du sie zurückholen kannst. Deine Daten (gespeicherte Inhalte) werden nicht verändert.`,
+            `Esto reinicia tu app con la versión ${entry.official} tal como se publicó, sin tus cambios. Es seguro: tus cambios se quedan en la lista, así que puedes recuperarlos. Tus datos (el contenido guardado) no cambian.`,
+            `公開されているバージョン${entry.official}で、変更なしでアプリを再起動します。安全です：変更は一覧に残るので、元に戻せます。データ（保存した内容）は変更されません。`,
           )}
         {:else}
           {context.t(
             'This restarts your app with this older version. It is safe: the current version stays in the list, so you can come back to it. Your data (saved content) is not changed.',
             "Cela redémarre votre application avec cette version plus ancienne. Sans risque : la version actuelle reste dans la liste, vous pourrez y revenir. Vos données (contenu enregistré) ne sont pas modifiées.",
+            'Das startet deine App mit dieser älteren Version neu. Es ist sicher: Die aktuelle Version bleibt in der Liste, sodass du zu ihr zurückkehren kannst. Deine Daten (gespeicherte Inhalte) werden nicht verändert.',
+            'Esto reinicia tu app con esta versión anterior. Es seguro: la versión actual se queda en la lista, así que puedes volver a ella. Tus datos (el contenido guardado) no cambian.',
+            'この古いバージョンでアプリを再起動します。安全です：現在のバージョンは一覧に残るので、いつでも戻れます。データ（保存した内容）は変更されません。',
           )}
         {/if}
       </p>
@@ -388,12 +442,15 @@
 {/snippet}
 
 {#if historyLoading && historyEntries.length === 0 && !historyBase}
-  <p class="a-empty">{context.t('Loading history...', "Chargement de l'historique...")}</p>
+  <p class="a-empty">{context.t('Loading history...', "Chargement de l'historique...", 'Verlauf wird geladen...', 'Cargando el historial...', '履歴を読み込んでいます...')}</p>
 {:else if historyEntries.length === 0 && !historyBase}
   <p class="a-empty">
     {context.t(
       'No versions yet. Ask the assistant to change something, then apply it - the version will show up here.',
       "Aucune version pour l'instant. Demandez un changement à l'assistant puis appliquez-le : la version apparaîtra ici.",
+      'Noch keine Versionen. Bitte den Assistenten, etwas zu ändern, und übernimm es dann - die Version erscheint hier.',
+      'Aún no hay versiones. Pide al asistente que cambie algo y luego aplícalo - la versión aparecerá aquí.',
+      'まだバージョンがありません。アシスタントに何かの変更を依頼して適用すると、そのバージョンがここに表示されます。',
     )}
   </p>
 {:else}
@@ -409,8 +466,8 @@
           disabled={historyLoadingMore}
           onclick={loadMoreHistory}>
           {historyLoadingMore
-            ? context.t('Loading...', 'Chargement...')
-            : context.t('Load older versions', 'Charger les versions plus anciennes')}
+            ? context.t('Loading...', 'Chargement...', 'Wird geladen...', 'Cargando...', '読み込んでいます...')
+            : context.t('Load older versions', 'Charger les versions plus anciennes', 'Ältere Versionen laden', 'Cargar versiones anteriores', '古いバージョンを読み込む')}
         </button>
       </li>
     {/if}

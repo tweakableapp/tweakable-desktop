@@ -26,6 +26,9 @@ import {
   writeGrokChannel,
 } from '../src/grok-updates.ts';
 import { GROK_VERSION } from '../src/grok.ts';
+import { translator } from '../src/i18n.ts';
+
+const en = translator('en');
 
 const DAY = 24 * 60 * 60 * 1000;
 const T0 = Date.parse('2026-12-01T00:00:00Z');
@@ -96,19 +99,22 @@ const answering = (status: number, body: string) =>
   (async () => new Response(body, { status })) as unknown as typeof fetch;
 
 test('fetchGrokPointer: one plain version line, anything else is an error', async () => {
-  assert.equal(await fetchGrokPointer(answering(200, '1.0.97\n')), '1.0.97');
-  await assert.rejects(fetchGrokPointer(answering(404, '')), /x\.ai answered 404/);
-  await assert.rejects(fetchGrokPointer(answering(200, '<html>')), /does not name a version/);
-  await assert.rejects(fetchGrokPointer(answering(200, '1.0.98-alpha')), /does not name a version/);
+  assert.equal(await fetchGrokPointer(en, answering(200, '1.0.97\n')), '1.0.97');
+  await assert.rejects(fetchGrokPointer(en, answering(404, '')), /x\.ai answered 404/);
+  await assert.rejects(fetchGrokPointer(en, answering(200, '<html>')), /does not name a version/);
+  await assert.rejects(
+    fetchGrokPointer(en, answering(200, '1.0.98-alpha')),
+    /does not name a version/,
+  );
 });
 
 test('checkGrokChannel: reads the pointer, records it, answers the soaked version or the pin', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'grok-channel-'));
   try {
-    assert.equal(await checkGrokChannel(dir, answering(200, '1.0.99'), T0), GROK_VERSION);
+    assert.equal(await checkGrokChannel(dir, en, answering(200, '1.0.99'), T0), GROK_VERSION);
     assert.equal(readGrokChannel(dir).seen, '1.0.99');
-    assert.equal(await checkGrokChannel(dir, answering(200, '1.0.99'), T0 + 8 * DAY), '1.0.99');
-    await assert.rejects(checkGrokChannel(dir, answering(500, ''), T0 + 9 * DAY));
+    assert.equal(await checkGrokChannel(dir, en, answering(200, '1.0.99'), T0 + 8 * DAY), '1.0.99');
+    await assert.rejects(checkGrokChannel(dir, en, answering(500, ''), T0 + 9 * DAY));
     assert.equal(readGrokChannel(dir).soaked, '1.0.99', 'a failed read changes nothing');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

@@ -2,7 +2,7 @@
 // context.ts - the app backend's (server-side) Context: one object PASSED AS
 // THE FIRST ARGUMENT to every db-touching function, carrying
 //   - the request's language, so server-side messages localize via
-//     `context.t(en, fr)`, and
+//     `context.t(en, fr, de, es, ja)`, and
 //   - the transaction's connection while inside runInTransaction()
 //     (dbUtils.ts).
 //
@@ -12,8 +12,7 @@
 //==============================================================================
 
 import type { DatabaseSync } from 'node:sqlite';
-
-export type Lang = 'en' | 'fr';
+import { type Lang, normalizeLang, translate } from '../common/i18n';
 
 export class ContextServer {
   #lang: Lang;
@@ -31,10 +30,11 @@ export class ContextServer {
 
   /**
    * A basic context (no transaction) in the given language (the endpoint reads
-   * it from the request), English by default.
+   * it from the request), English by default (or when the app does not have
+   * that language).
    */
   static createBasic(lang?: string | null): ContextServer {
-    return new ContextServer(lang === 'fr' ? 'fr' : 'en');
+    return new ContextServer(normalizeLang(lang));
   }
 
   /**
@@ -55,10 +55,11 @@ export class ContextServer {
   }
 
   /**
-   * Inline translation, English first then French - the same `context.t(en,
-   * fr)` the client Context exposes, so server-thrown messages localize too.
+   * Inline translation, one text per language - the same `context.t(en, fr,
+   * de, es, ja)` the client Context exposes, so server-thrown messages
+   * localize too (common/i18n.ts).
    */
-  t(enLabel: string, frLabel: string): string {
-    return this.#lang === 'fr' ? frLabel : enLabel;
+  t(enLabel: string, frLabel: string, deLabel: string, esLabel: string, jaLabel: string): string {
+    return translate(this.#lang, enLabel, frLabel, deLabel, esLabel, jaLabel);
   }
 }

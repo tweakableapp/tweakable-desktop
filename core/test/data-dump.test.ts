@@ -26,6 +26,9 @@ import {
   writeDataDump,
 } from '../src/data-dump.ts';
 import { test, fs, path, os, CAN_SYMLINK } from './helpers.ts';
+import { translator } from '../src/i18n.ts';
+
+const en = translator('en');
 
 function tmpDir(t: { after: (fn: () => void) => void }): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tw-datadump-'));
@@ -183,6 +186,7 @@ async function dumpFixture(t: { after: (fn: () => void) => void }) {
   buildFixture(db);
   const out = path.join(dir, 'tweakable-data');
   const meta = await writeDataDump(db, out, {
+    context: en,
     appVersion: '1.2.3',
     appliedCommit: 'abc123',
     machine: 'test-machine',
@@ -195,14 +199,14 @@ async function dumpFixture(t: { after: (fn: () => void) => void }) {
 test('an app with no data.db: nothing is written, null is returned', async (t) => {
   const dir = tmpDir(t);
   const out = path.join(dir, 'tweakable-data');
-  assert.equal(await writeDataDump(path.join(dir, 'data.db'), out), null);
+  assert.equal(await writeDataDump(path.join(dir, 'data.db'), out, { context: en }), null);
   assert.equal(fs.existsSync(out), false);
 });
 
 test('round trip: every value, rowid, counter, pragma and schema object comes back exactly', async (t) => {
   const { dir, db, out, meta } = await dumpFixture(t);
   const restored = path.join(dir, 'restored.db');
-  const result = await restoreDataDump(out, restored);
+  const result = await restoreDataDump(out, restored, en);
   assert.deepEqual(contentOf(restored), contentOf(db));
   assert.deepEqual(schemaOf(restored), schemaOf(db));
   assert.deepEqual(pragmasOf(restored), pragmasOf(db));
@@ -261,9 +265,10 @@ test('round trip: every value, rowid, counter, pragma and schema object comes ba
 test('a second dump of the restored database gives the same bytes (stable diffs)', async (t) => {
   const { dir, out, meta } = await dumpFixture(t);
   const restored = path.join(dir, 'restored.db');
-  await restoreDataDump(out, restored);
+  await restoreDataDump(out, restored, en);
   const out2 = path.join(dir, 'tweakable-data-2');
   const meta2 = await writeDataDump(restored, out2, {
+    context: en,
     appVersion: '1.2.3',
     appliedCommit: 'abc123',
     machine: 'test-machine',
@@ -275,7 +280,7 @@ test('a second dump of the restored database gives the same bytes (stable diffs)
 
 test('the files: readable, one row per line in key order, meta.json filled', async (t) => {
   const { out, meta } = await dumpFixture(t);
-  assert.deepEqual(meta, readDataDumpMeta(out));
+  assert.deepEqual(meta, readDataDumpMeta(out, en));
   assert.equal(meta.format, DATA_DUMP_FORMAT);
   assert.equal(meta.lastMigrationId, 2);
   assert.equal(meta.appVersion, '1.2.3');
@@ -359,14 +364,14 @@ test('a big table is split into parts below the size limit, and still restores',
     for (let i = 0; i < 300; i++) ins.run(`item ${i} `.padEnd(100, 'x'));
   });
   const out = path.join(dir, 'tweakable-data');
-  const meta = await writeDataDump(db, out, { maxFileBytes: 4096 });
+  const meta = await writeDataDump(db, out, { context: en, maxFileBytes: 4096 });
   const items = meta!.tables.find((x) => x.name === 'items')!;
   assert.ok(items.parts > 5, `parts = ${items.parts}`);
-  for (const rel of tableFiles('items', items.parts))
+  for (const rel of tableFiles('items', items.parts, en))
     assert.ok(fs.statSync(path.join(out, rel)).size <= 4096, rel);
   assert.ok(fs.existsSync(path.join(out, 'tables/items.2.sql')));
   const restored = path.join(dir, 'restored.db');
-  await restoreDataDump(out, restored);
+  await restoreDataDump(out, restored, en);
   assert.deepEqual(contentOf(restored), contentOf(db));
 });
 
@@ -374,7 +379,7 @@ test('a new dump replaces the folder: a dropped table leaves no stale file', asy
   const { db, out } = await dumpFixture(t);
   assert.ok(fs.existsSync(path.join(out, 'tables/plain.sql')));
   withDb(db, (d) => d.exec('DROP TABLE plain'));
-  await writeDataDump(db, out);
+  await writeDataDump(db, out, { context: en });
   assert.equal(fs.existsSync(path.join(out, 'tables/plain.sql')), false);
   assert.deepEqual(
     fs.readdirSync(path.dirname(out)).filter((n) => n.includes('.tmp-')),
@@ -390,12 +395,14 @@ test('app-prefs.json travels as is, and must be JSON on restore', async (t) => {
   const prefs = path.join(dir, 'app-prefs.json');
   fs.writeFileSync(prefs, '{"theme":"dark","lang":"fr"}\n');
   const out = path.join(dir, 'tweakable-data');
-  const meta = await writeDataDump(db, out, { appPrefsPath: prefs });
+  const meta = await writeDataDump(db, out, { context: en, appPrefsPath: prefs });
   assert.equal(meta!.appPrefs, true);
-  const r = await restoreDataDump(out, path.join(dir, 'r1.db'));
+  const r = await restoreDataDump(out, path.join(dir, 'r1.db'), en);
   assert.equal(r.appPrefs?.toString('utf8'), '{"theme":"dark","lang":"fr"}\n');
   fs.writeFileSync(path.join(out, 'app-prefs.json'), '{not json');
-  await assert.rejects(restoreDataDump(out, path.join(dir, 'r2.db')), { code: 'bad-file' });
+  await assert.rejects(restoreDataDump(out, path.join(dir, 'r2.db'), en), {
+    code: 'bad-file',
+  });
   assert.equal(fs.existsSync(path.join(dir, 'r2.db')), false);
 });
 
@@ -403,7 +410,7 @@ test('a virtual table (FTS) is refused, and the previous dump stays untouched', 
   const { db, out } = await dumpFixture(t);
   const before = readDir(out);
   withDb(db, (d) => d.exec('CREATE VIRTUAL TABLE search USING fts5(body)'));
-  await assert.rejects(writeDataDump(db, out), (err: unknown) => {
+  await assert.rejects(writeDataDump(db, out, { context: en }), (err: unknown) => {
     assert.ok(err instanceof DataDumpError);
     assert.equal(err.code, 'virtual-table');
     assert.match(err.message, /"search"/);
@@ -417,7 +424,7 @@ test('a Git checkout with CRLF line endings restores the same data, with the sam
   for (const [rel, content] of Object.entries(readDir(out)))
     fs.writeFileSync(path.join(out, rel), content.replaceAll('\n', '\r\n'));
   const restored = path.join(dir, 'restored.db');
-  const r = await restoreDataDump(out, restored);
+  const r = await restoreDataDump(out, restored, en);
   assert.equal(r.hash, meta.hash);
   assert.deepEqual(contentOf(restored), contentOf(db));
 });
@@ -435,17 +442,19 @@ test('foreign keys: violations the original had are kept, new ones are refused',
     `),
   );
   const out = path.join(dir, 'tweakable-data');
-  const meta = await writeDataDump(db, out);
+  const meta = await writeDataDump(db, out, { context: en });
   assert.equal(meta!.foreignKeyViolations, 1);
-  await restoreDataDump(out, path.join(dir, 'ok.db')); // faithful: the one violation it had
+  await restoreDataDump(out, path.join(dir, 'ok.db'), en); // faithful: the one violation it had
 
   // A hand-edited dump that drops parent 2 (row count adjusted) now breaks a
   // reference: refused.
   fs.writeFileSync(path.join(out, 'tables/p.sql'), 'INSERT INTO "p"("id") VALUES(1);\n');
-  const m = readDataDumpMeta(out);
+  const m = readDataDumpMeta(out, en);
   m.tables.find((x) => x.name === 'p')!.rows = 1;
   fs.writeFileSync(path.join(out, 'meta.json'), JSON.stringify(m));
-  await assert.rejects(restoreDataDump(out, path.join(dir, 'bad.db')), { code: 'foreign-key' });
+  await assert.rejects(restoreDataDump(out, path.join(dir, 'bad.db'), en), {
+    code: 'foreign-key',
+  });
   assert.equal(fs.existsSync(path.join(dir, 'bad.db')), false);
 });
 
@@ -533,7 +542,7 @@ test('untrusted input: anything but a plain row or a single CREATE is refused, n
     const { dir, out } = await dumpFixture(t);
     tamper(out);
     const dest = path.join(dir, 'restored.db');
-    await assert.rejects(restoreDataDump(out, dest), { code }, label);
+    await assert.rejects(restoreDataDump(out, dest, en), { code }, label);
     assert.equal(fs.existsSync(dest), false, `${label}: no partial database`);
     assert.equal(fs.existsSync('/tmp/x.db'), false, `${label}: nothing written outside`);
   }
@@ -543,7 +552,9 @@ test('the destination must be a fresh path', async (t) => {
   const { dir, out } = await dumpFixture(t);
   const dest = path.join(dir, 'exists.db');
   fs.writeFileSync(dest, 'keep me');
-  await assert.rejects(restoreDataDump(out, dest), { code: 'destination-exists' });
+  await assert.rejects(restoreDataDump(out, dest, en), {
+    code: 'destination-exists',
+  });
   assert.equal(fs.readFileSync(dest, 'utf8'), 'keep me');
 });
 
@@ -554,33 +565,35 @@ test('a symlinked data file is refused', { skip: !CAN_SYMLINK }, async (t) => {
   const f = path.join(out, 'tables/plain.sql');
   fs.rmSync(f);
   fs.symlinkSync(secret, f);
-  await assert.rejects(restoreDataDump(out, path.join(dir, 'r.db')), { code: 'bad-file' });
+  await assert.rejects(restoreDataDump(out, path.join(dir, 'r.db'), en), {
+    code: 'bad-file',
+  });
 });
 
 test('hashDataDump changes with the data, not with meta.json', async (t) => {
   const { out, meta } = await dumpFixture(t);
-  const m = readDataDumpMeta(out);
+  const m = readDataDumpMeta(out, en);
   fs.writeFileSync(path.join(out, 'meta.json'), JSON.stringify({ ...m, machine: 'other' }));
-  assert.equal(hashDataDump(out, m), meta.hash);
+  assert.equal(hashDataDump(out, m, en), meta.hash);
   fs.appendFileSync(
     path.join(out, 'tables/plain.sql'),
     `INSERT INTO "plain"("rowid","v") VALUES(10,'x');\n`,
   );
-  assert.notEqual(hashDataDump(out, m), meta.hash);
+  assert.notEqual(hashDataDump(out, m, en), meta.hash);
 });
 
 test('tableFileBase: safe on every file system, never two tables on one file', () => {
-  assert.equal(tableFileBase('notes'), 'notes');
-  assert.equal(tableFileBase('note_tags-2'), 'note_tags-2');
-  assert.equal(tableFileBase('a.b/c\\d'), 'a%2Eb%2Fc%5Cd');
-  assert.equal(tableFileBase('100%'), '100%25');
-  assert.equal(tableFileBase('été'), '%C3%A9t%C3%A9');
-  assert.equal(tableFileBase('nul'), '%6Eul');
-  assert.equal(tableFileBase('COM1'), '%43OM1');
-  assert.equal(tableFileBase('console'), 'console');
-  assert.notEqual(tableFileBase('nul'), tableFileBase('%6Eul'));
-  assert.throws(() => tableFileBase('x'.repeat(200)), { code: 'name-too-long' });
-  assert.deepEqual(tableFiles('notes', 3), [
+  assert.equal(tableFileBase('notes', en), 'notes');
+  assert.equal(tableFileBase('note_tags-2', en), 'note_tags-2');
+  assert.equal(tableFileBase('a.b/c\\d', en), 'a%2Eb%2Fc%5Cd');
+  assert.equal(tableFileBase('100%', en), '100%25');
+  assert.equal(tableFileBase('été', en), '%C3%A9t%C3%A9');
+  assert.equal(tableFileBase('nul', en), '%6Eul');
+  assert.equal(tableFileBase('COM1', en), '%43OM1');
+  assert.equal(tableFileBase('console', en), 'console');
+  assert.notEqual(tableFileBase('nul', en), tableFileBase('%6Eul', en));
+  assert.throws(() => tableFileBase('x'.repeat(200), en), { code: 'name-too-long' });
+  assert.deepEqual(tableFiles('notes', 3, en), [
     'tables/notes.sql',
     'tables/notes.2.sql',
     'tables/notes.3.sql',
@@ -645,7 +658,7 @@ test('line breaks: 10,000 of them in one text, one line each, format 2, restored
     'no break at all',
   ]);
   const out = path.join(dir, 'tweakable-data');
-  const meta = await writeDataDump(db, out);
+  const meta = await writeDataDump(db, out, { context: en });
   assert.ok(meta);
   assert.equal(meta.format, DATA_DUMP_FORMAT);
   assert.equal(DATA_DUMP_FORMAT, 2);
@@ -676,7 +689,7 @@ test('line breaks: 10,000 of them in one text, one line each, format 2, restored
     );
   });
   const restored = path.join(dir, 'restored.db');
-  await restoreDataDump(out, restored);
+  await restoreDataDump(out, restored, en);
   assert.deepEqual(contentOf(restored), contentOf(db));
 });
 
@@ -692,9 +705,9 @@ test('a value of several MB (an email body, an attachment) is written and read w
     );
   });
   const out = path.join(dir, 'tweakable-data');
-  assert.ok(await writeDataDump(db, out));
+  assert.ok(await writeDataDump(db, out, { context: en }));
   const restored = path.join(dir, 'restored.db');
-  await restoreDataDump(out, restored);
+  await restoreDataDump(out, restored, en);
   assert.deepEqual(contentOf(restored), contentOf(db));
 });
 
@@ -702,7 +715,9 @@ test('a dump without any line break stays format 1 (an older core still reads it
   const dir = tmpDir(t);
   const db = path.join(dir, 'data.db');
   textsDb(db, ['one', null, "it's"]);
-  const meta = await writeDataDump(db, path.join(dir, 'tweakable-data'));
+  const meta = await writeDataDump(db, path.join(dir, 'tweakable-data'), {
+    context: en,
+  });
   assert.equal(meta?.format, 1);
 });
 
@@ -712,7 +727,7 @@ test('a format-1 dump joining 1,500 lines (deeper than SQLite allows) still rest
   const body = Array.from({ length: 1_501 }, (_, i) => `l${i}`).join('\n');
   textsDb(db, [body, 'x\ny']);
   const out = path.join(dir, 'tweakable-data');
-  const meta = await writeDataDump(db, out);
+  const meta = await writeDataDump(db, out, { context: en });
   assert.ok(meta);
   // Rewrite the table file the way a format-1 core wrote it:
   // '..'||char(10)||'..'.
@@ -727,10 +742,10 @@ test('a format-1 dump joining 1,500 lines (deeper than SQLite allows) still rest
   });
   const m = JSON.parse(fs.readFileSync(path.join(out, 'meta.json'), 'utf8'));
   m.format = 1;
-  m.hash = hashDataDump(out, m);
+  m.hash = hashDataDump(out, m, en);
   fs.writeFileSync(path.join(out, 'meta.json'), JSON.stringify(m, null, 2));
   const restored = path.join(dir, 'restored.db');
-  await restoreDataDump(out, restored);
+  await restoreDataDump(out, restored, en);
   assert.deepEqual(contentOf(restored), contentOf(db));
 });
 
@@ -765,6 +780,7 @@ test('skipTables: the structure is kept, the rows are not, and a restore brings 
   const out = path.join(dir, 'tweakable-data');
   // Any case; a name that is no table is ignored.
   const meta = await writeDataDump(db, out, {
+    context: en,
     skipTables: ['Messages', 'attachments', 'FOLDERS', 'nope'],
   });
   assert.ok(meta);
@@ -779,10 +795,10 @@ test('skipTables: the structure is kept, the rows are not, and a restore brings 
   assert.ok(
     schema.includes('CREATE TABLE messages') && schema.includes('CREATE INDEX idx_messages_folder'),
   );
-  assert.deepEqual(readDataDumpMeta(out), meta);
+  assert.deepEqual(readDataDumpMeta(out, en), meta);
 
   const restored = path.join(dir, 'restored.db');
-  await restoreDataDump(out, restored);
+  await restoreDataDump(out, restored, en);
   const count = (table: string): number => {
     let n = -1;
     withDb(restored, (d) => {
@@ -805,7 +821,7 @@ test('skipTables refused: a kept table referring to a skipped one, or the tables
   mailDb(db);
   const out = path.join(dir, 'tweakable-data');
   await assert.rejects(
-    writeDataDump(db, out, { skipTables: ['folders'] }),
+    writeDataDump(db, out, { context: en, skipTables: ['folders'] }),
     (e: unknown) =>
       e instanceof DataDumpError &&
       e.code === 'unsupported-skip' &&
@@ -814,17 +830,20 @@ test('skipTables refused: a kept table referring to a skipped one, or the tables
   assert.equal(fs.existsSync(out), false, 'nothing written');
   for (const name of ['_migrations', 'SQLITE_SEQUENCE'])
     await assert.rejects(
-      writeDataDump(db, out, { skipTables: [name] }),
+      writeDataDump(db, out, { context: en, skipTables: [name] }),
       (e: unknown) => e instanceof DataDumpError && e.code === 'unsupported-skip',
     );
   // A skipped table that claims rows is a bad meta.json.
-  const ok = await writeDataDump(db, out, { skipTables: ['attachments'] });
+  const ok = await writeDataDump(db, out, {
+    context: en,
+    skipTables: ['attachments'],
+  });
   assert.ok(ok);
   const m = JSON.parse(fs.readFileSync(path.join(out, 'meta.json'), 'utf8'));
   m.tables.find((x: { name: string }) => x.name === 'attachments').rows = 1;
   fs.writeFileSync(path.join(out, 'meta.json'), JSON.stringify(m));
   assert.throws(
-    () => readDataDumpMeta(out),
+    () => readDataDumpMeta(out, en),
     (e: unknown) => e instanceof DataDumpError && e.code === 'bad-meta',
   );
 });
@@ -842,21 +861,51 @@ test('oneLineText: unchanged without a break, the marker the text lacks, decodes
 });
 
 test('schemaStatementProblem: one CREATE of the right type, trigger bodies understood', () => {
-  assert.equal(schemaStatementProblem('table', 'CREATE TABLE t (a, "attach" TEXT);'), null);
-  assert.equal(schemaStatementProblem('index', 'CREATE UNIQUE INDEX i ON t(a);'), null);
+  assert.equal(schemaStatementProblem('table', 'CREATE TABLE t (a, "attach" TEXT);', en), null);
+  assert.equal(schemaStatementProblem('index', 'CREATE UNIQUE INDEX i ON t(a);', en), null);
   assert.equal(
     schemaStatementProblem(
       'trigger',
       `CREATE TRIGGER g AFTER UPDATE ON t BEGIN UPDATE t SET a = CASE WHEN NEW.end > 0 THEN 1 ELSE 2 END; DELETE FROM t WHERE a = ';'; END;`,
+      en,
     ),
     null,
   );
-  assert.match(schemaStatementProblem('table', 'CREATE INDEX i ON t(a);')!, /not a CREATE TABLE/);
   assert.match(
-    schemaStatementProblem('table', 'CREATE TABLE t(a); CREATE TABLE u(b);')!,
+    schemaStatementProblem('table', 'CREATE INDEX i ON t(a);', en)!,
+    /not a CREATE TABLE/,
+  );
+  assert.match(
+    schemaStatementProblem('table', 'CREATE TABLE t(a); CREATE TABLE u(b);', en)!,
     /more than one/,
   );
-  assert.match(schemaStatementProblem('view', 'CREATE VIEW v AS SELECT 1; PRAGMA x;')!, /PRAGMA/);
-  assert.match(schemaStatementProblem('table', "CREATE TABLE t(a DEFAULT 'x);")!, /cannot be read/);
-  assert.match(schemaStatementProblem('table', 'CREATE TABLE t(a)')!, /does not end/);
+  assert.match(
+    schemaStatementProblem('view', 'CREATE VIEW v AS SELECT 1; PRAGMA x;', en)!,
+    /PRAGMA/,
+  );
+  assert.match(
+    schemaStatementProblem('table', "CREATE TABLE t(a DEFAULT 'x);", en)!,
+    /cannot be read/,
+  );
+  assert.match(schemaStatementProblem('table', 'CREATE TABLE t(a)', en)!, /does not end/);
+});
+
+test('the errors the user reads follow the given language', (t) => {
+  const fr = translator('fr');
+  assert.throws(
+    () => tableFileBase('x'.repeat(200), fr),
+    (err: unknown) =>
+      err instanceof DataDumpError &&
+      err.code === 'name-too-long' &&
+      /^Le nom de table « x+ » est trop long/.test(err.message),
+  );
+  assert.equal(
+    schemaStatementProblem('table', 'CREATE TABLE a (x); CREATE TABLE b (y);', translator('ja')),
+    '複数の文が含まれています',
+  );
+  const empty = tmpDir(t);
+  assert.throws(
+    () => readDataDumpMeta(empty, translator('es')),
+    /^DataDumpError: Falta el archivo de datos meta\.json\.$/,
+  );
 });

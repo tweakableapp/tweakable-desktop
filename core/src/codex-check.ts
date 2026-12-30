@@ -27,12 +27,15 @@ import { tomlString } from './agent-cli';
 import {
   CHECK_PROMPT,
   CHECK_REPLY,
+  commandExitedWithCode,
   judgeCheck,
   runCheckProcess,
+  sandboxNotPrepared,
   startFakeApi,
   type CheckLaunch,
   type CheckResult,
 } from './agent-check';
+import { namesList, type Translate } from './i18n';
 
 /**
  * The fake provider's id + model name, and the env var holding its dummy key.
@@ -163,31 +166,76 @@ export function parseCodexFeatures(output: string): Map<string, CodexFeature> {
 
 /**
  * Pure, for the tests: every feature we turn off is still listed, not removed,
- * and off.
+ * and off (a failure worded by `tr`).
  */
 export function judgeOffFeatures(
   run: { code: number | null; output: string },
+  tr: Translate,
   off: readonly string[] = CODEX_OFF_FEATURES,
 ): CheckResult {
   const tail = run.output.trim().split('\n').slice(-3).join(' | ').slice(0, 400);
   if (run.code !== 0) {
-    return { ok: false, detail: `\`features list\` exited with code ${run.code}: ${tail}` };
+    return { ok: false, detail: commandExitedWithCode(tr, 'features list', run.code, tail) };
   }
   const features = parseCodexFeatures(run.output);
   if (features.size === 0) {
-    return { ok: false, detail: `\`features list\` printed no feature: ${tail}` };
+    return {
+      ok: false,
+      detail: tr.t(
+        `\`features list\` printed no feature: ${tail}`,
+        `\`features list\` n’a affiché aucune fonctionnalité : ${tail}`,
+        `\`features list\` hat keine Funktion ausgegeben: ${tail}`,
+        `\`features list\` no mostró ninguna función: ${tail}`,
+        `\`features list\`に機能が1つも表示されませんでした：${tail}`,
+      ),
+    };
   }
   const problems: string[] = [];
   for (const name of off) {
     const f = features.get(name);
-    if (!f) problems.push(`${name} is no longer listed`);
-    else if (f.stage === 'removed') problems.push(`${name} is removed`);
-    else if (f.enabled) problems.push(`${name} stays on`);
+    if (!f) {
+      problems.push(
+        tr.t(
+          `${name} is no longer listed`,
+          `${name} n’est plus listé`,
+          `${name} wird nicht mehr aufgelistet`,
+          `${name} ya no aparece en la lista`,
+          `${name}が一覧に表示されなくなりました`,
+        ),
+      );
+    } else if (f.stage === 'removed') {
+      problems.push(
+        tr.t(
+          `${name} is removed`,
+          `${name} a été supprimé`,
+          `${name} wurde entfernt`,
+          `${name} se eliminó`,
+          `${name}は削除されています`,
+        ),
+      );
+    } else if (f.enabled) {
+      problems.push(
+        tr.t(
+          `${name} stays on`,
+          `${name} reste activé`,
+          `${name} bleibt eingeschaltet`,
+          `${name} sigue activado`,
+          `${name}が有効のままです`,
+        ),
+      );
+    }
   }
   if (problems.length === 0) return { ok: true, detail: 'every feature we turn off is off' };
+  const list = namesList(problems);
   return {
     ok: false,
-    detail: `a feature switch we pass no longer works: ${problems.join(', ')} (features.<name>=false)`,
+    detail: tr.t(
+      `a feature switch we pass no longer works: ${list.comma} (features.<name>=false)`,
+      `un interrupteur de fonctionnalité que nous transmettons ne fonctionne plus : ${list.comma} (features.<name>=false)`,
+      `ein Funktionsschalter, den wir übergeben, wirkt nicht mehr: ${list.comma} (features.<name>=false)`,
+      `un interruptor de función que pasamos ya no funciona: ${list.comma} (features.<name>=false)`,
+      `私たちが渡す機能スイッチが機能しなくなりました：${list.ja}（features.<name>=false）`,
+    ),
   };
 }
 
@@ -235,6 +283,10 @@ export interface CodexCheckOptions {
     apiPort: number,
   ) => CheckLaunch | Promise<CheckLaunch>;
   timeoutMs?: number;
+  /**
+   * Words a failure's detail (Settings > AI shows it).
+   */
+  tr: Translate;
 }
 
 export async function checkCodex(opts: CodexCheckOptions): Promise<CheckResult> {
@@ -250,23 +302,26 @@ export async function checkCodex(opts: CodexCheckOptions): Promise<CheckResult> 
     try {
       cmd = await opts.launch(opts.binary, args, env, api.port);
     } catch (err) {
-      return { ok: false, detail: `could not prepare the sandbox: ${String(err)}` };
+      return { ok: false, detail: sandboxNotPrepared(opts.tr, String(err)) };
     }
     let run: { code: number | null; output: string };
     try {
-      run = await runCheckProcess(cmd, opts.cwd, opts.timeoutMs ?? 90_000);
+      run = await runCheckProcess(cmd, opts.cwd, opts.timeoutMs ?? 90_000, opts.tr);
     } finally {
       cmd.cleanup?.();
     }
-    const check = judgeCheck({
-      ...run,
-      bodies: api.bodies,
-      events: opts.events(),
-      prompts: opts.prompts(),
-      instructionsMarker: opts.instructionsMarker,
-      instructionsVia: 'developer_instructions',
-      contextMarker: opts.contextMarker,
-    });
+    const check = judgeCheck(
+      {
+        ...run,
+        bodies: api.bodies,
+        events: opts.events(),
+        prompts: opts.prompts(),
+        instructionsMarker: opts.instructionsMarker,
+        instructionsVia: 'developer_instructions',
+        contextMarker: opts.contextMarker,
+      },
+      opts.tr,
+    );
     if (!check.ok) return check;
     const probeArgs = codexFeaturesProbeArgs({
       hookCommand: opts.hookCommand,
@@ -277,7 +332,7 @@ export async function checkCodex(opts: CodexCheckOptions): Promise<CheckResult> 
     try {
       probeCmd = await opts.launch(opts.binary, probeArgs, env, api.port);
     } catch (err) {
-      return { ok: false, detail: `could not prepare the sandbox: ${String(err)}` };
+      return { ok: false, detail: sandboxNotPrepared(opts.tr, String(err)) };
     }
     let probe: { code: number | null; output: string };
     try {
@@ -285,11 +340,12 @@ export async function checkCodex(opts: CodexCheckOptions): Promise<CheckResult> 
         probeCmd,
         opts.cwd,
         Math.min(opts.timeoutMs ?? PROBE_TIMEOUT_MS, PROBE_TIMEOUT_MS),
+        opts.tr,
       );
     } finally {
       probeCmd.cleanup?.();
     }
-    const features = judgeOffFeatures(probe);
+    const features = judgeOffFeatures(probe, opts.tr);
     if (!features.ok) return features;
     return {
       ok: true,

@@ -191,6 +191,19 @@
       ?.querySelector(`[data-note-id="${selectedId}"]`)
       ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   });
+
+  /**
+   * The pencil button's name and tooltip.
+   */
+  const editLabel = $derived(
+    context.t(
+      'Edit the note',
+      'Modifier la note',
+      'Notiz bearbeiten',
+      'Editar la nota',
+      'メモを編集',
+    ),
+  );
 </script>
 
 {#if notes.length === 0}
@@ -198,6 +211,9 @@
     {context.t(
       'Your notes will appear here as cards you can move around.',
       'Vos notes apparaîtront ici sous forme de cartes que vous pourrez déplacer.',
+      'Deine Notizen erscheinen hier als Karten, die du verschieben kannst.',
+      'Tus notas aparecerán aquí como tarjetas que puedes mover.',
+      'メモはここに、移動できるカードとして表示されます。',
     )}
   </p>
 {:else}
@@ -234,8 +250,8 @@
         <button
           class="card-edit"
           type="button"
-          aria-label={context.t('Edit the note', 'Modifier la note')}
-          title={context.t('Edit the note', 'Modifier la note')}
+          aria-label={editLabel}
+          title={editLabel}
           onpointerdown={(e) => e.stopPropagation()}
           ondblclick={(e) => e.stopPropagation()}
           onclick={() => onOpen(note.id)}
@@ -254,6 +270,9 @@
           title={context.t(
             'Drag to resize - double-click to fit the text',
             'Faites glisser pour redimensionner - double-cliquez pour ajuster au texte',
+            'Ziehen, um die Größe zu ändern - Doppelklick passt sie an den Text an',
+            'Arrastra para cambiar el tamaño - doble clic para ajustar al texto',
+            'ドラッグでサイズ変更、ダブルクリックでテキストに合わせる',
           )}
           onpointerdown={(e) => startResize(e, note)}
           ondblclick={(e) => (e.stopPropagation(), onResize(note.id, note.board_w, null))}

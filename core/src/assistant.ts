@@ -67,7 +67,7 @@ import {
   unknownModelText,
   isEffort,
   isProviderId,
-  AI_PRO_REQUIRED_REASON,
+  aiProRequiredReason,
   toolResultImages,
   type AiBilling,
   type AiEffort,
@@ -175,6 +175,8 @@ import {
   type AppInstructionsSource,
 } from './app-instructions';
 import { ContextServer } from './context-server';
+import { type Lang, langInfo } from './i18n';
+import { uiNamesPrompt } from './agent-ui-names';
 export { APP_INSTRUCTIONS_FILENAME, readAppInstructions, writeAppInstructions };
 
 /**
@@ -201,13 +203,25 @@ export function readBuiltInInstructions(): string {
 
 function readAgentCliInstructions(agent: { terminal: string; vendor: string }): string {
   try {
-    return withKitMinVersion(
-      agentCliInstructions(fs.readFileSync(AGENT_CLI_INSTRUCTIONS_FILE, 'utf8').trim(), agent),
-      readCoreVersion(),
+    return withUiNames(
+      withKitMinVersion(
+        agentCliInstructions(fs.readFileSync(AGENT_CLI_INSTRUCTIONS_FILE, 'utf8').trim(), agent),
+        readCoreVersion(),
+      ),
+      ContextServer.createBasic().getCurrentLang(),
     );
   } catch {
     return AGENT_CLI_FALLBACK;
   }
+}
+
+/**
+ * An agent's instructions with the UI names in the assistant's language
+ * (agent-ui-names.ts) after them, when it is not English.
+ */
+export function withUiNames(text: string, lang: Lang): string {
+  const names = uiNamesPrompt(lang);
+  return names ? `${text}\n\n${names}` : text;
 }
 
 /**
@@ -308,18 +322,19 @@ export function applyModeContext(mode: ApplyMode): string {
 }
 
 /**
- * Assemble the full system prompt for a run: the built-in contract, the current
- * apply-mode context, who the user is (their technical level, Settings >
- * Assistant), the folders the user shared (if any), then the app's own
- * AGENTS.md under a clear header so the model treats it as this app's
- * instructions.
+ * Assemble the full system prompt for a run: the built-in contract (with the
+ * UI names in the assistant's language), the current apply-mode context, who
+ * the user is (their technical level, Settings > Assistant), the folders the
+ * user shared (if any), then the app's own AGENTS.md under a clear header so
+ * the model treats it as this app's instructions.
  */
 function buildSystemPrompt(
   app: AppInstructionsSource,
   applyMode: ApplyMode,
   grants: string[],
+  lang: Lang,
 ): string {
-  const builtIn = readBuiltInInstructions();
+  const builtIn = withUiNames(readBuiltInInstructions(), lang);
   const modeCtx = applyModeContext(applyMode);
   const audience = techLevelPrompt(readConfig().assistantTechLevel);
   const appInstructions = readAppInstructionsForPrompt(app, grants, os.homedir()).text;
@@ -616,14 +631,14 @@ async function resolveModelCall(context: ContextServer, cfg: ShellConfig): Promi
   // the review summary, change titles). The authoritative check - Settings
   // only marks these choices and explains them.
   if (!aiChoiceUsable(provider, billing, aiAccess())) {
-    return { ok: false, error: AI_PRO_REQUIRED_REASON, code: 'pro-required' };
+    return { ok: false, error: aiProRequiredReason(context), code: 'pro-required' };
   }
 
   if (provider === 'anthropic') {
     // Claude Code in the terminal instead of our assistant ('claude-code'): no
     // model call of our own.
     const key = billing === 'key' ? readAiKey(context, 'anthropic') : '';
-    const r = evaluateAiReadiness({
+    const r = evaluateAiReadiness(context, {
       provider,
       billing,
       model,
@@ -647,7 +662,13 @@ async function resolveModelCall(context: ContextServer, cfg: ShellConfig): Promi
   // A key is only read once we have an endpoint (an unusable provider never
   // reaches the key check).
   const key = endpoint ? readAiKey(context, provider).trim() : '';
-  const r = evaluateAiReadiness({ provider, billing, model, hasKey: Boolean(key), endpoint });
+  const r = evaluateAiReadiness(context, {
+    provider,
+    billing,
+    model,
+    hasKey: Boolean(key),
+    endpoint,
+  });
   if (!r.ready) return { ok: false, error: r.reason, code: r.code };
   return {
     ok: true,
@@ -679,7 +700,16 @@ export async function checkAiReady(
     // the check silently doing nothing.
     return {
       ready: false,
-      reason: err instanceof Error ? err.message : 'The AI is not configured yet.',
+      reason:
+        err instanceof Error
+          ? err.message
+          : context.t(
+              'The AI is not configured yet.',
+              "L'IA n'est pas encore configurée.",
+              'Die KI ist noch nicht eingerichtet.',
+              'La IA aún no está configurada.',
+              'AIはまだ設定されていません。',
+            ),
     };
   }
 }
@@ -704,7 +734,7 @@ export async function summarizeChange(
     const cfg = readConfig();
     const call = await resolveModelCall(context, cfg);
     if (!call.ok) return null;
-    const { model: langModel, providerOptions } = await createModel({
+    const { model: langModel, providerOptions } = await createModel(context, {
       provider: call.provider,
       model: call.model,
       // Cheap one-shot: a title never needs deep reasoning.
@@ -739,7 +769,7 @@ export async function summarizeChange(
 export async function describePendingChanges(
   context: ContextServer,
   changeSummary: string,
-  lang: 'en' | 'fr',
+  lang: Lang,
 ): Promise<string | null> {
   try {
     const trimmed = String(changeSummary || '').trim();
@@ -748,7 +778,7 @@ export async function describePendingChanges(
     const cfg = readConfig();
     const call = await resolveModelCall(context, cfg);
     if (!call.ok) return null;
-    const { model: langModel, providerOptions } = await createModel({
+    const { model: langModel, providerOptions } = await createModel(context, {
       provider: call.provider,
       model: call.model,
       effort: 'low',
@@ -762,7 +792,7 @@ export async function describePendingChanges(
         'they take effect. Given a summary of the code changes, describe in 1 to 3 short sentences ' +
         'what the changes do for the user. ' +
         summaryStyle(cfg.assistantTechLevel) +
-        ` Write in ${lang === 'fr' ? 'French' : 'English'}. No preamble, no markdown, no lists - ` +
+        ` Write in ${langInfo(lang).englishName}. No preamble, no markdown, no lists - ` +
         'output only the sentences.',
       prompt: trimmed.slice(0, 6000),
       providerOptions,
@@ -1024,7 +1054,7 @@ export function startChat(
         opts.onError(call.error);
         return;
       }
-      const { model: baseModel, providerOptions } = await createModel({
+      const { model: baseModel, providerOptions } = await createModel(context, {
         provider: call.provider,
         model: call.model,
         // Reasoning effort, default 'high'. createModel maps it per provider
@@ -1075,6 +1105,7 @@ export function startChat(
         agentToolSpecs({
           appDir: opts.appDir,
           scope: opts.scope,
+          lang: context.getCurrentLang(),
           runCommand: opts.runCommand,
           webFetch: opts.webFetch,
           readAppLog: opts.readAppLog,
@@ -1144,6 +1175,7 @@ export function startChat(
           opts.appInstructions,
           opts.applyMode ?? DEFAULT_APPLY_MODE,
           opts.scope?.unconfined ? [] : (opts.scope?.grants ?? []),
+          context.getCurrentLang(),
         ),
         providerOptions,
       );
@@ -1181,7 +1213,7 @@ export function startChat(
       const stream = toUIMessageStream({
         stream: result.stream,
         tools,
-        onError: (error) => unknownModelText(error) ?? errorText(error),
+        onError: (error) => unknownModelText(context, error) ?? errorText(error),
       });
       const reader = stream.getReader();
       let steps = 0;
@@ -1218,11 +1250,11 @@ export function startChat(
         try {
           if ((await result.finishReason) === 'tool-calls') {
             const msg = context.t(
-              `I reached the limit of ${MAX_STEPS} actions for a single turn, so I stopped ` +
-                `here before finishing. Send "continue" and I'll pick up where I left off.`,
-              `J'ai atteint la limite de ${MAX_STEPS} actions pour un seul tour, je me suis ` +
-                `donc arrêté ici avant d'avoir terminé. Envoyez « continue » et je reprendrai ` +
-                `où je me suis arrêté.`,
+              `I reached the limit of ${MAX_STEPS} actions for a single turn, so I stopped here before finishing. Send "continue" and I'll pick up where I left off.`,
+              `J'ai atteint la limite de ${MAX_STEPS} actions pour un seul tour, je me suis donc arrêté ici avant d'avoir terminé. Envoyez « continue » et je reprendrai où je me suis arrêté.`,
+              `Ich habe das Limit von ${MAX_STEPS} Aktionen für einen einzelnen Durchgang erreicht und daher hier vor dem Abschluss angehalten. Sende „weiter“, und ich mache dort weiter, wo ich aufgehört habe.`,
+              `Llegué al límite de ${MAX_STEPS} acciones en un solo turno, así que me detuve aquí antes de terminar. Envía “continuar” y seguiré donde lo dejé.`,
+              `1回のターンの上限である${MAX_STEPS}回のアクションに達したため、完了する前にここで止めました。「続けて」と送信すると、続きから再開します。`,
             );
             const id = 'step-limit-notice';
             opts.onChunk({ type: 'text-start', id });
@@ -1357,6 +1389,34 @@ export function webFetchUserAgent(): string {
 }
 
 /**
+ * The model list's error when no API key is saved (Settings > AI "List
+ * models").
+ */
+function modelsNeedKeyText(context: ContextServer): string {
+  return context.t(
+    'Save an API key to load the models.',
+    'Enregistrez une clé API pour charger les modèles.',
+    'Speichere einen API-Schlüssel, um die Modelle zu laden.',
+    'Guarda una clave de API para cargar los modelos.',
+    'APIキーを保存すると、モデルが読み込まれます。',
+  );
+}
+
+/**
+ * The model list's error when the provider's server did not answer, with its
+ * own error text.
+ */
+function unreachableText(context: ContextServer, detail: string): string {
+  return context.t(
+    `Could not reach the server (${detail}).`,
+    `Impossible de joindre le serveur (${detail}).`,
+    `Der Server war nicht erreichbar (${detail}).`,
+    `No se pudo conectar con el servidor (${detail}).`,
+    `サーバーに接続できませんでした（${detail}）。`,
+  );
+}
+
+/**
  * Live model discovery for the Settings model dropdown: ask the ACTIVE
  * provider's OWN endpoint what models it serves (a call to the provider the
  * user chose, so not a third-party request).
@@ -1385,13 +1445,12 @@ export async function listModels(
   // API's order is preserved.
   if (provider === 'anthropic') {
     const call = await resolveModelCall(context, cfg);
-    if (!call.ok) return { ok: false, error: 'Save an API key to load the models.' };
+    if (!call.ok) return { ok: false, error: modelsNeedKeyText(context) };
     try {
       const models = await discoverAnthropicModels(call.baseURL, call.apiKey);
       return { ok: true, models };
     } catch (err) {
-      const msg = errorText(err);
-      return { ok: false, error: `Could not reach the server (${msg}).` };
+      return { ok: false, error: unreachableText(context, errorText(err)) };
     }
   }
 
@@ -1400,15 +1459,14 @@ export async function listModels(
   if (provider === 'google') {
     const endpoint = resolveEndpoint('google', cfg.aiBaseURL);
     const key = readAiKey(context, 'google').trim();
-    if (!endpoint || !key) return { ok: false, error: 'Save an API key to load the models.' };
+    if (!endpoint || !key) return { ok: false, error: modelsNeedKeyText(context) };
     try {
       // Only the chat models (the list also has tts / image / music / robotics
       // ... variants).
       const models = filterGeminiChatModels(await discoverGoogleModels(endpoint.baseURL, key));
       return { ok: true, models };
     } catch (err) {
-      const msg = errorText(err);
-      return { ok: false, error: `Could not reach the server (${msg}).` };
+      return { ok: false, error: unreachableText(context, errorText(err)) };
     }
   }
 
@@ -1419,10 +1477,19 @@ export async function listModels(
   // list precisely to pick one). No hardcoded fallback: the dropdown is the
   // live list or nothing.
   const endpoint = resolveEndpoint(provider, cfg.aiBaseURL);
-  if (!endpoint) return { ok: false, error: 'Set the server URL first, then try again.' };
+  if (!endpoint)
+    return {
+      ok: false,
+      error: context.t(
+        'Set the server URL first, then try again.',
+        "Indiquez d'abord l'URL du serveur, puis réessayez.",
+        'Gib zuerst die Server-URL ein und versuche es dann erneut.',
+        'Indica primero la URL del servidor y vuelve a intentarlo.',
+        '先にサーバーURLを設定してから、もう一度お試しください。',
+      ),
+    };
   const key = readAiKey(context, provider).trim();
-  if (endpoint.keyRequired && !key)
-    return { ok: false, error: 'Save an API key to load the models.' };
+  if (endpoint.keyRequired && !key) return { ok: false, error: modelsNeedKeyText(context) };
   try {
     const models = await discoverOpenAICompatibleModels(endpoint.baseURL, key);
     // OpenAI's list is noisy (embeddings/tts/image/...) -> keep only chat
@@ -1434,8 +1501,7 @@ export async function listModels(
         : refineDiscoveredModels(provider, models);
     return { ok: true, models: refined };
   } catch (err) {
-    const msg = errorText(err);
-    return { ok: false, error: `Could not reach the server (${msg}).` };
+    return { ok: false, error: unreachableText(context, errorText(err)) };
   }
 }
 
@@ -1458,11 +1524,11 @@ export async function testConnection(
       // This runs FROM Settings > AI, so the chat reason's "Open Settings > AI
       // and ..." would tell the user to go where they already are - use the
       // settings-context phrasing that points at the fields.
-      return { ok: false, error: readinessSettingsMessage(call.code) || call.error };
+      return { ok: false, error: readinessSettingsMessage(context, call.code) || call.error };
     }
     // Bounded (model-factory.ts probeModel): a busy service gives a clear "no
     // answer" instead of an endless "Testing...".
-    return await probeModel({
+    return await probeModel(context, {
       provider: call.provider,
       model: call.model,
       baseURL: call.baseURL,
@@ -1495,7 +1561,18 @@ export async function connectWithKey(
   if (!(CONNECT_KEY_PROVIDERS as readonly string[]).includes(provider)) {
     return { ok: false, error: `Not a provider this screen connects: ${provider}` };
   }
-  if (!key) return { ok: false, error: 'Paste your API key first.' };
+  if (!key) {
+    return {
+      ok: false,
+      error: context.t(
+        'Paste your API key first.',
+        "Collez d'abord votre clé API.",
+        'Füge zuerst deinen API-Schlüssel ein.',
+        'Pega primero tu clave de API.',
+        '先にAPIキーを貼り付けてください。',
+      ),
+    };
+  }
   const google = provider === 'google';
   const endpoint = google ? resolveEndpoint('google', '') : null;
   const baseURL = google ? (endpoint?.baseURL ?? '') : anthropicBase();
@@ -1509,7 +1586,7 @@ export async function connectWithKey(
     aiProvider: provider,
     aiBilling: 'key',
   }).model;
-  const probe = await probeModel({
+  const probe = await probeModel(context, {
     provider,
     model: google ? saved : await claudeModelFor(saved, baseURL, key),
     baseURL,

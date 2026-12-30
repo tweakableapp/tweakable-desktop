@@ -22,6 +22,7 @@ import {
   swapInPendingData,
 } from '../src/data-replace.ts';
 import { test, fs, path, os, CAN_SYMLINK } from './helpers.ts';
+import { translator } from '../src/i18n.ts';
 
 function tmpDir(t: { after: (fn: () => void) => void }): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tw-datareplace-'));
@@ -74,22 +75,31 @@ const INFO = {
 test('dataFilesIn / dataDbProblem / fileDataProblem: what a file carries, and whether it is usable', (t) => {
   const { root, source } = setup(t);
   assert.deepEqual(dataFilesIn(source), ['data.db', 'app-prefs.json']);
-  assert.equal(dataDbProblem(path.join(source, 'data.db')), null);
-  assert.equal(fileDataProblem(source), null);
+  assert.equal(dataDbProblem(path.join(source, 'data.db'), translator('en')), null);
+  assert.equal(fileDataProblem(source, translator('en')), null);
 
   const empty = path.join(root, 'empty');
   fs.mkdirSync(empty);
   assert.deepEqual(dataFilesIn(empty), []);
-  assert.match(fileDataProblem(empty)!, /no data/);
+  assert.match(fileDataProblem(empty, translator('en'))!, /no data/);
 
   fs.writeFileSync(path.join(source, 'data.db'), 'not a database at all, just text');
-  assert.match(dataDbProblem(path.join(source, 'data.db'))!, /cannot be read|integrity/);
-  assert.match(fileDataProblem(source)!, /cannot be used/);
+  assert.match(
+    dataDbProblem(path.join(source, 'data.db'), translator('en'))!,
+    /cannot be read|integrity/,
+  );
+  assert.match(fileDataProblem(source, translator('en'))!, /cannot be used/);
 
   const prefsOnly = path.join(root, 'prefs-only');
   fs.mkdirSync(prefsOnly);
   fs.writeFileSync(path.join(prefsOnly, 'app-prefs.json'), '{oops');
-  assert.match(fileDataProblem(prefsOnly)!, /app-prefs\.json/);
+  assert.match(fileDataProblem(prefsOnly, translator('en'))!, /app-prefs\.json/);
+  // In the user's language: the "Data not replaced" dialog shows it.
+  assert.equal(fileDataProblem(empty, translator('es')), 'el archivo no contiene datos');
+  assert.match(
+    fileDataProblem(source, translator('de'))!,
+    /^die Daten der Datei sind nicht verwendbar: die Datenbank/,
+  );
 });
 
 test('stage then swap: the file data replaces the copy data, stale sidecars go, window state stays', (t) => {

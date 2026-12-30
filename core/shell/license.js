@@ -12,6 +12,7 @@
   const el = (id) => document.getElementById(id);
   const heading = el('heading');
   const intro = el('intro');
+  const note = el('note');
   const text = el('text');
   const agree = el('agree');
   const decline = el('decline');
@@ -27,10 +28,21 @@
     if (info.t) {
       heading.textContent = info.t.heading;
       intro.textContent = info.t.intro;
+      // The text in another language than the window (English inside a
+      // German window): the note says so.
+      if (info.t.note) {
+        note.textContent = info.t.note;
+        note.hidden = false;
+      }
       agree.textContent = info.t.agree;
       decline.textContent = info.t.decline;
+      // The window's title bar (the page title replaces the window's) and the
+      // text box's name for a screen reader, when the Core gives them.
+      if (info.t.title) document.title = info.t.title;
+      if (info.t.textLabel) text.setAttribute('aria-label', info.t.textLabel);
     }
     text.textContent = info.text || '';
+    if (info.textLang) text.lang = info.textLang;
   }
 
   const lock = () => {

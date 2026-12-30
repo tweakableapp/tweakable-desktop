@@ -23,7 +23,7 @@ import { verifyKitArtifactFile } from './artifact-verifier';
 import { writeFileAtomic } from './atomic-file';
 import { revokeUninstalledWinCageGrants } from './containment-actions';
 import { ContextServer } from './context-server';
-import { initDb } from './db';
+import { openCoreDb } from './first-config';
 import { errorText } from './error-text';
 import { readKitEnvelopeJson, listInstalledAppRows } from './install-app';
 import { kitMarkerPath, type MarkerStatus, verifyLicensingBlock } from './installed-licensing';
@@ -228,7 +228,8 @@ export function runResetAppCli(): number {
   }
   try {
     const userDataDir = app.getPath('userData');
-    initDb(userDataDir); // core.db backs the baseline clear (readConfig/writeConfig)
+    // core.db backs the baseline clear (readConfig/writeConfig).
+    openCoreDb(userDataDir);
     // The template + clone model keys each clone's baseline by
     // `<appSlug>/<slug>`, and the whole app tree (all clones' private stores)
     // lives under `apps/<appSlug>`. Removing that tree wipes every clone, so
@@ -376,7 +377,7 @@ export async function runUninstallAppCli(): Promise<number> {
   // core.db first: the uninstall also forgets the app's start at login there
   // (uninstall.ts). Not fatal: the app is removed all the same.
   try {
-    initDb(app.getPath('userData'));
+    openCoreDb(app.getPath('userData'));
   } catch (err) {
     console.warn('[uninstall-app] could not open core.db (non-fatal):', err);
   }
@@ -432,7 +433,7 @@ export async function runRevokeCageGrantsCli(): Promise<number> {
     return 0;
   }
   try {
-    initDb(app.getPath('userData'));
+    openCoreDb(app.getPath('userData'));
     logUninstallRevoke(
       '[revoke-cage-grants]',
       await revokeUninstalledWinCageGrants(ContextServer.createBasic(), appSlug),
@@ -470,7 +471,7 @@ export async function runRemoveAppCli(): Promise<number> {
     return 2;
   }
   try {
-    initDb(app.getPath('userData'));
+    openCoreDb(app.getPath('userData'));
     const { removedCopies } = await removeAppBySlug(ContextServer.createBasic(), appSlug);
     console.log(
       `[remove-app] "${appSlug}" removed for good: its download, ${removedCopies.length} copy/copies ` +

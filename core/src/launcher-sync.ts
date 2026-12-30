@@ -39,6 +39,7 @@ import fs from 'node:fs';
 import { resolveAppReadPath } from './agent-tools';
 import { desktopEntryTargetsAppSlug, isValidCloneSlug } from './app-location';
 import { KEY_LINE, desktopEntryGroup, desktopEntryKey } from './desktop-entry';
+import { type Translate } from './i18n';
 import type { AssistantAppIdentity } from './shell-bridge';
 
 /**
@@ -169,10 +170,25 @@ function assistantImageUrl(bytes: Uint8Array | null | undefined): string | null 
 /**
  * The assistant window's OS title (taskbar, Alt-Tab, Mission Control): the
  * app's name first, so two open assistants tell apart where only a few
- * characters show. `name` comes from assistantAppIdentity.
+ * characters show. `name` comes from assistantAppIdentity; `context` = the
+ * assistant's language (English when absent).
  */
-export function assistantWindowTitle(name: string): string {
-  return name ? `${name} - Tweakable assistant` : 'Tweakable assistant';
+export function assistantWindowTitle(name: string, context: Translate): string {
+  return name
+    ? context.t(
+        `${name} - Tweakable assistant`,
+        `${name} - Assistant Tweakable`,
+        `${name} - Tweakable-Assistent`,
+        `${name} - Asistente de Tweakable`,
+        `${name}：Tweakableアシスタント`,
+      )
+    : context.t(
+        'Tweakable assistant',
+        'Assistant Tweakable',
+        'Tweakable-Assistent',
+        'Asistente de Tweakable',
+        'Tweakableアシスタント',
+      );
 }
 
 /**

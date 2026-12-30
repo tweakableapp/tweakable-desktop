@@ -15,9 +15,10 @@ import {
   officialBasisText,
   updateFailureText,
 } from '../shell/src/official-update-text.ts';
+import { translator } from '../src/i18n';
 
-const en = { t: (enLabel: string) => enLabel };
-const fr = { t: (_enLabel: string, frLabel: string) => frLabel };
+const en = translator('en');
+const fr = translator('fr');
 const KINDS = ['text', 'binary', 'deleted-by-you', 'deleted-by-update', 'lockfile'] as const;
 
 test('conflictKindText: a sentence per kind, in both languages', () => {
@@ -47,7 +48,10 @@ test('updateFailureText: nothing on success, a reason per refusal, the error det
     updateFailureText(en, { ok: false, reason: 'error', error: 'boom' }),
     'The update failed: boom',
   );
-  assert.equal(updateFailureText(fr, { ok: false, reason: 'error' }), 'La mise à jour a échoué : ');
+  assert.equal(
+    updateFailureText(fr, { ok: false, reason: 'error' }),
+    'La mise à jour a échoué : erreur inconnue',
+  );
 });
 
 test('officialBasisText: the version and the count, singular / plural / none', () => {

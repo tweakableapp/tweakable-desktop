@@ -12,7 +12,8 @@
 // The job (one JSON object on stdin): `dbPath` = the database to change,
 // `beforePath` = a copy of it as it is now (the core made it: a try's snapshot,
 // or the copy kept for Undo), `statements` = the request, already checked by
-// the core (INSERT / UPDATE / DELETE only). The answer (one JSON object on
+// the core (INSERT / UPDATE / DELETE only), `lang` = the language of the texts
+// the user reads (an error, a binary cell). The answer (one JSON object on
 // stdout) is a ChangeOutcome.
 //
 // All the statements run in ONE transaction: any failure leaves the database as
@@ -37,7 +38,9 @@
 // The rows are kept up to the caps the core gives (rows, bytes, the length of
 // a text), then only counted, up to a limit: the user sees how many there are.
 //
-// Standalone on purpose (node built-ins only), like repro-cli.ts.
+// Standalone on purpose (node built-ins only), like repro-cli.ts: the bundled
+// plain node runs it from outside app.asar, so it has its own tiny translator
+// (the job's `lang`) instead of loading i18n.ts.
 //==============================================================================
 
 import { randomBytes } from 'node:crypto';
@@ -57,6 +60,10 @@ export interface ChangeJob {
    * The request: one statement each, in order.
    */
   statements: string[];
+  /**
+   * The language of the texts the user reads (English when absent).
+   */
+  lang?: JobLang;
 }
 
 /**
@@ -137,6 +144,10 @@ export interface ReadJob {
    * Past the rows kept, the rows are counted up to this many.
    */
   countUpTo: number;
+  /**
+   * The language of the texts the user reads (English when absent).
+   */
+  lang?: JobLang;
 }
 
 export type ReadOutcome =
@@ -192,6 +203,52 @@ const ident = (name: string): string => `"${name.replaceAll('"', '""')}"`;
 const lit = (text: string): string => `'${text.replaceAll("'", "''")}'`;
 const message = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
+/**
+ * The interface languages (i18n.ts Lang, which this program cannot load).
+ */
+export type JobLang = 'en' | 'fr' | 'de' | 'es' | 'ja';
+
+/**
+ * What the runner's texts are written with: i18n.ts translator()'s `t`, one
+ * text per language (English, French, German, Spanish, Japanese).
+ */
+interface RunnerTranslate {
+  t: (en: string, fr: string, de: string, es: string, ja: string) => string;
+}
+
+/**
+ * The texts of the job's language (English when it is none of them).
+ */
+function translator(lang: unknown): RunnerTranslate {
+  return {
+    t: (en, fr, de, es, ja) =>
+      lang === 'fr' ? fr : lang === 'de' ? de : lang === 'es' ? es : lang === 'ja' ? ja : en,
+  };
+}
+
+/**
+ * A blob as the user sees it: its size in bytes (a number, or the SQL
+ * expression of one, cut out of the text: binaryParts).
+ */
+function binaryText(context: RunnerTranslate, size: string): string {
+  return context.t(
+    `(binary, ${size} bytes)`,
+    `(binaire, ${size} octets)`,
+    `(binär, ${size} Byte)`,
+    `(binario, ${size} bytes)`,
+    `（バイナリ、${size}バイト）`,
+  );
+}
+
+/**
+ * binaryText's words before and after the size, for an SQL expression.
+ */
+function binaryParts(context: RunnerTranslate): [string, string] {
+  const mark = '\u0000';
+  const [before, after = ''] = binaryText(context, mark).split(mark);
+  return [before, after];
+}
+
 interface TrackedTable {
   name: string;
   columns: string[];
@@ -235,10 +292,11 @@ function shapeOf(db: DatabaseSync): string {
 /**
  * A column's value as the user sees it, as an SQL expression.
  */
-function shown(alias: string, column: string): string {
+function shown(context: RunnerTranslate, alias: string, column: string): string {
   const c = `${alias}.${ident(column)}`;
+  const [beforeSize, afterSize] = binaryParts(context);
   return (
-    `CASE typeof(${c}) WHEN 'blob' THEN '(binary, ' || length(${c}) || ' bytes)' ` +
+    `CASE typeof(${c}) WHEN 'blob' THEN ${lit(beforeSize)} || length(${c}) || ${lit(afterSize)} ` +
     `WHEN 'text' THEN CASE WHEN length(${c}) > ${SAMPLE_TEXT} ` +
     `THEN substr(${c}, 1, ${SAMPLE_TEXT}) || '...' ELSE ${c} END ELSE ${c} END`
   );
@@ -260,6 +318,7 @@ function parseCells(json: unknown): CellValue[] | null {
  * then as it was.
  */
 export function runChangeJob(job: ChangeJob): ChangeOutcome {
+  const context = translator(job.lang);
   let db: DatabaseSync;
   try {
     db = new DatabaseSync(job.dbPath);
@@ -340,7 +399,16 @@ export function runChangeJob(job: ChangeJob): ChangeOutcome {
       }
     }
     if (shapeOf(db) !== shape) {
-      return fail('shape', "the request changed the structure of the app's data");
+      return fail(
+        'shape',
+        context.t(
+          "the request changed the structure of the app's data",
+          "la demande a modifié la structure des données de l'application",
+          'die Anfrage hat die Struktur der App-Daten geändert',
+          'la solicitud cambió la estructura de los datos de la app',
+          'リクエストがアプリのデータの構造を変更しました',
+        ),
+      );
     }
 
     const effects: TableEffect[] = [];
@@ -375,7 +443,7 @@ export function runChangeJob(job: ChangeJob): ChangeOutcome {
         t.columns.map((c) => `a.${ident(c)} IS NOT b.${ident(c)}`).join(' OR ') || '0';
       const shownColumns = t.columns.slice(0, SAMPLE_COLUMNS);
       const cells = (alias: string): string =>
-        `json_array(${shownColumns.map((c) => shown(alias, c)).join(', ')})`;
+        `json_array(${shownColumns.map((c) => shown(context, alias, c)).join(', ')})`;
       // Each noted row, with what it was and what it is.
       const rowsSql =
         `SELECT x.rid AS rid, b.${t.rowid} IS NOT NULL AS in_was, ` +
@@ -428,7 +496,13 @@ export function runChangeJob(job: ChangeJob): ChangeOutcome {
     if (effects.some((e) => e.table === MIGRATIONS_TABLE)) {
       return fail(
         'migrations',
-        `the request changed ${MIGRATIONS_TABLE}, the app's record of its migrations`,
+        context.t(
+          `the request changed ${MIGRATIONS_TABLE}, the app's record of its migrations`,
+          `la demande a modifié ${MIGRATIONS_TABLE}, le registre des migrations de l'application`,
+          `die Anfrage hat ${MIGRATIONS_TABLE} geändert, die Liste der Migrationen der App`,
+          `la solicitud cambió ${MIGRATIONS_TABLE}, el registro de migraciones de la app`,
+          `リクエストが${MIGRATIONS_TABLE}（アプリのマイグレーションの記録）を変更しました`,
+        ),
       );
     }
     try {
@@ -455,6 +529,7 @@ export function runChangeJob(job: ChangeJob): ChangeOutcome {
  * even through a statement that looks like a query.
  */
 export function runReadJob(job: ReadJob): ReadOutcome {
+  const context = translator(job.lang);
   let db: DatabaseSync;
   try {
     db = new DatabaseSync(job.dbPath, { readOnly: true });
@@ -472,7 +547,17 @@ export function runReadJob(job: ReadJob): ReadOutcome {
     }
     const columns = stmt.columns().map((c) => c.name);
     if (columns.length === 0)
-      return { ok: false, code: 'not-a-query', error: 'the statement returns no rows' };
+      return {
+        ok: false,
+        code: 'not-a-query',
+        error: context.t(
+          'the statement returns no rows',
+          "l'instruction ne renvoie aucune ligne",
+          'die Anweisung liefert keine Zeilen',
+          'la sentencia no devuelve ninguna fila',
+          'この文は行を返しません',
+        ),
+      };
     stmt.setReturnArrays(true);
     stmt.setReadBigInts(true);
     let textsCut = false;
@@ -487,7 +572,7 @@ export function runReadJob(job: ReadJob): ReadOutcome {
           ? Number(v)
           : v.toString();
       if (typeof v === 'number') return v;
-      if (v instanceof Uint8Array) return `(binary, ${v.byteLength} bytes)`;
+      if (v instanceof Uint8Array) return binaryText(context, String(v.byteLength));
       const text = String(v);
       sawText = true;
       if (text.length <= job.maxText) return text;

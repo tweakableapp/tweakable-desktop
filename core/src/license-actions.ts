@@ -29,6 +29,7 @@ import { sendToAssistant, isShellSender } from './assistant-channel';
 import { openLicenseInAssistant } from './assistant-window';
 import { readTemplateVersion } from './clones';
 import { ContextServer } from './context-server';
+import { langFromLocale, quotedName, quotedNames, type Lang } from './i18n';
 import {
   type MarkerStatus,
   readKitMarkerFile,
@@ -55,6 +56,7 @@ import {
   writeLicenseAccepted,
 } from './license-acceptance';
 import { licenseFileForLang } from './license-files';
+import { licenseWindowInfo } from './license-window';
 import { readOfficialVersionCache } from './official-update';
 import {
   type GateItem,
@@ -323,14 +325,20 @@ let licenseText = '';
 /**
  * the language of that text (its LICENSE.<lang>, or 'en' for the main LICENSE)
  */
-let licenseLang = 'en';
+let licenseTextLang = 'en';
+/**
+ * the window's own language (licenseDisplayLang): the text's when it was
+ * translated, else around an English text (license-window.ts)
+ */
+let licenseUiLang: Lang = 'en';
 
 /**
  * The language to show the license in: the Core's interface language when the
  * user has CHOSEN one, otherwise the operating system's language. The text is
  * then `LICENSE.<lang>` when that translation was placed, else the English
  * `LICENSE` (license-files.ts licenseFileForLang) - never several languages at
- * once.
+ * once; the window's own words are in this language either way
+ * (license-window.ts).
  */
 function licenseDisplayLang(): string {
   const chosen = readConfig().assistantLang;
@@ -357,33 +365,6 @@ function resolveLicenseFile(): string | null {
 }
 
 /**
- * Localized chrome (heading / intro / buttons) for the gate, in the Core's own
- * interface language.
- * The license BODY is the placed text verbatim; only the surrounding UI is
- * translated.
- */
-function licenseChrome(lang: 'en' | 'fr'): {
-  heading: string;
-  intro: string;
-  agree: string;
-  decline: string;
-} {
-  return lang === 'fr'
-    ? {
-        heading: 'Contrat de licence',
-        intro: 'Veuillez lire et accepter la licence pour continuer.',
-        agree: "J'accepte",
-        decline: 'Refuser',
-      }
-    : {
-        heading: 'License agreement',
-        intro: 'Please read and accept the license to continue.',
-        agree: 'I Agree',
-        decline: 'Decline',
-      };
-}
-
-/**
  * Resolve the pending gate promise once, and close the window. Guarded so the
  * window's own 'closed' event (a user clicking X = decline) can't
  * double-resolve after an Agree/Decline button already did.
@@ -405,7 +386,8 @@ function settleLicense(accepted: boolean): void {
 function showLicenseGate(text: string, lang: string): Promise<boolean> {
   return new Promise((resolve) => {
     licenseText = text;
-    licenseLang = lang;
+    licenseTextLang = lang;
+    licenseUiLang = langFromLocale(licenseDisplayLang());
     licenseResolve = resolve;
     // Wide enough for the LICENSE files' longest lines (81 / 86 columns) in the
     // window's monospace box: a narrower window wraps them a second time,
@@ -1439,36 +1421,77 @@ async function showLicenseBlock(
   context: ContextServer,
   decision: GateDecision,
 ): Promise<'register' | 'quit'> {
-  const expired = decision.statuses
+  // The expired items as each language lists them: its own quotes and word
+  // for "version", Japanese with 、. Kit / App are proper nouns.
+  const items = decision.statuses
     .filter((s) => s.state === 'expired')
-    .map((s) => {
-      // proper nouns, same in both languages
-      const kind = s.item.itemType === 'kit' ? 'Kit' : 'App';
-      // User-facing: the friendly display name, not the slug (falls back to the
-      // slug if unset), and the major as "version N" (same word in both
-      // languages).
-      return `${kind} "${s.item.itemName || s.item.itemSlug}" (version ${s.item.major})`;
-    });
+    .map((s) => ({
+      kind: s.item.itemType === 'kit' ? 'Kit' : 'App',
+      // The friendly display name, not the slug (the slug if unset).
+      name: quotedName(s.item.itemName || s.item.itemSlug),
+      major: s.item.major,
+    }));
+  const expired = {
+    en: items.map((i) => `${i.kind} ${i.name.en} (version ${i.major})`).join(', '),
+    fr: items.map((i) => `${i.kind} ${i.name.fr} (version ${i.major})`).join(', '),
+    de: items.map((i) => `${i.kind} ${i.name.de} (Version ${i.major})`).join(', '),
+    es: items.map((i) => `${i.kind} ${i.name.es} (versión ${i.major})`).join(', '),
+    ja: items
+      .map((i) => `${i.kind === 'App' ? 'アプリ' : i.kind}${i.name.ja}（バージョン${i.major}）`)
+      .join('、'),
+  };
   // The clock guard (license-gate.ts CLOCK GUARD): the trial is on hold, not
   // over - say so, and how to resume it.
   const clockNote = decision.statuses.some((s) => s.clockBehind)
     ? context.t(
         `\n\nYour computer's date looks earlier than the last time it was used: the trial is on hold, not used up. Set the right date and time to resume it.`,
         `\n\nLa date de votre ordinateur semble antérieure à la dernière utilisation : l'essai est en pause, pas épuisé. Corrigez la date et l'heure pour le reprendre.`,
+        '\n\nDas Datum deines Computers liegt anscheinend vor der letzten Nutzung: Die Testphase ist pausiert, nicht aufgebraucht. Stelle das richtige Datum und die richtige Uhrzeit ein, um sie fortzusetzen.',
+        '\n\nLa fecha de tu equipo parece anterior a la última vez que se usó: la prueba está en pausa, no agotada. Ajusta la fecha y la hora correctas para reanudarla.',
+        '\n\nコンピューターの日付が前回の使用時より前になっているようです。試用期間は使い切られておらず、一時停止しています。正しい日付と時刻を設定すると再開します。',
       )
     : '';
   const t = {
-    title: context.t('Tweakable - trial ended', 'Tweakable - essai terminé'),
-    message: context.t('Your trial has ended.', 'Votre essai est terminé.'),
+    title: context.t(
+      'Tweakable - trial ended',
+      'Tweakable - essai terminé',
+      'Tweakable - Testphase abgelaufen',
+      'Tweakable - prueba terminada',
+      'Tweakable：試用期間終了',
+    ),
+    message: context.t(
+      'Your trial has ended.',
+      'Votre essai est terminé.',
+      'Deine Testphase ist beendet.',
+      'Tu prueba terminó.',
+      '試用期間が終了しました。',
+    ),
     detail:
       context.t(
-        `The free trial has ended for: ${expired.join(', ')}. Tweakable Pro unlocks it: enter your Pro serial in the License settings, or get Pro on tweakable.app.\n\n` +
-          `Your data is not locked in: the License settings also let you export the app and its data.`,
-        `L'essai gratuit est terminé pour : ${expired.join(', ')}. Tweakable Pro le débloque : saisissez votre numéro de série Pro dans les réglages Licence, ou obtenez Pro sur tweakable.app.\n\n` +
-          `Vos données ne sont pas bloquées : les réglages Licence vous permettent aussi d'exporter l'application et ses données.`,
+        `The free trial has ended for: ${expired.en}. Tweakable Pro unlocks it: enter your Pro serial in the License settings, or get Pro on tweakable.app.
+
+Your data is not locked in: the License settings also let you export the app and its data.`,
+        `L'essai gratuit est terminé pour : ${expired.fr}. Tweakable Pro le débloque : saisissez votre numéro de série Pro dans les réglages Licence, ou obtenez Pro sur tweakable.app.
+
+Vos données ne sont pas bloquées : les réglages Licence vous permettent aussi d'exporter l'application et ses données.`,
+        `Die kostenlose Testphase ist abgelaufen für: ${expired.de}. Tweakable Pro schaltet sie frei: Gib deine Pro-Seriennummer in den Lizenzeinstellungen ein oder hol dir Pro auf tweakable.app.
+
+Deine Daten sind nicht eingesperrt: In den Lizenzeinstellungen kannst du die App auch mit ihren Daten exportieren.`,
+        `La prueba gratuita terminó para: ${expired.es}. Tweakable Pro la desbloquea: escribe tu número de serie Pro en los ajustes de Licencia, o consigue Pro en tweakable.app.
+
+Tus datos no quedan atrapados: los ajustes de Licencia también te permiten exportar la app y sus datos.`,
+        `次の無料試用が終了しました：${expired.ja}。Tweakable Proでロック解除できます：ライセンス設定でProのシリアル番号を入力するか、tweakable.appでProを入手してください。
+
+データが閉じ込められることはありません：ライセンス設定から、アプリとそのデータをエクスポートすることもできます。`,
       ) + clockNote,
-    register: context.t('Open License settings', 'Ouvrir les réglages Licence'),
-    quit: context.t('Quit', 'Quitter'),
+    register: context.t(
+      'Open License settings',
+      'Ouvrir les réglages Licence',
+      'Lizenzeinstellungen öffnen',
+      'Abrir ajustes de licencia',
+      'ライセンス設定を開く',
+    ),
+    quit: context.t('Quit', 'Quitter', 'Beenden', 'Salir', '終了'),
   };
   try {
     const res = await dialog.showMessageBox({
@@ -1539,23 +1562,38 @@ function warnTrialEndingSoon(context: ContextServer, decision: GateDecision): vo
   if (lastTrialWarnDay === today || !Notification.isSupported()) return;
   lastTrialWarnDay = today;
   const days = Math.min(...ending.map((s) => trialDaysLeft(s.trialRemainingMs ?? 0)));
-  const names = ending.map((s) => `"${s.item.itemName || s.item.itemSlug}"`).join(', ');
-  const plural = days > 1 ? 's' : '';
-  const body = context.t(
-    `The free trial of ${names} ends in ${days} day${plural}. ` +
-      `After that, the app will not start without Tweakable Pro. Click to enter a serial or export your data.`,
-    `L'essai gratuit de ${names} se termine dans ${days} jour${plural}. ` +
-      `Ensuite, l'application ne démarrera plus sans Tweakable Pro. Cliquez pour saisir un numéro de série ou exporter vos données.`,
-  );
+  const names = quotedNames(ending.map((s) => s.item.itemName || s.item.itemSlug));
+  const body =
+    days > 1
+      ? context.t(
+          `The free trial of ${names.en} ends in ${days} days. After that, the app will not start without Tweakable Pro. Click to enter a serial or export your data.`,
+          `L'essai gratuit de ${names.fr} se termine dans ${days} jours. Ensuite, l'application ne démarrera plus sans Tweakable Pro. Cliquez pour saisir un numéro de série ou exporter vos données.`,
+          `Die kostenlose Testphase von ${names.de} endet in ${days} Tagen. Danach startet die App nicht mehr ohne Tweakable Pro. Klicke, um eine Seriennummer einzugeben oder deine Daten zu exportieren.`,
+          `La prueba gratuita de ${names.es} termina en ${days} días. Después, la app no se iniciará sin Tweakable Pro. Haz clic para escribir un número de serie o exportar tus datos.`,
+          `${names.ja}の無料試用はあと${days}日で終了します。その後は、Tweakable Proがないとアプリが起動しません。クリックしてシリアル番号を入力するか、データをエクスポートしてください。`,
+        )
+      : context.t(
+          `The free trial of ${names.en} ends in ${days} day. After that, the app will not start without Tweakable Pro. Click to enter a serial or export your data.`,
+          `L'essai gratuit de ${names.fr} se termine dans ${days} jour. Ensuite, l'application ne démarrera plus sans Tweakable Pro. Cliquez pour saisir un numéro de série ou exporter vos données.`,
+          `Die kostenlose Testphase von ${names.de} endet in ${days} Tag. Danach startet die App nicht mehr ohne Tweakable Pro. Klicke, um eine Seriennummer einzugeben oder deine Daten zu exportieren.`,
+          `La prueba gratuita de ${names.es} termina en ${days} día. Después, la app no se iniciará sin Tweakable Pro. Haz clic para escribir un número de serie o exportar tus datos.`,
+          `${names.ja}の無料試用はあと${days}日で終了します。その後は、Tweakable Proがないとアプリが起動しません。クリックしてシリアル番号を入力するか、データをエクスポートしてください。`,
+        );
   try {
     const n = new Notification({
-      title: context.t('Your trial ends soon', "L'essai se termine bientôt"),
+      title: context.t(
+        'Your trial ends soon',
+        "L'essai se termine bientôt",
+        'Deine Testphase endet bald',
+        'Tu prueba termina pronto',
+        '試用期間がまもなく終了します',
+      ),
       body,
       icon: ASSISTANT_ICON,
     });
     n.on('click', () => openLicenseInAssistant());
     n.show();
-    console.log(`[license] trial-ending notification shown (${days}d left: ${names})`);
+    console.log(`[license] trial-ending notification shown (${days}d left: ${names.en})`);
   } catch (err) {
     console.warn('[license] trial-ending notification failed:', err);
   }
@@ -1684,11 +1722,9 @@ export function registerLicenseIpc(): void {
   // pending showLicenseGate() promise that main.ts launch() awaits (through
   // ensureLicenseAccepted) before opening the app.
   ipcMain.handle('license:get', () => {
-    // The window chrome follows the language of the text actually shown, so
-    // heading + buttons + body always read in ONE language (an untranslated
-    // language falls back to English for all of them).
-    const lang: 'en' | 'fr' = licenseLang === 'fr' ? 'fr' : 'en';
-    return { text: licenseText, lang, t: licenseChrome(lang) };
+    // The window's own words in the user's language, around the text shown
+    // (English when the license has no translation in it, with a note).
+    return licenseWindowInfo(licenseText, licenseTextLang, licenseUiLang);
   });
   ipcMain.handle('license:accept', () => settleLicense(true));
   ipcMain.handle('license:decline', () => settleLicense(false));

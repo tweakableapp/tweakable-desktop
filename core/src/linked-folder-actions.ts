@@ -253,9 +253,17 @@ export function linkedFolderState(): LinkedFolderState {
  * Refuse a linked-folder action that needs Tweakable Pro (the shell shows the
  * Pro state first; this is the authoritative check, out of the agent's reach).
  */
-export function requireProGit(): void {
+export function requireProGit(context: ContextServer): void {
   if (!proFeatureUnlocked('git')) {
-    throw new Error('The linked folder and "Commit and push" need Tweakable Pro.');
+    throw new Error(
+      context.t(
+        'The linked folder and "Commit and push" need Tweakable Pro.',
+        'Le dossier lié et « Valider et pousser » nécessitent Tweakable Pro.',
+        'Der verknüpfte Ordner und „Committen und pushen“ erfordern Tweakable Pro.',
+        'La carpeta vinculada y “Hacer commit y push” requieren Tweakable Pro.',
+        'リンクされたフォルダーと「コミットしてプッシュ」にはTweakable Proが必要です。',
+      ),
+    );
   }
 }
 
@@ -314,6 +322,7 @@ export function exportLinkedFolder(
       if (fromOid && !(await commitExists(appRepo(), fromOid))) fromOid = null;
       try {
         const r = await exportToFolder({
+          context,
           repo: appRepo(),
           fromOid,
           toOid,
@@ -417,8 +426,11 @@ export async function linkedFolderPick(
     title: context.t(
       'Link a folder for your version control',
       'Lier un dossier pour votre gestion de versions',
+      'Einen Ordner für deine Versionsverwaltung verknüpfen',
+      'Vincular una carpeta para tu control de versiones',
+      'バージョン管理用のフォルダーをリンク',
     ),
-    buttonLabel: context.t('Link', 'Lier'),
+    buttonLabel: context.t('Link', 'Lier', 'Verknüpfen', 'Vincular', 'リンク'),
     properties: ['openDirectory' as const, 'createDirectory' as const],
   };
   const picked =
@@ -545,6 +557,7 @@ async function linkedDataSync(
       knownHash: rec.dataHash,
       force,
       snapshot: snapshotAppDataDb,
+      context,
       info: {
         appVersion: readTemplateVersion(session.appDir),
         appliedCommit: session.lastAppliedOid,
@@ -575,7 +588,7 @@ async function linkedDataSync(
     const metaFile = path.join(dataDumpDirOf(folder), DATA_DUMP_META_FILE);
     if (!sizes && res.action === 'unchanged' && fs.existsSync(metaFile)) {
       try {
-        meta = readDataDumpMeta(dataDumpDirOf(folder));
+        meta = readDataDumpMeta(dataDumpDirOf(folder), context);
         sizes = dataDumpSizes(dataDumpDirOf(folder), meta);
       } catch {
         sizes = null;
@@ -587,7 +600,7 @@ async function linkedDataSync(
     // one): git lists it, so the commit's list must not show it as data that
     // went in.
     const skippedFiles = skippedTables.flatMap((t) =>
-      tableFiles(t.name, t.parts).map((f) => `${DATA_DUMP_DIR}/${f}`),
+      tableFiles(t.name, t.parts, context).map((f) => `${DATA_DUMP_DIR}/${f}`),
     );
     return {
       action: res.action,
@@ -893,7 +906,7 @@ interface IncomingData {
  * when the folder's data is new to it.
  */
 function linkedFolderIncomingData(folder: string, codeIncoming: boolean): IncomingData | null {
-  const fd = readFolderData(folder);
+  const fd = readFolderData(folder, ContextServer.createBasic());
   if (!fd) return null;
   if (!fd.ok)
     return {
@@ -1167,6 +1180,9 @@ export function linkedGitRun(
               error: context.t(
                 `The data could not be written, so nothing was committed (turn off "Commit the data too" to commit the code alone): ${data.error}`,
                 `Les données n'ont pas pu être écrites, donc rien n'a été validé (désactivez « Valider aussi les données » pour valider le code seul) : ${data.error}`,
+                `Die Daten konnten nicht geschrieben werden, daher wurde nichts committet (schalte „Auch die Daten committen“ aus, um nur den Code zu committen): ${data.error}`,
+                `No se pudieron escribir los datos, así que no se hizo ningún commit (desactiva “Hacer commit también de los datos” para hacer commit solo del código): ${data.error}`,
+                `データを書き込めなかったため、何もコミットされませんでした（コードだけをコミットするには「データもコミット」をオフにしてください）：${data.error}`,
               ),
             },
             push: null,
@@ -1184,10 +1200,16 @@ export function linkedGitRun(
                   ? context.t(
                       `Your data is ${totalMb} MB in ${DATA_DUMP_DIR}/ - over the 100 MB committed at once, so nothing was committed: every data commit could add that much to the repository's history, for good. Turn off "Commit the data too", or keep less data in the app.`,
                       `Vos données font ${totalMb} Mo dans ${DATA_DUMP_DIR}/ - plus que les 100 Mo validés en une fois, donc rien n'a été validé : chaque validation des données pourrait ajouter autant à l'historique du dépôt, pour de bon. Désactivez « Valider aussi les données », ou gardez moins de données dans l'application.`,
+                      `Deine Daten umfassen ${totalMb} MB in ${DATA_DUMP_DIR}/ - mehr als die 100 MB, die auf einmal committet werden können, daher wurde nichts committet: Jeder Daten-Commit könnte so viel dauerhaft zum Verlauf des Repositorys hinzufügen. Schalte „Auch die Daten committen“ aus oder behalte weniger Daten in der App.`,
+                      `Tus datos ocupan ${totalMb} MB en ${DATA_DUMP_DIR}/ - más de los 100 MB que se incluyen en un commit a la vez, así que no se hizo ningún commit: cada commit de datos podría añadir todo eso al historial del repositorio, para siempre. Desactiva “Hacer commit también de los datos”, o guarda menos datos en la app.`,
+                      `データは${DATA_DUMP_DIR}/に${totalMb} MBあり、一度にコミットできる100 MBを超えているため、何もコミットされませんでした：データをコミットするたびに、その分がリポジトリの履歴に永久に追加される可能性があります。「データもコミット」をオフにするか、アプリに保存するデータを減らしてください。`,
                     )
                   : context.t(
                       `The data file ${DATA_DUMP_DIR}/${data.largest?.file} is ${mb} MB - over the 100 MB a Git host accepts per file, so nothing was committed. Turn off "Commit the data too", or keep less data in that table.`,
                       `Le fichier de données ${DATA_DUMP_DIR}/${data.largest?.file} fait ${mb} Mo - plus que les 100 Mo qu'un hébergeur Git accepte par fichier, donc rien n'a été validé. Désactivez « Valider aussi les données », ou gardez moins de données dans cette table.`,
+                      `Die Datendatei ${DATA_DUMP_DIR}/${data.largest?.file} ist ${mb} MB groß - mehr als die 100 MB, die ein Git-Host pro Datei akzeptiert, daher wurde nichts committet. Schalte „Auch die Daten committen“ aus oder behalte weniger Daten in dieser Tabelle.`,
+                      `El archivo de datos ${DATA_DUMP_DIR}/${data.largest?.file} ocupa ${mb} MB - más de los 100 MB que un servicio de Git acepta por archivo, así que no se hizo ningún commit. Desactiva “Hacer commit también de los datos”, o guarda menos datos en esa tabla.`,
+                      `データファイル${DATA_DUMP_DIR}/${data.largest?.file}は${mb} MBです：Gitホストが1ファイルあたり受け付ける100 MBを超えているため、何もコミットされませんでした。「データもコミット」をオフにするか、そのテーブルのデータを減らしてください。`,
                     ),
             },
             push: null,
@@ -1277,12 +1299,9 @@ export function registerLinkedFolderIpc(pipeline: LinkedFolderPipeline): void {
   });
   ipcMain.handle('linked-folder:link', (e, folder: unknown, then: unknown) => {
     if (!isShellSender(e)) throw new Error('the linked folder can only be changed from the shell');
-    requireProGit();
-    return pipeline.link(
-      ContextServer.createBasic(),
-      folder,
-      then === 'import' ? 'import' : 'export',
-    );
+    const context = ContextServer.createBasic();
+    requireProGit(context);
+    return pipeline.link(context, folder, then === 'import' ? 'import' : 'export');
   });
   ipcMain.handle('linked-folder:unlink', (e) => {
     if (!isShellSender(e)) throw new Error('the linked folder can only be changed from the shell');
@@ -1298,26 +1317,30 @@ export function registerLinkedFolderIpc(pipeline: LinkedFolderPipeline): void {
   });
   ipcMain.handle('linked-folder:set-commit-data', (e, on: unknown) => {
     if (!isShellSender(e)) throw new Error('the linked folder can only be changed from the shell');
-    requireProGit();
-    return linkedFolderSetCommitData(ContextServer.createBasic(), on === true);
+    const context = ContextServer.createBasic();
+    requireProGit(context);
+    return linkedFolderSetCommitData(context, on === true);
   });
   ipcMain.handle('linked-folder:write-data', (e) => {
     if (!isShellSender(e)) throw new Error('the linked folder can only be used from the shell');
-    requireProGit();
-    return linkedFolderWriteData(ContextServer.createBasic());
+    const context = ContextServer.createBasic();
+    requireProGit(context);
+    return linkedFolderWriteData(context);
   });
   ipcMain.handle('linked-folder:export', (e, force: unknown) => {
     if (!isShellSender(e)) throw new Error('the linked folder can only be exported from the shell');
-    requireProGit();
+    const context = ContextServer.createBasic();
+    requireProGit(context);
     // The user's buttons ("Update the folder now", "Overwrite the folder")
     // check the whole folder.
-    return exportLinkedFolder(ContextServer.createBasic(), force === true, true);
+    return exportLinkedFolder(context, force === true, true);
   });
   ipcMain.handle('linked-folder:import', (e, dataChoice: unknown) => {
     if (!isShellSender(e)) throw new Error('the linked folder can only be imported from the shell');
-    requireProGit();
+    const context = ContextServer.createBasic();
+    requireProGit(context);
     return pipeline.importFolder(
-      ContextServer.createBasic(),
+      context,
       dataChoice === 'replace' ? 'replace' : dataChoice === 'keep' ? 'keep' : null,
     );
   });
@@ -1377,14 +1400,9 @@ export function registerLinkedFolderIpc(pipeline: LinkedFolderPipeline): void {
           sign = { username: field(si.username), token, remember: si.remember === true };
         }
       }
-      requireProGit();
-      return linkedGitRun(
-        ContextServer.createBasic(),
-        m,
-        msg,
-        id && (id.name || id.email) ? id : null,
-        sign,
-      );
+      const context = ContextServer.createBasic();
+      requireProGit(context);
+      return linkedGitRun(context, m, msg, id && (id.name || id.email) ? id : null, sign);
     },
   );
   ipcMain.handle('linked-folder:git-forget-sign-in', (e, origin: unknown) => {
@@ -1406,7 +1424,7 @@ export function registerLinkedFolderIpc(pipeline: LinkedFolderPipeline): void {
     if (!isShellSender(e)) throw new Error('the linked folder can only be opened from the shell');
     const rec = readLinkedFolder(session.storeKey);
     if (!rec || !fs.existsSync(rec.folder)) return { ok: false, reason: 'missing' };
-    return openTerminal(rec.folder, {
+    return openTerminal(ContextServer.createBasic(), rec.folder, {
       custom: readConfig().terminalCommand,
       coreAddedEnv: session.coreAddedEnv,
     });
@@ -1415,7 +1433,8 @@ export function registerLinkedFolderIpc(pipeline: LinkedFolderPipeline): void {
     if (!isShellSender(e)) throw new Error('the terminal setting can only be read from the shell');
     return {
       command: readConfig().terminalCommand ?? '',
-      detected: detectTerminal(os.homedir(), defaultProbe())?.name ?? null,
+      detected:
+        detectTerminal(ContextServer.createBasic(), os.homedir(), defaultProbe())?.name ?? null,
     };
   });
   ipcMain.handle('linked-folder:terminal-set', (e, command: unknown) => {

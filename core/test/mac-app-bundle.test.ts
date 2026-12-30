@@ -7,10 +7,13 @@
 // safe as a file name, the helper renaming Electron's helper lookup needs, the
 // launch script (forwards a login item's arguments), the Kit executable read
 // back from the bundle's Info.plist (the hand-over), and the stamp (what
-// triggers a rebuild).
+// triggers a rebuild). On macOS also a real build from a small fake Kit: the
+// executable the app's process runs is signed under the bundle's identifier
+// (input methods refuse a generic identity).
 //==============================================================================
 
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -18,6 +21,7 @@ import { test } from 'node:test';
 import {
   buildMacAppBundleLaunchScript,
   clearMacWrapperKeepingAppBundle,
+  ensureMacAppBundle,
   macAppBundleKitExe,
   macAppBundleStamp,
   macAppFileName,
@@ -175,3 +179,92 @@ test('clearMacWrapperKeepingAppBundle: empties the wrapper but keeps the app bun
   assert.equal(fs.existsSync(bare), false);
   clearMacWrapperKeepingAppBundle(path.join(base, 'Missing.app'));
 });
+
+const LSREGISTER =
+  '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister';
+
+/**
+ * A fake Kit `.app` for a real build: copies of /usr/bin/true as the Kit
+ * executable and one helper, with the Info.plist keys the build reads.
+ */
+function fakeKit(base: string): string {
+  const kit = path.join(base, 'Kit.app', 'Contents');
+  const plist = (file: string, keys: Record<string, string>): void => {
+    const body = Object.entries(keys)
+      .map(([k, v]) => `<key>${k}</key><string>${v}</string>`)
+      .join('');
+    fs.writeFileSync(
+      file,
+      `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict>${body}</dict></plist>\n`,
+    );
+  };
+  const helper = path.join(kit, 'Frameworks', 'Kit Helper.app', 'Contents');
+  for (const dir of [
+    path.join(kit, 'MacOS'),
+    path.join(kit, 'Resources'),
+    path.join(helper, 'MacOS'),
+  ])
+    fs.mkdirSync(dir, { recursive: true });
+  fs.copyFileSync('/usr/bin/true', path.join(kit, 'MacOS', 'tweakable'));
+  fs.copyFileSync('/usr/bin/true', path.join(helper, 'MacOS', 'Kit Helper'));
+  plist(path.join(kit, 'Info.plist'), {
+    CFBundleExecutable: 'tweakable',
+    CFBundleIdentifier: 'com.example.kit',
+    CFBundleName: 'Kit',
+    CFBundlePackageType: 'APPL',
+    CFBundleShortVersionString: '1.0.0',
+  });
+  plist(path.join(helper, 'Info.plist'), {
+    CFBundleExecutable: 'Kit Helper',
+    CFBundleIdentifier: 'com.example.kit.helper',
+    CFBundleName: 'Kit Helper',
+    CFBundlePackageType: 'APPL',
+  });
+  return path.join(kit, 'MacOS', 'tweakable');
+}
+
+test(
+  'ensureMacAppBundle (macOS): the executable the app runs carries the bundle identifier, the bundle verifies',
+  { skip: process.platform !== 'darwin' && 'needs macOS codesign' },
+  async (t) => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'tw-appbundle-'));
+    const wrapper = path.join(base, 'My App.app');
+    const bundle = path.join(wrapper, MAC_APP_BUNDLE_DIR, 'My App.app');
+    // Registered first: a failing build still leaves nothing behind.
+    t.after(() => {
+      try {
+        execFileSync(LSREGISTER, ['-u', bundle], { stdio: 'ignore' });
+      } catch {
+        // never registered
+      }
+      fs.rmSync(base, { recursive: true, force: true });
+    });
+    const logs: string[] = [];
+    const bundleId = 'com.example.my-app.run';
+    const built = await ensureMacAppBundle({
+      wrapper,
+      kitExe: fakeKit(base),
+      appSlug: 'my-app',
+      name: 'My App',
+      menuName: 'My App',
+      bundleId,
+      iconFile: null,
+      log: (m) => logs.push(m),
+    });
+    assert.ok(built, logs.join('\n'));
+    // codesign -d reports on stderr.
+    const describe = (file: string): string =>
+      execFileSync('/bin/sh', ['-c', '/usr/bin/codesign -dv "$1" 2>&1', 'sh', file], {
+        encoding: 'utf8',
+      });
+    assert.match(
+      describe(built.exe),
+      new RegExp(`^Identifier=${bundleId.replace(/\./g, '\\.')}$`, 'm'),
+    );
+    assert.match(
+      describe(path.join(bundle, 'Contents', 'Frameworks', 'My App Helper.app')),
+      /^Identifier=com\.example\.kit\.helper$/m,
+    );
+    execFileSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', bundle]);
+  },
+);

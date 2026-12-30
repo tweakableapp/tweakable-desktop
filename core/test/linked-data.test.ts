@@ -11,6 +11,7 @@
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readDataDumpMeta, restoreDataDump } from '../src/data-dump.ts';
+import { translator } from '../src/i18n.ts';
 import {
   clearPendingData,
   pendingDataDir,
@@ -35,6 +36,8 @@ import {
   syncLinkedData,
 } from '../src/linked-data.ts';
 import { test, fs, path, os } from './helpers.ts';
+
+const en = translator('en');
 
 function setup(t: { after: (fn: () => void) => void }) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tw-linkeddata-'));
@@ -72,11 +75,16 @@ test('on: written, then left alone until the data changes; forced always writes'
   fs.writeFileSync(path.join(dataDir, 'app-prefs.json'), '{"theme":"dark"}');
   const base = { appDir, dataDir, folder, enabled: true, snapshot: copySnapshot, info: INFO };
 
-  const r1 = await syncLinkedData({ ...base, lastFingerprint: null, knownHash: null });
+  const r1 = await syncLinkedData({
+    context: en,
+    ...base,
+    lastFingerprint: null,
+    knownHash: null,
+  });
   assert.equal(r1.action, 'written');
   assert.equal(r1.fingerprint, dataFingerprint(appDir, dataDir));
   const out = dataDumpDirOf(folder);
-  const meta = readDataDumpMeta(out);
+  const meta = readDataDumpMeta(out, en);
   assert.equal(meta.appVersion, '1.2.3');
   assert.equal(meta.machine, 'box');
   assert.equal(meta.appPrefs, true);
@@ -92,6 +100,7 @@ test('on: written, then left alone until the data changes; forced always writes'
 
   const known = (r: { meta?: { hash: string } }) => r.meta!.hash;
   const r2 = await syncLinkedData({
+    context: en,
     ...base,
     lastFingerprint: r1.fingerprint!,
     knownHash: known(r1),
@@ -100,18 +109,20 @@ test('on: written, then left alone until the data changes; forced always writes'
 
   write(dataDir, 'second');
   const r3 = await syncLinkedData({
+    context: en,
     ...base,
     lastFingerprint: r1.fingerprint!,
     knownHash: known(r1),
   });
   assert.equal(r3.action, 'written');
   const restored = path.join(appDir, '..', 'restored.db');
-  await restoreDataDump(out, restored);
+  await restoreDataDump(out, restored, en);
   const db = new DatabaseSync(restored, { readOnly: true });
   assert.equal((db.prepare('SELECT count(*) AS n FROM notes').get() as { n: number }).n, 2);
   db.close();
 
   const r4 = await syncLinkedData({
+    context: en,
     ...base,
     lastFingerprint: r3.fingerprint!,
     knownHash: known(r3),
@@ -123,6 +134,7 @@ test('on: written, then left alone until the data changes; forced always writes'
   // written again.
   fs.rmSync(out, { recursive: true });
   const r5 = await syncLinkedData({
+    context: en,
     ...base,
     lastFingerprint: r4.fingerprint!,
     knownHash: known(r4),
@@ -139,13 +151,15 @@ test('on: written, then left alone until the data changes; forced always writes'
   );
   write(dataDir, 'third');
   const r6 = await syncLinkedData({
+    context: en,
     ...base,
     lastFingerprint: r5.fingerprint!,
     knownHash: known(r5),
   });
   assert.equal(r6.action, 'foreign');
-  assert.equal(readDataDumpMeta(out).hash, 'sha256:theirs');
+  assert.equal(readDataDumpMeta(out, en).hash, 'sha256:theirs');
   const r7 = await syncLinkedData({
+    context: en,
     ...base,
     lastFingerprint: r5.fingerprint!,
     knownHash: known(r5),
@@ -158,6 +172,7 @@ test('off: tweakable-data/ is removed (once), nothing is written', async (t) => 
   const { appDir, dataDir, folder } = setup(t);
   write(dataDir, 'x');
   await syncLinkedData({
+    context: en,
     appDir,
     dataDir,
     folder,
@@ -168,6 +183,7 @@ test('off: tweakable-data/ is removed (once), nothing is written', async (t) => 
     info: INFO,
   });
   const off = {
+    context: en,
     appDir,
     dataDir,
     folder,
@@ -186,6 +202,7 @@ test('an app without data.db: nothing is written (SQLite is never forced)', asyn
   const { appDir, dataDir, folder } = setup(t);
   fs.writeFileSync(path.join(dataDir, 'app-prefs.json'), '{}');
   const r = await syncLinkedData({
+    context: en,
     appDir,
     dataDir,
     folder,
@@ -203,13 +220,23 @@ test('a failed dump (a virtual table) throws and leaves the previous data as it 
   const { appDir, dataDir, folder } = setup(t);
   write(dataDir, 'x');
   const base = { appDir, dataDir, folder, enabled: true, snapshot: copySnapshot, info: INFO };
-  const first = await syncLinkedData({ ...base, lastFingerprint: null, knownHash: null });
+  const first = await syncLinkedData({
+    context: en,
+    ...base,
+    lastFingerprint: null,
+    knownHash: null,
+  });
   const before = fs.readFileSync(path.join(dataDumpDirOf(folder), 'meta.json'), 'utf8');
   const db = new DatabaseSync(path.join(dataDir, 'data.db'));
   db.exec('CREATE VIRTUAL TABLE search USING fts5(body)');
   db.close();
   await assert.rejects(
-    syncLinkedData({ ...base, lastFingerprint: null, knownHash: first.meta!.hash }),
+    syncLinkedData({
+      context: en,
+      ...base,
+      lastFingerprint: null,
+      knownHash: first.meta!.hash,
+    }),
     {
       code: 'virtual-table',
     },
@@ -249,9 +276,9 @@ test("the manifest's dataDump.skipTables: left out of the dump, and a changed li
     info: INFO,
     knownHash: null,
   };
-  const r1 = await syncLinkedData({ ...base, lastFingerprint: null });
+  const r1 = await syncLinkedData({ context: en, ...base, lastFingerprint: null });
   assert.equal(r1.action, 'written');
-  const meta = readDataDumpMeta(dataDumpDirOf(folder));
+  const meta = readDataDumpMeta(dataDumpDirOf(folder), en);
   assert.deepEqual(
     meta.tables.find((x) => x.name === 'messages'),
     { name: 'messages', rows: 0, parts: 1, skipped: true },
@@ -260,6 +287,7 @@ test("the manifest's dataDump.skipTables: left out of the dump, and a changed li
   // Same data, same list: unchanged. The list dropped: the fingerprint differs,
   // so the next sync writes again.
   const r2 = await syncLinkedData({
+    context: en,
     ...base,
     lastFingerprint: r1.fingerprint ?? null,
     knownHash: meta.hash,
@@ -269,13 +297,14 @@ test("the manifest's dataDump.skipTables: left out of the dump, and a changed li
   assert.equal(dataFingerprint(appDir, dataDir), withSkip.replace(',"no_such_table"', ''));
   manifest();
   const r3 = await syncLinkedData({
+    context: en,
     ...base,
     lastFingerprint: r1.fingerprint ?? null,
     knownHash: meta.hash,
   });
   assert.equal(r3.action, 'written');
   assert.equal(
-    readDataDumpMeta(dataDumpDirOf(folder)).tables.find((x) => x.name === 'messages')?.rows,
+    readDataDumpMeta(dataDumpDirOf(folder), en).tables.find((x) => x.name === 'messages')?.rows,
     1,
   );
 });
@@ -306,6 +335,7 @@ test('linkedDataPending: on when the data changed since the write (or never writ
   assert.equal(fs.existsSync(out), false, 'the check writes nothing');
 
   const r = await syncLinkedData({
+    context: en,
     appDir,
     dataDir,
     folder,
@@ -319,7 +349,7 @@ test('linkedDataPending: on when the data changed since the write (or never writ
 
   write(dataDir, 'second'); // the app (or a migration after an Apply) changed the data
   assert.equal(ask(rec), true, 'changed since the write');
-  assert.equal(readDataDumpMeta(out).hash, rec.knownHash, 'the folder data is left as it was');
+  assert.equal(readDataDumpMeta(out, en).hash, rec.knownHash, 'the folder data is left as it was');
 
   assert.equal(
     ask({ ...rec, knownHash: 'another-computer' }),
@@ -382,9 +412,10 @@ function migrated(dataDir: string, ids: [number, number][]): void {
 
 test('readFolderData: none, a readable one, a newer format, a broken one', async (t) => {
   const { appDir, dataDir, folder } = setup(t);
-  assert.equal(readFolderData(folder), null);
+  assert.equal(readFolderData(folder, en), null);
   write(dataDir, 'x');
   const r = await syncLinkedData({
+    context: en,
     appDir,
     dataDir,
     folder,
@@ -394,12 +425,12 @@ test('readFolderData: none, a readable one, a newer format, a broken one', async
     snapshot: copySnapshot,
     info: INFO,
   });
-  const ok = readFolderData(folder);
+  const ok = readFolderData(folder, en);
   assert.ok(ok?.ok && ok.meta.hash === r.meta!.hash);
   const metaFile = path.join(dataDumpDirOf(folder), 'meta.json');
   fs.writeFileSync(metaFile, JSON.stringify({ ...r.meta, format: 99 }));
   const problemOf = () => {
-    const fd = readFolderData(folder);
+    const fd = readFolderData(folder, en);
     return fd && !fd.ok ? fd.problem : null;
   };
   assert.equal(problemOf(), 'newer-format');
@@ -473,6 +504,7 @@ test('stageFolderData: the folder data rebuilt, checked and staged apart from an
   write(dataDir, 'theirs');
   fs.writeFileSync(path.join(dataDir, 'app-prefs.json'), '{"theme":"dark"}');
   await syncLinkedData({
+    context: en,
     appDir,
     dataDir,
     folder,
@@ -492,7 +524,7 @@ test('stageFolderData: the folder data rebuilt, checked and staged apart from an
   write(other, 'update');
   stagePendingData(store, other, { savedAt: null, safetyExport: null });
 
-  const r = await stageFolderData(folder, store);
+  const r = await stageFolderData(folder, store, en);
   assert.equal(r.hash, r.meta.hash);
   assert.deepEqual(r.staged.files, ['data.db', 'app-prefs.json']);
   assert.ok(readPendingData(store, 'import'));
@@ -513,6 +545,7 @@ test('stageFolderData: a tampered folder is refused and nothing is staged', asyn
   const { root, appDir, dataDir, folder } = setup(t);
   write(dataDir, 'x');
   await syncLinkedData({
+    context: en,
     appDir,
     dataDir,
     folder,
@@ -527,6 +560,6 @@ test('stageFolderData: a tampered folder is refused and nothing is staged', asyn
     `INSERT INTO "notes"("id","title") VALUES(9,'x'); ATTACH '/tmp/x.db' AS x;\n`,
   );
   const store = path.join(root, 'store');
-  await assert.rejects(stageFolderData(folder, store), { code: 'bad-file' });
+  await assert.rejects(stageFolderData(folder, store, en), { code: 'bad-file' });
   assert.equal(readPendingData(store, 'import'), null);
 });

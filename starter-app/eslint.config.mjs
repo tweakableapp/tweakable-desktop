@@ -5,6 +5,7 @@ import prettier from 'eslint-config-prettier';
 import tseslint from 'typescript-eslint';
 import svelteConfig from './svelte.config.js';
 import commentRules from './eslint.comment-rules.mjs';
+import i18nRules from './eslint.i18n-rules.mjs';
 
 // The app is a full-stack SvelteKit + Svelte 5 app in TypeScript (the `src/`
 // sources are `.ts` and `<script lang="ts">`; only the build/runtime config
@@ -89,4 +90,6 @@ export default tseslint.config(
   },
   // How comments are written (after prettier, which turns max-len off).
   ...commentRules,
+  // The translated labels: a plain text in every language.
+  ...i18nRules({ langs: ['en', 'fr', 'de', 'es', 'ja'] }),
 );

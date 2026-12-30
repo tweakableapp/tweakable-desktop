@@ -41,7 +41,8 @@
   function ago(ms: number) {
     const rtf = new Intl.RelativeTimeFormat(context.getCurrentLang(), { numeric: 'auto' });
     const s = Math.round((ms - now) / 1000);
-    if (s > -45) return context.t('just now', "à l'instant");
+    if (s > -45)
+      return context.t('just now', "à l'instant", 'gerade eben', 'ahora mismo', 'たった今');
     const m = Math.round(s / 60);
     if (m > -60) return rtf.format(m, 'minute');
     const h = Math.round(m / 60);
@@ -51,7 +52,7 @@
 
   const colorName = (id: string) => {
     const c = NOTE_COLORS.find((x) => x.id === id);
-    return c ? context.t(c.en, c.fr) : id;
+    return c ? context.t(c.en, c.fr, c.de, c.es, c.ja) : id;
   };
 
   /**
@@ -59,38 +60,68 @@
    * screen reader says: on screen it is only a dot and a number).
    */
   const colorCount = (id: string, count: number) => {
-    const noun = count === 1 ? context.t('note', 'note') : context.t('notes', 'notes');
-    return context.t(`${colorName(id)}: ${count} ${noun}`, `${colorName(id)} : ${count} ${noun}`);
+    const name = colorName(id);
+    return count === 1
+      ? context.t(
+          `${name}: ${count} note`,
+          `${name} : ${count} note`,
+          `${name}: ${count} Notiz`,
+          `${name}: ${count} nota`,
+          `${name}：${count}件のメモ`,
+        )
+      : context.t(
+          `${name}: ${count} notes`,
+          `${name} : ${count} notes`,
+          `${name}: ${count} Notizen`,
+          `${name}: ${count} notas`,
+          `${name}：${count}件のメモ`,
+        );
   };
 </script>
 
 <div class="overview">
   <div class="page">
-    <section aria-label={context.t('Your notes at a glance', 'Vos notes en un coup d’œil')}>
+    <section
+      aria-label={context.t(
+        'Your notes at a glance',
+        'Vos notes en un coup d’œil',
+        'Deine Notizen auf einen Blick',
+        'Tus notas de un vistazo',
+        'メモの概要',
+      )}
+    >
       <p class="headline">
         <span class="count">{stats.total}</span>
         <span class="count-label">
-          {stats.total === 1 ? context.t('note', 'note') : context.t('notes', 'notes')}
+          {stats.total === 1
+            ? context.t('note', 'note', 'Notiz', 'nota', '件のメモ')
+            : context.t('notes', 'notes', 'Notizen', 'notas', '件のメモ')}
         </span>
       </p>
       {#if stats.lastWeek > 0}
         <p class="week">
-          {context.t(
-            `${stats.lastWeek} new this week`,
-            stats.lastWeek === 1
-              ? '1 nouvelle cette semaine'
-              : `${stats.lastWeek} nouvelles cette semaine`,
-          )}
+          {stats.lastWeek === 1
+            ? context.t(
+                `${stats.lastWeek} new this week`,
+                `${stats.lastWeek} nouvelle cette semaine`,
+                `${stats.lastWeek} neue diese Woche`,
+                `${stats.lastWeek} nueva esta semana`,
+                `今週${stats.lastWeek}件追加`,
+              )
+            : context.t(
+                `${stats.lastWeek} new this week`,
+                `${stats.lastWeek} nouvelles cette semaine`,
+                `${stats.lastWeek} neue diese Woche`,
+                `${stats.lastWeek} nuevas esta semana`,
+                `今週${stats.lastWeek}件追加`,
+              )}
         </p>
       {/if}
       {#if stats.perColor.length > 0}
         <ul class="colors">
           {#each stats.perColor as c (c.color)}
-            <li
-              style={noteColorVars(c.color)}
-              title={colorCount(c.color, c.count)}
-              aria-label={colorCount(c.color, c.count)}
-            >
+            {@const label = colorCount(c.color, c.count)}
+            <li style={noteColorVars(c.color)} title={label} aria-label={label}>
               <span class="dot" aria-hidden="true"></span>
               {c.count}
             </li>
@@ -101,7 +132,15 @@
 
     <section>
       {#if recent.length > 0}
-        <h3 class="label">{context.t('Recently edited', 'Modifiées récemment')}</h3>
+        <h3 class="label">
+          {context.t(
+            'Recently edited',
+            'Modifiées récemment',
+            'Zuletzt bearbeitet',
+            'Editadas recientemente',
+            '最近編集したもの',
+          )}
+        </h3>
         <ul class="recent">
           {#each recent as note (note.id)}
             <li>
@@ -117,6 +156,9 @@
           {context.t(
             'Add a note on the left to get started.',
             'Ajoutez une note à gauche pour commencer.',
+            'Füge links eine Notiz hinzu, um loszulegen.',
+            'Añade una nota a la izquierda para empezar.',
+            '左側でメモを追加して始めましょう。',
           )}
         </p>
       {/if}

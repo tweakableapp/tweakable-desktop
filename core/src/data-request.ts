@@ -46,6 +46,7 @@ import {
 } from './data-dump';
 import { MAX_READ_ROWS } from './data-read';
 import { errorText } from './error-text';
+import { translator } from './i18n';
 import { NUMBERS_NOT_TEXT, unattendedRequestsNote } from './outside-guard';
 
 /**
@@ -307,7 +308,7 @@ export function buildEmptyDatabase(schema: DataSchema, file: string): LeftOutObj
     const create = (o: SchemaObject): void => {
       const reason = o.virtual
         ? 'a virtual table'
-        : (schemaStatementProblem(o.type, o.sql) ??
+        : (schemaStatementProblem(o.type, o.sql, translator('en')) ??
           (() => {
             try {
               db.exec(o.sql);

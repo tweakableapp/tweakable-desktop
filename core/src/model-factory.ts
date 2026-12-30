@@ -28,6 +28,7 @@ import type { LanguageModel } from 'ai';
 // runtime dependency added.
 import type { ProviderOptions } from '@ai-sdk/provider-utils';
 import { errorText } from './error-text';
+import { quotedName, type Translate } from './i18n';
 
 /**
  * Reasoning effort passed to the model. Anthropic expresses it as
@@ -569,22 +570,32 @@ export function aiChoiceMade(
  * provider has a saved API key; `endpoint` = resolveEndpoint's result (null =>
  * not usable yet).
  */
-export function evaluateAiReadiness(input: {
-  provider: string;
-  billing: AiBilling;
-  model: string;
-  hasKey: boolean;
-  endpoint: { baseURL: string; keyRequired: boolean } | null;
-}): AiReadiness {
+export function evaluateAiReadiness(
+  context: Translate,
+  input: {
+    provider: string;
+    billing: AiBilling;
+    model: string;
+    hasKey: boolean;
+    endpoint: { baseURL: string; keyRequired: boolean } | null;
+  },
+): AiReadiness {
   const { provider, billing, model, hasKey, endpoint } = input;
   const ok: AiReadiness = { ready: true, reason: '', code: 'ok' };
 
   // A terminal agent runs instead of our assistant.
   if (billing !== 'key' && AGENT_CLI_BILLINGS[billing].provider === provider) {
+    const name = AGENT_CLI_BILLINGS[billing].name;
     return {
       ready: false,
       code: 'agent-cli',
-      reason: `The assistant runs **${AGENT_CLI_BILLINGS[billing].name}** in its terminal (Settings > AI), so the built-in assistant is off. Pick another option there to use it.`,
+      reason: context.t(
+        `The assistant runs **${name}** in its terminal (Settings > AI), so the built-in assistant is off. Pick another option there to use it.`,
+        `L'assistant exécute **${name}** dans son terminal (Paramètres > IA), l'assistant intégré est donc désactivé. Choisissez une autre option à cet endroit pour l'utiliser.`,
+        `Der Assistent führt **${name}** in seinem Terminal aus (Einstellungen > KI), daher ist der eingebaute Assistent aus. Wähle dort eine andere Option, um ihn zu verwenden.`,
+        `El asistente ejecuta **${name}** en su terminal (Ajustes > IA), así que el asistente integrado está desactivado. Elige otra opción allí para usarlo.`,
+        `アシスタントはターミナルで**${name}**を実行しているため（設定 > AI）、組み込みのアシスタントはオフです。使うには、そこで別のオプションを選んでください。`,
+      ),
     };
   }
 
@@ -594,8 +605,13 @@ export function evaluateAiReadiness(input: {
       : {
           ready: false,
           code: 'no-key',
-          reason:
+          reason: context.t(
             'No API key saved. Open **Settings** > **AI**, choose "Use my own API key", and paste your key.',
+            'Aucune clé API enregistrée. Ouvrez **Paramètres** > **IA**, choisissez « Utiliser ma propre clé API », puis collez votre clé.',
+            'Kein API-Schlüssel gespeichert. Öffne **Einstellungen** > **KI**, wähle „Meinen eigenen API-Schlüssel verwenden“ und füge deinen Schlüssel ein.',
+            'No hay ninguna clave de API guardada. Abre **Ajustes** > **IA**, elige “Usar mi propia clave de API” y pega tu clave.',
+            'APIキーが保存されていません。**設定** > **AI**を開き、「自分のAPIキーを使う」を選んで、キーを貼り付けてください。',
+          ),
         };
   }
 
@@ -606,31 +622,68 @@ export function evaluateAiReadiness(input: {
       ? {
           ready: false,
           code: 'no-url',
-          reason:
+          reason: context.t(
             'No server URL set. Open **Settings** > **AI** and enter the base URL of your custom endpoint.',
+            "Aucune URL de serveur définie. Ouvrez **Paramètres** > **IA** et saisissez l'URL de base de votre point de terminaison personnalisé.",
+            'Keine Server-URL festgelegt. Öffne **Einstellungen** > **KI** und gib die Basis-URL deines eigenen Endpunkts ein.',
+            'No hay ninguna URL de servidor. Abre **Ajustes** > **IA** y escribe la URL base de tu endpoint personalizado.',
+            'サーバーのURLが設定されていません。**設定** > **AI**を開き、カスタムエンドポイントのベースURLを入力してください。',
+          ),
         }
       : {
           ready: false,
           code: 'provider-unavailable',
-          reason: `The "${provider}" provider is not available yet. Open **Settings** > **AI** and choose a supported provider.`,
+          reason: context.t(
+            `The "${provider}" provider is not available yet. Open **Settings** > **AI** and choose a supported provider.`,
+            `Le fournisseur « ${provider} » n'est pas encore disponible. Ouvrez **Paramètres** > **IA** et choisissez un fournisseur pris en charge.`,
+            `Der Anbieter „${provider}“ ist noch nicht verfügbar. Öffne **Einstellungen** > **KI** und wähle einen unterstützten Anbieter.`,
+            `El proveedor “${provider}” aún no está disponible. Abre **Ajustes** > **IA** y elige un proveedor compatible.`,
+            `プロバイダー「${provider}」はまだ利用できません。**設定** > **AI**を開き、サポートされているプロバイダーを選んでください。`,
+          ),
         };
   }
   if (endpoint.keyRequired && !hasKey) {
     return {
       ready: false,
       code: 'no-key',
-      reason:
+      reason: context.t(
         'The selected AI model is not set up yet. Open **Settings** > **AI** and add an API key for this provider to continue.',
+        "Le modèle d'IA sélectionné n'est pas encore configuré. Ouvrez **Paramètres** > **IA** et ajoutez une clé API pour ce fournisseur afin de continuer.",
+        'Das ausgewählte KI-Modell ist noch nicht eingerichtet. Öffne **Einstellungen** > **KI** und füge einen API-Schlüssel für diesen Anbieter hinzu, um fortzufahren.',
+        'El modelo de IA seleccionado aún no está configurado. Abre **Ajustes** > **IA** y añade una clave de API para este proveedor para continuar.',
+        '選択したAIモデルはまだ設定されていません。続けるには、**設定** > **AI**を開いて、このプロバイダーのAPIキーを追加してください。',
+      ),
     };
   }
   if (!model) {
     return {
       ready: false,
       code: 'no-model',
-      reason: 'No model selected. Open **Settings** > **AI** and enter a model id.',
+      reason: context.t(
+        'No model selected. Open **Settings** > **AI** and enter a model id.',
+        'Aucun modèle sélectionné. Ouvrez **Paramètres** > **IA** et saisissez un identifiant de modèle.',
+        'Kein Modell ausgewählt. Öffne **Einstellungen** > **KI** und gib eine Modell-ID ein.',
+        'No hay ningún modelo seleccionado. Abre **Ajustes** > **IA** y escribe un ID de modelo.',
+        'モデルが選択されていません。**設定** > **AI**を開き、モデルIDを入力してください。',
+      ),
     };
   }
   return ok;
+}
+
+/**
+ * The chosen AI option needs Tweakable Pro (ai-pro.ts) and no Pro serial
+ * unlocks it: the chat's reason (the panel's "configure the AI first" banner).
+ * Names the free options so the way out is obvious.
+ */
+export function aiProRequiredReason(context: Translate): string {
+  return context.t(
+    'This AI option is a **Tweakable Pro** feature. Without Pro, the assistant can use **OpenAI** (an API key, or the Codex terminal with a ChatGPT plan), **Claude** with an API key, **Google Gemini** (an API key, or the Antigravity terminal with a Google account), **xAI** through the Grok Build terminal with an X Subscription, or **Mistral** through the Mistral Vibe terminal with a Mistral account: pick one in **Settings** > **AI**, or register your Pro serial in **Settings** > **License**.',
+    "Cette option d'IA est une fonctionnalité de **Tweakable Pro**. Sans Pro, l'assistant peut utiliser **OpenAI** (une clé API, ou le terminal Codex avec un forfait ChatGPT), **Claude** avec une clé API, **Google Gemini** (une clé API, ou le terminal Antigravity avec un compte Google), **xAI** avec le terminal Grok Build et un abonnement X, ou **Mistral** avec le terminal Mistral Vibe et un compte Mistral : choisissez-en une dans **Paramètres** > **IA**, ou enregistrez votre numéro de série Pro dans **Paramètres** > **Licence**.",
+    'Diese KI-Option ist eine Funktion von **Tweakable Pro**. Ohne Pro kann der Assistent **OpenAI** (ein API-Schlüssel oder das Codex-Terminal mit einem ChatGPT-Abo), **Claude** mit einem API-Schlüssel, **Google Gemini** (ein API-Schlüssel oder das Antigravity-Terminal mit einem Google-Konto), **xAI** über das Grok-Build-Terminal mit einem X-Abo oder **Mistral** über das Mistral-Vibe-Terminal mit einem Mistral-Konto verwenden: Wähle eine davon unter **Einstellungen** > **KI** oder registriere deine Pro-Seriennummer unter **Einstellungen** > **Lizenz**.',
+    'Esta opción de IA es una función de **Tweakable Pro**. Sin Pro, el asistente puede usar **OpenAI** (una clave de API, o la terminal de Codex con un plan de ChatGPT), **Claude** con una clave de API, **Google Gemini** (una clave de API, o la terminal de Antigravity con una cuenta de Google), **xAI** con la terminal de Grok Build y un plan de X Subscription, o **Mistral** con la terminal de Mistral Vibe y una cuenta de Mistral: elige una en **Ajustes** > **IA**, o registra tu número de serie Pro en **Ajustes** > **Licencia**.',
+    'このAIオプションは**Tweakable Pro**の機能です。Proがなくても、アシスタントは**OpenAI**（APIキー、またはChatGPTプランで使うCodexのターミナル）、APIキーで使う**Claude**、**Google Gemini**（APIキー、またはGoogleアカウントで使うAntigravityのターミナル）、X Subscriptionで使うGrok Buildのターミナル経由の**xAI**、Mistralアカウントで使うMistral Vibeのターミナル経由の**Mistral**を使えます。**設定** > **AI**でいずれかを選ぶか、**設定** > **ライセンス**でProのシリアル番号を登録してください。',
+  );
 }
 
 /**
@@ -638,27 +691,57 @@ export function evaluateAiReadiness(input: {
  * (the "Test connection" button). The chat's `reason` says "Open Settings > AI
  * and ..." which is nonsensical on that page, so point at the fields there
  * instead. '' when ready. Pure - unit-tested.
- * The chosen AI option needs Tweakable Pro (ai-pro.ts) and no Pro serial
- * unlocks it: the chat's reason (the panel's "configure the AI first" banner).
- * Names the free options so the way out is obvious.
  */
-export const AI_PRO_REQUIRED_REASON =
-  'This AI option is a **Tweakable Pro** feature. Without Pro, the assistant can use **OpenAI** (an API key, or the Codex terminal with a ChatGPT plan), **Claude** with an API key, **Google Gemini** (an API key, or the Antigravity terminal with a Google account), **xAI** through the Grok Build terminal with an X Subscription, or **Mistral** through the Mistral Vibe terminal with a Mistral account: pick one in **Settings** > **AI**, or register your Pro serial in **Settings** > **License**.';
-
-export function readinessSettingsMessage(code: AiReadinessCode): string {
+export function readinessSettingsMessage(context: Translate, code: AiReadinessCode): string {
   switch (code) {
     case 'pro-required':
-      return 'This AI option is a Tweakable Pro feature. Pick OpenAI, Claude with an API key, Google Gemini, the Grok Build terminal or the Mistral Vibe terminal above, or register your Pro serial in the License section.';
+      return context.t(
+        'This AI option is a Tweakable Pro feature. Pick OpenAI, Claude with an API key, Google Gemini, the Grok Build terminal or the Mistral Vibe terminal above, or register your Pro serial in the License section.',
+        "Cette option d'IA est une fonctionnalité de Tweakable Pro. Choisissez ci-dessus OpenAI, Claude avec une clé API, Google Gemini, le terminal Grok Build ou le terminal Mistral Vibe, ou enregistrez votre numéro de série Pro dans la section Licence.",
+        'Diese KI-Option ist eine Funktion von Tweakable Pro. Wähle oben OpenAI, Claude mit einem API-Schlüssel, Google Gemini, das Grok-Build-Terminal oder das Mistral-Vibe-Terminal, oder registriere deine Pro-Seriennummer im Bereich „Lizenz“.',
+        'Esta opción de IA es una función de Tweakable Pro. Elige arriba OpenAI, Claude con una clave de API, Google Gemini, la terminal de Grok Build o la terminal de Mistral Vibe, o registra tu número de serie Pro en la sección “Licencia”.',
+        'このAIオプションはTweakable Proの機能です。上でOpenAI、APIキーで使うClaude、Google Gemini、Grok Buildのターミナル、Mistral Vibeのターミナルのいずれかを選ぶか、「ライセンス」セクションでProのシリアル番号を登録してください。',
+      );
     case 'no-key':
-      return 'No API key saved for this provider. Enter your key above and click Save key, then test again.';
+      return context.t(
+        'No API key saved for this provider. Enter your key above and click Save key, then test again.',
+        'Aucune clé API enregistrée pour ce fournisseur. Saisissez votre clé ci-dessus et cliquez sur « Enregistrer la clé », puis testez de nouveau.',
+        'Für diesen Anbieter ist kein API-Schlüssel gespeichert. Gib oben deinen Schlüssel ein, klicke auf „Schlüssel speichern“ und teste dann erneut.',
+        'No hay ninguna clave de API guardada para este proveedor. Escribe tu clave arriba, haz clic en “Guardar clave” y vuelve a probar.',
+        'このプロバイダーのAPIキーが保存されていません。上でキーを入力して「キーを保存」をクリックしてから、もう一度テストしてください。',
+      );
     case 'no-model':
-      return 'No model selected. Choose or type a model in the Model field above, then test again.';
+      return context.t(
+        'No model selected. Choose or type a model in the Model field above, then test again.',
+        'Aucun modèle sélectionné. Choisissez ou saisissez un modèle dans le champ « Modèle » ci-dessus, puis testez de nouveau.',
+        'Kein Modell ausgewählt. Wähle oben im Feld „Modell“ ein Modell aus oder gib eines ein, und teste dann erneut.',
+        'No hay ningún modelo seleccionado. Elige o escribe un modelo en el campo “Modelo” de arriba y vuelve a probar.',
+        'モデルが選択されていません。上の「モデル」欄でモデルを選ぶか入力してから、もう一度テストしてください。',
+      );
     case 'no-url':
-      return 'No server URL set. Enter the base URL above, then test again.';
+      return context.t(
+        'No server URL set. Enter the base URL above, then test again.',
+        "Aucune URL de serveur définie. Saisissez l'URL de base ci-dessus, puis testez de nouveau.",
+        'Keine Server-URL festgelegt. Gib oben die Basis-URL ein und teste dann erneut.',
+        'No hay ninguna URL de servidor. Escribe la URL base arriba y vuelve a probar.',
+        'サーバーのURLが設定されていません。上でベースURLを入力してから、もう一度テストしてください。',
+      );
     case 'provider-unavailable':
-      return 'This provider is not available yet. Pick a supported provider above.';
+      return context.t(
+        'This provider is not available yet. Pick a supported provider above.',
+        "Ce fournisseur n'est pas encore disponible. Choisissez ci-dessus un fournisseur pris en charge.",
+        'Dieser Anbieter ist noch nicht verfügbar. Wähle oben einen unterstützten Anbieter.',
+        'Este proveedor aún no está disponible. Elige arriba un proveedor compatible.',
+        'このプロバイダーはまだ利用できません。上でサポートされているプロバイダーを選んでください。',
+      );
     case 'agent-cli':
-      return 'The coding agent runs in the terminal with its own sign-in - there is nothing to test here.';
+      return context.t(
+        'The coding agent runs in the terminal with its own sign-in - there is nothing to test here.',
+        "L'agent de programmation s'exécute dans le terminal avec sa propre connexion - il n'y a rien à tester ici.",
+        'Der Coding-Agent läuft im Terminal mit seiner eigenen Anmeldung - hier gibt es nichts zu testen.',
+        'El agente de programación se ejecuta en la terminal con su propio inicio de sesión: aquí no hay nada que probar.',
+        'コーディングエージェントは独自のサインインでターミナル内で動作するため、ここでテストするものはありません。',
+      );
     case 'ok':
     default:
       return '';
@@ -672,8 +755,16 @@ export function readinessSettingsMessage(code: AiReadinessCode): string {
  */
 export class ProviderNotAvailableError extends Error {
   readonly provider: string;
-  constructor(provider: string) {
-    super(`The "${provider}" provider is not available yet.`);
+  constructor(context: Translate, provider: string) {
+    super(
+      context.t(
+        `The "${provider}" provider is not available yet.`,
+        `Le fournisseur « ${provider} » n'est pas encore disponible.`,
+        `Der Anbieter „${provider}“ ist noch nicht verfügbar.`,
+        `El proveedor “${provider}” aún no está disponible.`,
+        `プロバイダー「${provider}」はまだ利用できません。`,
+      ),
+    );
     this.name = 'ProviderNotAvailableError';
     this.provider = provider;
   }
@@ -729,7 +820,10 @@ export function dropBlankBaseUrlEnv(env: NodeJS.ProcessEnv = process.env): void 
  * one branch per provider family - the extension point for every provider
  * option.
  */
-export async function createModel(input: CreateModelInput): Promise<CreatedModel> {
+export async function createModel(
+  context: Translate,
+  input: CreateModelInput,
+): Promise<CreatedModel> {
   const { provider } = input;
 
   if (provider === 'anthropic') {
@@ -848,7 +942,7 @@ export async function createModel(input: CreateModelInput): Promise<CreatedModel
     return { model: p(input.model), providerOptions: {} };
   }
 
-  throw new ProviderNotAvailableError(provider);
+  throw new ProviderNotAvailableError(context, provider);
 }
 
 /**
@@ -1052,12 +1146,13 @@ export function filterGeminiChatModels(ids: string[]): string[] {
 export const CONNECTION_TEST_TIMEOUT_MS = 60_000;
 
 export async function probeModel(
+  context: Translate,
   input: CreateModelInput,
   timeoutMs: number = CONNECTION_TEST_TIMEOUT_MS,
 ): Promise<{ ok: boolean; error?: string }> {
   try {
     const { generateText } = await import('ai');
-    const { model, providerOptions } = await createModel({ ...input, effort: 'low' });
+    const { model, providerOptions } = await createModel(context, { ...input, effort: 'low' });
     await generateText({
       model,
       prompt: 'Reply with the word OK.',
@@ -1068,7 +1163,7 @@ export async function probeModel(
     });
     return { ok: true };
   } catch (err) {
-    return { ok: false, error: probeErrorText(err, timeoutMs) };
+    return { ok: false, error: probeErrorText(context, err, timeoutMs) };
   }
 }
 
@@ -1078,11 +1173,17 @@ export async function probeModel(
  * Google answers a bad key with a 400). Anything else keeps the provider's own
  * message (errorText).
  */
-export function probeErrorText(err: unknown, timeoutMs: number): string {
+export function probeErrorText(context: Translate, err: unknown, timeoutMs: number): string {
   const errs = errorChain(err);
   if (errs.some((e) => e.name === 'TimeoutError' || e.name === 'AbortError')) {
     const s = Math.round(timeoutMs / 1000);
-    return `The AI did not answer within ${s} seconds. Its service may be busy: try again in a moment, or pick another model.`;
+    return context.t(
+      `The AI did not answer within ${s} seconds. Its service may be busy: try again in a moment, or pick another model.`,
+      `L'IA n'a pas répondu dans les ${s} secondes. Son service est peut-être occupé : réessayez dans un instant, ou choisissez un autre modèle.`,
+      `Die KI hat nicht innerhalb von ${s} Sekunden geantwortet. Ihr Dienst ist vielleicht ausgelastet: Versuche es gleich noch einmal oder wähle ein anderes Modell.`,
+      `La IA no respondió en ${s} segundos. Puede que su servicio esté ocupado: vuelve a intentarlo en un momento o elige otro modelo.`,
+      `AIが${s}秒以内に応答しませんでした。サービスが混み合っている可能性があります。しばらくしてからもう一度試すか、別のモデルを選んでください。`,
+    );
   }
   const detail = errorText(err);
   const refused =
@@ -1091,9 +1192,15 @@ export function probeErrorText(err: unknown, timeoutMs: number): string {
       detail,
     );
   if (refused) {
-    return `The AI service refused this key. Check that you copied all of it, then try again. (${detail})`;
+    return context.t(
+      `The AI service refused this key. Check that you copied all of it, then try again. (${detail})`,
+      `Le service d'IA a refusé cette clé. Vérifiez que vous l'avez copiée en entier, puis réessayez. (${detail})`,
+      `Der KI-Dienst hat diesen Schlüssel abgelehnt. Prüfe, ob du ihn vollständig kopiert hast, und versuche es dann erneut. (${detail})`,
+      `El servicio de IA rechazó esta clave. Comprueba que la copiaste entera y vuelve a intentarlo. (${detail})`,
+      `AIサービスがこのキーを拒否しました。キー全体をコピーしたか確認してから、もう一度お試しください。（${detail}）`,
+    );
   }
-  return unknownModelText(err) ?? detail;
+  return unknownModelText(context, err) ?? detail;
 }
 
 /**
@@ -1101,14 +1208,21 @@ export function probeErrorText(err: unknown, timeoutMs: number): string {
  * <id>"), in words a beginner can act on; null for any other error. Used by the
  * chat and the connection test.
  */
-export function unknownModelText(err: unknown): string | null {
+export function unknownModelText(context: Translate, err: unknown): string | null {
   const notFound = errorChain(err).find((e) => e.statusCode === 404);
   if (!notFound) return null;
   const detail = errorText(notFound.error);
   const m = /\bmodel:\s*(\S+)/i.exec(detail);
   if (!m && !/model/i.test(detail)) return null;
-  const name = m ? ` "${m[1]}"` : '';
-  return `The AI service does not know the model${name}. Pick another model in Settings > AI. (${detail})`;
+  // The model's id in each language's quotes, when the error names it.
+  const name = m ? quotedName(m[1]) : null;
+  return context.t(
+    `The AI service does not know the model${name ? ` ${name.en}` : ''}. Pick another model in Settings > AI. (${detail})`,
+    `Le service d'IA ne connaît pas le modèle${name ? ` ${name.fr}` : ''}. Choisissez un autre modèle dans Paramètres > IA. (${detail})`,
+    `Der KI-Dienst kennt das Modell${name ? ` ${name.de}` : ''} nicht. Wähle unter Einstellungen > KI ein anderes Modell. (${detail})`,
+    `El servicio de IA no conoce el modelo${name ? ` ${name.es}` : ''}. Elige otro modelo en Ajustes > IA. (${detail})`,
+    `AIサービスはモデル${name?.ja ?? ''}を認識していません。設定 > AIで別のモデルを選んでください。（${detail}）`,
+  );
 }
 
 /**

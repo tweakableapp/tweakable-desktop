@@ -21,6 +21,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { translator } from '../src/i18n.ts';
 import {
   LEVELS,
   DEFAULT_LEVEL,
@@ -323,7 +324,7 @@ test('computeScope Confined applies extraHosts (per-host allow is orthogonal to 
 });
 
 test('normalizeHost parses URLs, bare hosts, and wildcards into canonical entries', () => {
-  const host = (i: unknown) => normalizeHost(i);
+  const host = (i: unknown) => normalizeHost(i, translator('en'));
   // Full URL -> bare host (scheme / path / query / port / userinfo stripped).
   assert.deepEqual(host('https://app.example.com/path?x=1'), {
     host: 'app.example.com',
@@ -342,6 +343,20 @@ test('normalizeHost parses URLs, bare hosts, and wildcards into canonical entrie
   for (const junk of [null, undefined, 42, {}, []]) {
     assert.ok('error' in host(junk), `${JSON.stringify(junk)} must be rejected`);
   }
+});
+
+test('normalizeHost words its errors in the given language', () => {
+  const de = translator('de');
+  assert.deepEqual(normalizeHost('', de), {
+    error: 'Gib einen Host ein, z. B. example.com oder *.example.com.',
+  });
+  assert.deepEqual(normalizeHost('localhost', translator('ja')), {
+    error: '「localhost」は有効なホスト名ではありません。',
+  });
+  assert.match(
+    (normalizeHost('a.*.com', translator('en')) as { error: string }).error,
+    /leftmost label/,
+  );
 });
 
 test('suggestWildcard: apex -> *.apex (covers www), subdomain -> drop leftmost, bare label -> null', () => {

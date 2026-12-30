@@ -33,6 +33,9 @@ import {
   type VibeDownload,
 } from '../src/vibe';
 import { makeZip, type FixtureMember } from './zip-fixture';
+import { translator } from '../src/i18n';
+
+const en = translator('en');
 
 const PLAT = vibePlatform('linux', 'x64')!;
 const ELF = Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46]), Buffer.alloc(60, 1)]);
@@ -100,9 +103,9 @@ function tmp(): string {
 
 test('judgeVibeDownload + vibeProgramMagicOk: a zip with the right hash, the right executables', () => {
   const zip = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
-  assert.equal(judgeVibeDownload({ head: zip, digest: 'a' }, 'a'), null);
-  assert.match(judgeVibeDownload({ head: zip, digest: 'a' }, 'b') ?? '', /checksum/);
-  assert.equal(judgeVibeDownload({ head: ELF, digest: 'a' }, 'a'), 'not a zip archive');
+  assert.equal(judgeVibeDownload({ head: zip, digest: 'a' }, 'a', en), null);
+  assert.match(judgeVibeDownload({ head: zip, digest: 'a' }, 'b', en) ?? '', /checksum/);
+  assert.equal(judgeVibeDownload({ head: ELF, digest: 'a' }, 'a', en), 'not a zip archive');
   assert.equal(vibeProgramMagicOk(PLAT, ELF), true);
   assert.equal(vibeProgramMagicOk(PLAT, Buffer.from('MZ\0\0')), false);
   assert.equal(vibeProgramMagicOk(vibePlatform('win32', 'x64')!, Buffer.from('MZ\0\0')), true);
@@ -135,7 +138,7 @@ test('vibeDownloadChecksum: the SHA-512 when there is one, else the SHA-256', ()
 });
 
 test('vibeAppServerPick: its program + _internal only', () => {
-  const pick = vibeAppServerPick(PLAT);
+  const pick = vibeAppServerPick(PLAT, en);
   const m = (name: string, kind: 'file' | 'dir' | 'link' = 'file') =>
     ({ name, kind }) as Parameters<typeof pick>[0];
   assert.equal(pick(m('vibe-app-server')), 'vibe-app-server');
@@ -151,6 +154,7 @@ test('installs the UI + the back end, executable, then is a no-op', async () => 
   const s = served({ acp: makeZip(acpMembers()), appServer: makeZip(serverMembers()) });
   const lines: string[] = [];
   const r = await installVibe({
+    tr: en,
     installDir,
     plat: PLAT,
     version: '9.9.9',
@@ -179,6 +183,7 @@ test('installs the UI + the back end, executable, then is a no-op', async () => 
   assert.ok(lines.join('').includes('checksum verified'));
   assert.equal(s.hits.length, 2);
   const again = await installVibe({
+    tr: en,
     installDir,
     plat: PLAT,
     version: '9.9.9',
@@ -197,6 +202,7 @@ test("a channel version's downloads are checked against their SHA-256", async ()
   const s = served(zips, '9.9.9', 'sha256');
   const lines: string[] = [];
   const r = await installVibe({
+    tr: en,
     installDir,
     plat: PLAT,
     version: '9.9.9',
@@ -210,6 +216,7 @@ test("a channel version's downloads are checked against their SHA-256", async ()
   const bad = served(zips, '9.9.9', 'sha256');
   bad.downloads.appServer.sha256 = 'f'.repeat(64);
   const refused = await installVibe({
+    tr: en,
     installDir: path.join(dir, 'tools', 'vibe-bad', '9.9.9'),
     plat: PLAT,
     version: '9.9.9',
@@ -228,6 +235,7 @@ test('the pinned version with no downloads given is fetched from the pin', async
   fs.mkdirSync(path.dirname(installDir), { recursive: true });
   const hits: string[] = [];
   const r = await installVibe({
+    tr: en,
     installDir,
     plat: PLAT,
     version: VIBE_VERSION,
@@ -248,6 +256,7 @@ test('the pinned version with no downloads given is fetched from the pin', async
 test('a version other than the pin, with no downloads given, is refused', async () => {
   const dir = tmp();
   const r = await installVibe({
+    tr: en,
     installDir: path.join(dir, 'x'),
     plat: PLAT,
     version: '0.0.1',
@@ -309,6 +318,7 @@ test('refusals leave nothing behind', async () => {
     const s = served({ ...good, ...zips });
     tweak(s);
     const r = await installVibe({
+      tr: en,
       installDir,
       plat: PLAT,
       version: '9.9.9',

@@ -16,6 +16,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { test } from 'node:test';
 import {
+  ambiguousLaunchMessage,
   checkInstalledCoreLocation,
   classifyAppLaunch,
   deriveAppSlug,
@@ -36,6 +37,7 @@ import {
   tweakableKitUserAppsRoot,
   type AppLocationInputs,
 } from '../src/app-location.ts';
+import { translator } from '../src/i18n.ts';
 
 /**
  * A base input set: dev fallback obvious, no installed apps, nothing selected.
@@ -369,6 +371,7 @@ test('relaunchArgsForCopy: the copy by --app-dir, stale selectors dropped', () =
   assert.equal(parseAppDirArg(again), copy);
   assert.equal(parseAppArg(again), null);
 });
+
 test('precedence 1: KIT_APP_DIR wins on a DEV launch', () => {
   const loc = resolveAppLocation(
     inputs({ env: { KIT_APP_DIR: '/dev/app' }, argv: ['--app-dir=/ignored'] }),
@@ -526,6 +529,7 @@ test('--app=<appSlug>: several copy folders -> its `main` opens, else the first 
     source: 'installed',
   });
 });
+
 // classifyAppLaunch is the non-throwing decision resolveAppLocation delegates
 // to; install-flow.ts resolveAppDir drives the zero-copy self-heal off
 // `create`, a case resolveAppLocation collapses into a throw. These pin the
@@ -596,6 +600,7 @@ test('classifyAppLaunch: bare packaged discovery -> none / the one app / the sta
     apps: ['a', 'b'],
   });
 });
+
 // The macOS Kit `.app` embeds the starter and is its launcher, but a Finder /
 // Dock double-click passes no --app: install-flow.ts resolveAppDir sets
 // defaultAppSlug so that bare launch means the starter, never another installed
@@ -741,6 +746,14 @@ test('packaged + several installed apps and no starter: throw naming them, point
     /Several apps are installed on this Kit \(a, b\)\. Open the one you want from your app menu\./,
   );
 });
+
+test("the several-apps message in the user's language lists the apps its way", () => {
+  assert.equal(
+    ambiguousLaunchMessage(translator('ja'), ['a', 'b']),
+    'このKitには複数のアプリがインストールされています（a、b）。目的のアプリをアプリメニューから開いてください。',
+  );
+});
+
 test('precedence 4: dev fallback only when NOT packaged and nothing selected', () => {
   const loc = resolveAppLocation(inputs());
   assert.deepEqual(loc, { dir: path.resolve('/repo/starter-app'), source: 'dev-fallback' });

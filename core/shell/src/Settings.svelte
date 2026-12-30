@@ -125,15 +125,15 @@
 
 <Modal
   class="a-set-full"
-  label={context.t('Settings', 'Paramètres')}
-  title={context.t('Settings', 'Paramètres')}
+  label={context.t('Settings', 'Paramètres', 'Einstellungen', 'Ajustes', '設定')}
+  title={context.t('Settings', 'Paramètres', 'Einstellungen', 'Ajustes', '設定')}
   onclose={licenseLocked ? undefined : onclose}
-  closeLabel={context.t('Close settings', 'Fermer les paramètres')}>
+  closeLabel={context.t('Close settings', 'Fermer les paramètres', 'Einstellungen schließen', 'Cerrar ajustes', '設定を閉じる')}>
   <div class="a-set-body" bind:this={setBodyEl}>
     <nav
       class="a-set-nav"
       style={setNavW != null ? `flex-basis: ${setNavW}px` : undefined}
-      aria-label={context.t('Settings sections', 'Sections des paramètres')}>
+      aria-label={context.t('Settings sections', 'Sections des paramètres', 'Einstellungsbereiche', 'Secciones de los ajustes', '設定のセクション')}>
       {#each sections as s, i}
         {#if s.global && !sections[i - 1]?.global}
           <hr class="a-set-nav-sep" />
@@ -154,16 +154,25 @@
             ? context.t(
                 'Enter your serial to unlock the rest of Settings.',
                 'Saisissez votre numéro de série pour débloquer le reste des paramètres.',
+                'Gib deine Seriennummer ein, um die restlichen Einstellungen freizuschalten.',
+                'Escribe tu número de serie para desbloquear el resto de los ajustes.',
+                'シリアル番号を入力して、設定の残りの部分をロック解除してください。',
               )
             : needsSetup
               ? aiLocked
                 ? context.t(
                     'Your AI choice needs Tweakable Pro - register a Pro serial or pick another option.',
                     'Votre choix d\'IA demande Tweakable Pro - enregistrez un numéro de série Pro ou choisissez une autre option.',
+                    'Deine KI-Wahl erfordert Tweakable Pro - registriere eine Pro-Seriennummer oder wähle eine andere Option.',
+                    'Tu elección de IA necesita Tweakable Pro - registra un número de serie Pro o elige otra opción.',
+                    '選択したAIにはTweakable Proが必要です：Proのシリアル番号を登録するか、別のオプションを選んでください。',
                   )
                 : context.t(
                     'The AI is not set up yet - configure it first.',
                     "L'IA n'est pas encore configurée - configurez-la d'abord.",
+                    'Die KI ist noch nicht eingerichtet - richte sie zuerst ein.',
+                    'La IA aún no está configurada - configúrala primero.',
+                    'AIがまだ設定されていません：先に設定してください。',
                   )
               : undefined}
           aria-current={panel.section === s.id ? 'true' : undefined}
@@ -202,6 +211,9 @@
       aria-label={context.t(
         'Resize the section list (double-click to reset)',
         'Redimensionner la liste des sections (double-clic pour réinitialiser)',
+        'Größe der Bereichsliste ändern (Doppelklick zum Zurücksetzen)',
+        'Cambiar el tamaño de la lista de secciones (doble clic para restablecer)',
+        'セクション一覧のサイズを変更（ダブルクリックでリセット）',
       )}
       onpointerdown={onResizeSetNav}
       ondblclick={() => saveSetNavW(SET_NAV_DEFAULT)}
@@ -222,6 +234,9 @@
       {context.t(
         'These control the assistant and its shell - not the app you are building.',
         "Ceci contrôle l'assistant et son shell - pas l'application que vous construisez.",
+        'Diese steuern den Assistenten und seine Shell - nicht die App, die du baust.',
+        'Estos ajustes controlan el asistente y su shell - no la app que estás creando.',
+        'これらはアシスタントとそのシェルを制御します（作成中のアプリではありません）。',
       )}
     </p>
   {/if}

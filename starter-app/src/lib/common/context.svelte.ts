@@ -3,79 +3,49 @@
 // pattern).
 //
 // One object, threaded everywhere, carrying the current language and the `t()`
-// inline translator. Every label in the app goes through `context.t(en, fr)`,
-// so switching the language re-renders reactively.
+// inline translator. Every label in the app goes through `context.t(en, fr, de,
+// es, ja)`, so switching the language re-renders reactively. The languages and
+// the translation itself ({name} placeholders) live in i18n.ts.
 //
 // This is the APP's own client context and its OWN language, separate from the
 // assistant's (the assistant has its own Context in the core). The app owns its
 // language: it is persisted in the app's own database and seeded on the server
-// (+layout.server.ts), which +layout.svelte hands to this Context; Settings >
-// General switches it live. The SERVER counterpart lives in
-// lib/server/context.ts (same t(en, fr) shape, used by the backend +
-// repositories/services).
+// (+layout.server.ts), which +layout.svelte hands to this Context; the Settings
+// switch it live. The SERVER counterpart lives in
+// lib/server/context.ts (same t(en, fr, de, es, ja) shape, used by the
+// backend + repositories/services).
 //==============================================================================
 
 import { getContext, setContext } from 'svelte';
+import { DEFAULT_LANG, type Lang, normalizeLang, translate } from './i18n';
 
-/**
- * Supported interface languages: English and French.
- */
-export const Lang = Object.freeze({ en: 'en', fr: 'fr' });
-
-export const DEFAULT_LANG = Lang.en;
-
-export type LangCode = (typeof Lang)[keyof typeof Lang];
-
-/**
- * Coerce anything to a valid language - default English.
- */
-export function normalizeLang(value: unknown): LangCode {
-  return value === Lang.fr ? Lang.fr : Lang.en;
-}
-
-/**
- * Inline translation, English first then French.
- */
-export function tt(langOrContext: Context | string, enLabel: string, frLabel: string) {
-  const lang = langOrContext instanceof Context ? langOrContext.getCurrentLang() : langOrContext;
-  return lang === Lang.fr ? frLabel : enLabel;
-}
+export { LANGS, langName } from './i18n';
 
 /**
  * The app Context. `lang` is reactive ($state), so `context.t(...)` in the
  * markup re-evaluates the instant the language changes - no reload needed.
  */
 export class Context {
-  #lang: LangCode = $state(DEFAULT_LANG);
+  #lang: Lang = $state(DEFAULT_LANG);
 
-  getCurrentLang() {
+  getCurrentLang(): Lang {
     return this.#lang;
   }
 
-  getDefaultLang() {
-    return DEFAULT_LANG;
-  }
-
   /**
-   * Set the current language (the app's own setting, Settings > General).
+   * Set the current language (the app's own setting, in its Settings).
    */
   setLang(value: unknown) {
     this.#lang = normalizeLang(value);
   }
 
   /**
-   * Inline translation, English first: context.t('Left panel', 'Panneau de
-   * gauche').
+   * Inline translation, one text per language: context.t('Left panel',
+   * 'Panneau de gauche', 'Linker Bereich', 'Panel izquierdo', '左パネル'),
+   * each value inline in its text.
    */
-  t(enLabel: string, frLabel: string) {
-    return tt(this.#lang, enLabel, frLabel);
-  }
-
-  /**
-   * Translate against an explicit language rather than the current one.
-   */
-  tt(lang: Context | string, enLabel: string, frLabel: string) {
-    return tt(lang, enLabel, frLabel);
+  t(enLabel: string, frLabel: string, deLabel: string, esLabel: string, jaLabel: string): string {
+    return translate(this.#lang, enLabel, frLabel, deLabel, esLabel, jaLabel);
   }
 }
 

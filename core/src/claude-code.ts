@@ -53,6 +53,7 @@ import {
 } from './agent-cli';
 import { stripTerminalEscapes } from './agent-prompts';
 import type { ContainmentScope } from './containment';
+import type { Translate } from './i18n';
 
 /**
  * The pinned Claude Code version (an npm `stable` release): the first install
@@ -229,6 +230,10 @@ export function installClaudeCode(opts: {
   plat: ClaudePlatform;
   version?: string;
   onOutput: (text: string) => void;
+  /**
+   * The language of the failure the user sees.
+   */
+  tr: Translate;
 }): Promise<InstallResult> {
   const { paths, plat } = opts;
   const version = opts.version ?? CLAUDE_CODE_VERSION;
@@ -240,6 +245,7 @@ export function installClaudeCode(opts: {
     findBinary: (dir) => findClaudeBinary(dir, plat),
     missing: `${plat.pkg} (no ${plat.bin})`,
     onOutput: opts.onOutput,
+    tr: opts.tr,
   });
 }
 

@@ -1,6 +1,6 @@
 {
   "name": "tweakable-desktop-starter-app-sveltekit",
-  "version": "1.28.14",
+  "version": "1.29.11",
   "private": true,
   "type": "module",
   "description": "Tweakable starter app (SvelteKit): a small notes app with its own Node backend and SQLite database, and its own Electron main process. Reshaped from the inside by the Tweakable assistant.",
@@ -11,7 +11,7 @@
     "build": "svelte-kit sync && vite build --logLevel warn",
     "check": "svelte-kit sync && svelte-check",
     "preview": "vite preview",
-    "lint": "prettier --check . && eslint .",
+    "lint": "eslint . && prettier --check .",
     "format": "prettier --write .",
     "test": "vitest run",
     "test:e2e": "playwright test",

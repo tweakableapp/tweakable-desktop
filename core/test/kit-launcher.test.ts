@@ -182,6 +182,12 @@ test(
     const fr = runLauncher({ restricted: true, lang: 'fr_CA.UTF-8', tools: { zenity: { rc: 0 } } });
     assert.match(fr.stderr, /Test Kit ne peut pas démarrer/);
     assert.match(fr.stderr, /tweakable-launch" --add-apparmor-profile/);
+
+    const de = runLauncher({ restricted: true, lang: 'de_DE.UTF-8', tools: { zenity: { rc: 0 } } });
+    assert.match(de.stderr, /Test Kit kann nicht starten/);
+    const ja = runLauncher({ restricted: true, lang: 'ja_JP.UTF-8', tools: { zenity: { rc: 0 } } });
+    assert.match(ja.stderr, /Test Kitを起動できません/);
+    assert.match(ja.stderr, /tweakable-launch" --add-apparmor-profile/);
   },
 );
 

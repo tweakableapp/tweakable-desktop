@@ -110,9 +110,20 @@
       versions,
       appearancePrefs.appVersionShown,
       appearancePrefs.tweakableVersionsShown,
-      context.t('Base app', 'App de base'),
+      context.t('Base app', 'App de base', 'Basis-App', 'App base', 'ベースアプリ'),
     ),
   );
+
+  /**
+   * The buttons whose name and tooltip are the same label.
+   */
+  const assistantLabel = $derived(
+    context.t('Assistant', 'Assistant', 'Assistent', 'Asistente', 'アシスタント'),
+  );
+  const zoomOutLabel = $derived(
+    context.t('Zoom out', 'Zoom arrière', 'Verkleinern', 'Alejar', '縮小'),
+  );
+  const zoomInLabel = $derived(context.t('Zoom in', 'Zoom avant', 'Vergrößern', 'Acercar', '拡大'));
 
   onMount(() => {
     const t = tw();
@@ -221,12 +232,27 @@
         title={context.t(
           'This is a paid app on trial. Click to open the assistant and enter your serial.',
           "Ceci est une application payante en essai. Cliquez pour ouvrir l'assistant et saisir votre numéro de série.",
+          'Dies ist eine kostenpflichtige App in der Testphase. Klicke, um den Assistenten zu öffnen und deine Seriennummer einzugeben.',
+          'Esta es una app de pago en prueba. Haz clic para abrir el asistente y escribir tu número de serie.',
+          'これは試用期間中の有料アプリです。クリックしてアシスタントを開き、シリアル番号を入力してください。',
         )}
         onclick={openLicense}
       >
         {trialDays > 0
-          ? context.t(`Trial - ${trialDays}d`, `Essai - ${trialDays}j`)
-          : context.t('Trial ended', 'Essai terminé')}
+          ? context.t(
+              `Trial - ${trialDays}d`,
+              `Essai - ${trialDays}j`,
+              `Testphase - ${trialDays} T.`,
+              `Prueba - ${trialDays}d`,
+              `試用期間：残り${trialDays}日`,
+            )
+          : context.t(
+              'Trial ended',
+              'Essai terminé',
+              'Testphase abgelaufen',
+              'Prueba terminada',
+              '試用期間終了',
+            )}
       </button>
     {/if}
   </div>
@@ -241,15 +267,27 @@
         class:is-busy={agentBusy}
         type="button"
         disabled={agentBusy}
-        aria-label={context.t('Review pending changes', 'Examiner les changements en attente')}
+        aria-label={context.t(
+          'Review pending changes',
+          'Examiner les changements en attente',
+          'Ausstehende Änderungen prüfen',
+          'Revisar cambios pendientes',
+          '保留中の変更を確認',
+        )}
         title={agentBusy
           ? context.t(
               'The assistant is still working - you can review the changes once it finishes.',
               "L'assistant travaille encore - vous pourrez examiner les changements une fois terminé.",
+              'Der Assistent arbeitet noch - du kannst die Änderungen prüfen, sobald er fertig ist.',
+              'El asistente sigue trabajando: podrás revisar los cambios cuando termine.',
+              'アシスタントはまだ作業中です：終了したら変更を確認できます。',
             )
           : context.t(
               'The app has changes that are not applied yet - click to review and approve them.',
               "L'application a des changements non encore appliqués - cliquez pour les examiner et les approuver.",
+              'Die App hat noch nicht übernommene Änderungen - klicke, um sie zu prüfen und zu genehmigen.',
+              'La app tiene cambios que aún no se han aplicado: haz clic para revisarlos y aprobarlos.',
+              'アプリにまだ適用されていない変更があります：クリックして確認し、承認してください。',
             )}
         onclick={openReview}
       >
@@ -266,9 +304,13 @@
           <path d="M18.5 2.5a2.12 2.12 0 0 1 3 3L12 15l-4 1 1-4Z" />
         </svg>
         <span
-          >{context.t('Changes to review', 'Changements à examiner')}{pendingReview >= 1
-            ? ` (${pendingReview})`
-            : ''}</span
+          >{context.t(
+            `Changes to review (${pendingReview})`,
+            `Changements à examiner (${pendingReview})`,
+            `Zu prüfende Änderungen (${pendingReview})`,
+            `Cambios por revisar (${pendingReview})`,
+            `確認待ちの変更（${pendingReview}）`,
+          )}</span
         >
       </button>
     {/if}
@@ -278,8 +320,8 @@
     <button
       class="tb-icon tb-assistant"
       type="button"
-      aria-label={context.t('Assistant', 'Assistant')}
-      title={context.t('Assistant', 'Assistant')}
+      aria-label={assistantLabel}
+      title={assistantLabel}
       onclick={summonAssistant}
     >
       <AssistantMark />
@@ -287,8 +329,14 @@
     <button
       class="tb-icon"
       type="button"
-      aria-label={context.t('Settings', 'Paramètres')}
-      title={context.t('App Settings', "Paramètres de l'application")}
+      aria-label={context.t('Settings', 'Paramètres', 'Einstellungen', 'Ajustes', '設定')}
+      title={context.t(
+        'App Settings',
+        "Paramètres de l'application",
+        'App-Einstellungen',
+        'Ajustes de la app',
+        'アプリの設定',
+      )}
       onclick={openSettings}
     >
       <svg
@@ -313,23 +361,35 @@
         <button
           class="tb-zoom-btn"
           type="button"
-          aria-label={context.t('Zoom out', 'Zoom arrière')}
-          title={context.t('Zoom out', 'Zoom arrière')}
+          aria-label={zoomOutLabel}
+          title={zoomOutLabel}
           disabled={zoom <= ZOOM_MIN + 0.001}
           onclick={zoomOut}>&minus;</button
         >
         <button
           class="tb-zoom-pct"
           type="button"
-          aria-label={context.t('Reset zoom', 'Réinitialiser le zoom')}
-          title={context.t('Reset zoom to 100%', 'Réinitialiser le zoom à 100%')}
+          aria-label={context.t(
+            'Reset zoom',
+            'Réinitialiser le zoom',
+            'Zoom zurücksetzen',
+            'Restablecer zoom',
+            'ズームをリセット',
+          )}
+          title={context.t(
+            'Reset zoom to 100%',
+            'Réinitialiser le zoom à 100%',
+            'Zoom auf 100 % zurücksetzen',
+            'Restablecer el zoom al 100%',
+            'ズームを100%にリセット',
+          )}
           onclick={zoomReset}>{Math.round(zoom * 100)}%</button
         >
         <button
           class="tb-zoom-btn"
           type="button"
-          aria-label={context.t('Zoom in', 'Zoom avant')}
-          title={context.t('Zoom in', 'Zoom avant')}
+          aria-label={zoomInLabel}
+          title={zoomInLabel}
           disabled={zoom >= ZOOM_MAX - 0.001}
           onclick={zoomIn}>+</button
         >
@@ -342,7 +402,7 @@
         <button
           class="tb-win"
           type="button"
-          aria-label={context.t('Minimize', 'Réduire')}
+          aria-label={context.t('Minimize', 'Réduire', 'Minimieren', 'Minimizar', '最小化')}
           onclick={() => tw()?.win?.minimize()}
         >
           <svg viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
@@ -353,8 +413,8 @@
           class="tb-win"
           type="button"
           aria-label={maximized
-            ? context.t('Restore', 'Restaurer')
-            : context.t('Maximize', 'Agrandir')}
+            ? context.t('Restore', 'Restaurer', 'Wiederherstellen', 'Restaurar', '復元')
+            : context.t('Maximize', 'Agrandir', 'Maximieren', 'Maximizar', '最大化')}
           onclick={() => tw()?.win?.toggleMaximize()}
         >
           <svg
@@ -370,7 +430,7 @@
         <button
           class="tb-win tb-win-close"
           type="button"
-          aria-label={context.t('Close', 'Fermer')}
+          aria-label={context.t('Close', 'Fermer', 'Schließen', 'Cerrar', '閉じる')}
           onclick={() => tw()?.win?.close()}
         >
           <svg viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">

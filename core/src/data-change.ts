@@ -53,6 +53,7 @@ import type {
   TableEffect,
 } from './data-change-runner';
 import { errorText } from './error-text';
+import { normalizeLang, translator, type Lang } from './i18n';
 import type { NodeInvocation } from './node-runtime';
 
 /**
@@ -226,6 +227,8 @@ export function spawnChangeRunner(
   job: ChangeJob | ReadJob,
   timeoutMs: number,
 ): Promise<ChangeOutcome | ReadOutcome> {
+  // The job's language: its texts are the user's to read.
+  const context = translator(normalizeLang(job.lang));
   return new Promise((resolve) => {
     let done = false;
     const finish = (outcome: ChangeOutcome | ReadOutcome): void => {
@@ -240,10 +243,17 @@ export function spawnChangeRunner(
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
     });
+    const seconds = Math.round(timeoutMs / 1000);
     const stopped: ChangeOutcome = {
       ok: false,
       code: 'error',
-      error: `the request did not finish in ${Math.round(timeoutMs / 1000)} seconds and was stopped`,
+      error: context.t(
+        `the request did not finish in ${seconds} seconds and was stopped`,
+        `la demande ne s'est pas terminée en ${seconds} secondes et a été arrêtée`,
+        `die Anfrage wurde nicht innerhalb von ${seconds} Sekunden abgeschlossen und daher gestoppt`,
+        `la solicitud no terminó en ${seconds} segundos y se detuvo`,
+        `リクエストが${seconds}秒以内に終わらなかったため、停止しました`,
+      ),
     };
     let timedOut = false;
     let goneTimer: NodeJS.Timeout | undefined;
@@ -267,13 +277,24 @@ export function spawnChangeRunner(
         if (typeof outcome?.ok !== 'boolean') throw new Error('no outcome');
         finish(outcome);
       } catch {
+        // The last line the runner wrote on stderr (its own error, in
+        // English), or that it said nothing.
+        const detail =
+          err.trim().split('\n').pop() ||
+          context.t('no answer', 'aucune réponse', 'keine Antwort', 'sin respuesta', '応答なし');
         finish(
           timedOut
             ? stopped
             : {
                 ok: false,
                 code: 'error',
-                error: `the request could not be run (${err.trim().split('\n').pop() || 'no answer'})`,
+                error: context.t(
+                  `the request could not be run (${detail})`,
+                  `la demande n'a pas pu être exécutée (${detail})`,
+                  `die Anfrage konnte nicht ausgeführt werden (${detail})`,
+                  `no se pudo ejecutar la solicitud (${detail})`,
+                  `リクエストを実行できませんでした（${detail}）`,
+                ),
               },
         );
       }
@@ -293,6 +314,10 @@ export async function tryChange(opts: {
   statements: string[];
   snapshot: SnapshotDb;
   runner: ChangeRunner;
+  /**
+   * The language of the texts the user reads (English when absent).
+   */
+  lang?: Lang;
 }): Promise<ChangeOutcome> {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tweakable-try-'));
   try {
@@ -301,7 +326,7 @@ export async function tryChange(opts: {
     await opts.snapshot(opts.dbPath, before);
     fs.copyFileSync(before, work);
     return await opts.runner(
-      { dbPath: work, beforePath: before, statements: opts.statements },
+      { dbPath: work, beforePath: before, statements: opts.statements, lang: opts.lang },
       TRY_TIMEOUT_MS,
     );
   } catch (err) {
@@ -387,6 +412,10 @@ export async function runChange(opts: {
   runner: ChangeRunner;
   now: number;
   auto?: boolean;
+  /**
+   * The language of the texts the user reads (English when absent).
+   */
+  lang?: Lang;
 }): Promise<ChangeOutcome> {
   const dir = undoDir(opts.storeDir);
   const fresh = `${dir}.new`;
@@ -398,7 +427,7 @@ export async function runChange(opts: {
     const before = path.join(fresh, UNDO_DB);
     await opts.snapshot(opts.dbPath, before);
     const outcome = await opts.runner(
-      { dbPath: opts.dbPath, beforePath: before, statements: opts.statements },
+      { dbPath: opts.dbPath, beforePath: before, statements: opts.statements, lang: opts.lang },
       RUN_TIMEOUT_MS,
     );
     if (!outcome.ok) {
@@ -490,16 +519,28 @@ export function clearUndo(storeDir: string): void {
  * (`<store>/data-before-move/<stamp>/data.db`, kept 30 days): an Undo discards
  * everything entered since the request ran, and that must stay recoverable.
  * Returns where it was set aside. Throws, with the data untouched, when there
- * is nothing to undo or the current data cannot be set aside.
+ * is nothing to undo (in `lang`, the user reads it) or the current data cannot
+ * be set aside.
  */
 export async function undoChange(opts: {
   dbPath: string;
   storeDir: string;
   snapshot: SnapshotDb;
   now: Date;
+  lang?: Lang;
 }): Promise<string> {
   const kept = path.join(undoDir(opts.storeDir), UNDO_DB);
-  if (!fs.existsSync(kept)) throw new Error('there is nothing to undo');
+  if (!fs.existsSync(kept)) {
+    throw new Error(
+      translator(normalizeLang(opts.lang)).t(
+        'there is nothing to undo',
+        "il n'y a rien à annuler",
+        'es gibt nichts rückgängig zu machen',
+        'no hay nada que deshacer',
+        '元に戻すものはありません',
+      ),
+    );
+  }
   const aside = dataBeforeMoveDir(opts.storeDir, opts.now);
   fs.mkdirSync(aside, { recursive: true });
   const asideDb = path.join(aside, path.basename(opts.dbPath));

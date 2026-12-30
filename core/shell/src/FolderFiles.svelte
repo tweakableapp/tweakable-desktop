@@ -40,30 +40,39 @@
       <span class="a-gitc-kind" data-kind={f.both ? 'both' : empty ? 'left-out' : f.kind}
         >{empty
           ? f.kind === 'added'
-            ? context.t('added - empty, left out', 'ajouté - vide, laissé de côté')
-            : context.t('emptied - left out', 'vidé - laissé de côté')
+            ? context.t('added - empty, left out', 'ajouté - vide, laissé de côté', 'hinzugefügt - leer, ausgelassen', 'añadido - vacío, omitido', '追加（空のため除外）')
+            : context.t('emptied - left out', 'vidé - laissé de côté', 'geleert - ausgelassen', 'vaciado - omitido', '空になったため除外')
           : f.both && bothLabel
           ? context.t(
               'changed on both sides - the folder’s version wins',
               'modifié des deux côtés - la version du dossier l’emporte',
+              'auf beiden Seiten geändert - die Version des Ordners gewinnt',
+              'cambiado en ambos lados - gana la versión de la carpeta',
+              '両方で変更：フォルダーのバージョンが優先されます',
             )
           : f.kind === 'added'
-            ? context.t('added', 'ajouté')
+            ? context.t('added', 'ajouté', 'hinzugefügt', 'añadido', '追加')
             : f.kind === 'deleted'
-              ? context.t('deleted', 'supprimé')
+              ? context.t('deleted', 'supprimé', 'gelöscht', 'eliminado', '削除')
               : f.kind === 'renamed'
-                ? context.t('renamed', 'renommé')
+                ? context.t('renamed', 'renommé', 'umbenannt', 'renombrado', '名前を変更')
                 : f.kind === 'conflict'
-                  ? context.t('both changed', 'modifié des deux côtés')
+                  ? context.t('both changed', 'modifié des deux côtés', 'auf beiden Seiten geändert', 'cambiado en ambos lados', '両方で変更')
                   : f.kind === 'differs'
-                    ? context.t('different content', 'contenu différent')
-                    : context.t('modified', 'modifié')}</span>
+                    ? context.t('different content', 'contenu différent', 'anderer Inhalt', 'contenido distinto', '内容が異なる')
+                    : context.t('modified', 'modifié', 'geändert', 'modificado', '変更')}</span>
     </li>
   {/each}
 </ul>
 {#if files.length > 6 && !all}
   <button class="a-check-link a-gitc-more" type="button" onclick={onshowall}
-    >{context.t(`Show all ${files.length}`, `Tout afficher (${files.length})`)}</button>
+    >{context.t(
+      `Show all ${files.length}`,
+      `Tout afficher (${files.length})`,
+      `Alle ${files.length} anzeigen`,
+      `Mostrar todos (${files.length})`,
+      `${files.length}件すべて表示`,
+    )}</button>
 {/if}
 
 <style>

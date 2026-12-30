@@ -46,7 +46,7 @@
   const { data }: PageProps = $props();
 
   /**
-   * The app's Context: the `context.t(en, fr)` i18n pattern.
+   * The app's Context: the `context.t(en, fr, de, es, ja)` i18n pattern.
    * Every label goes through it, and its language is the app's OWN setting
    * (separate from the assistant's), switched live from the app's Settings >
    * General.
@@ -158,7 +158,13 @@
   async function duplicateNote(note: Note) {
     try {
       const copy = await notesApi.create(lang(), {
-        title: context.t(`${note.title} (copy)`, `${note.title} (copie)`),
+        title: context.t(
+          `${note.title} (copy)`,
+          `${note.title} (copie)`,
+          `${note.title} (Kopie)`,
+          `${note.title} (copia)`,
+          `${note.title}（コピー）`,
+        ),
         body: note.body,
         color: note.color,
         after: note.id,
@@ -211,37 +217,51 @@
   }
 
   function skippedMessage(skipped: SkippedFile[]): string {
-    const names = (reason: SkippedFile['reason']) =>
-      skipped
-        .filter((f) => f.reason === reason)
-        .map((f) => f.name)
-        .join(', ');
+    // The names for one reason, as each language lists them (Japanese with
+    // 、), once.
+    const names = (reason: SkippedFile['reason']) => {
+      const list = skipped.filter((f) => f.reason === reason).map((f) => f.name);
+      return { comma: list.join(', '), ja: list.join('、') };
+    };
+    const type = names('type');
+    const size = names('size');
+    const unreadable = names('unreadable');
     const parts: string[] = [];
-    if (names('type')) {
+    if (type.comma) {
       parts.push(
         context.t(
-          `Only .txt and .md files become notes: ${names('type')}.`,
-          `Seuls les fichiers .txt et .md deviennent des notes : ${names('type')}.`,
+          `Only .txt and .md files become notes: ${type.comma}.`,
+          `Seuls les fichiers .txt et .md deviennent des notes : ${type.comma}.`,
+          `Nur .txt- und .md-Dateien werden zu Notizen: ${type.comma}.`,
+          `Solo los archivos .txt y .md se convierten en notas: ${type.comma}.`,
+          `メモにできるのは.txtと.mdファイルだけです：${type.ja}。`,
         ),
       );
     }
-    if (names('size')) {
+    if (size.comma) {
       parts.push(
         context.t(
-          `Too large to become a note: ${names('size')}.`,
-          `Trop volumineux pour devenir une note : ${names('size')}.`,
+          `Too large to become a note: ${size.comma}.`,
+          `Trop volumineux pour devenir une note : ${size.comma}.`,
+          `Zu groß für eine Notiz: ${size.comma}.`,
+          `Demasiado grande para convertirse en nota: ${size.comma}.`,
+          `大きすぎてメモにできません：${size.ja}。`,
         ),
       );
     }
-    if (names('unreadable')) {
+    if (unreadable.comma) {
       parts.push(
         context.t(
-          `Could not be read: ${names('unreadable')}.`,
-          `Lecture impossible : ${names('unreadable')}.`,
+          `Could not be read: ${unreadable.comma}.`,
+          `Lecture impossible : ${unreadable.comma}.`,
+          `Nicht lesbar: ${unreadable.comma}.`,
+          `No se pudieron leer: ${unreadable.comma}.`,
+          `読み取れませんでした：${unreadable.ja}。`,
         ),
       );
     }
-    return parts.join(' ');
+    // Japanese sentences follow each other with no space.
+    return parts.join(context.t(' ', ' ', ' ', ' ', ''));
   }
 
   // The files the app was launched with, then any opened while it runs
@@ -266,12 +286,24 @@
 
   function noteMenuItems(note: Note, onBoard: boolean): MenuItem[] {
     return [
-      { label: context.t('Edit', 'Modifier'), onSelect: () => openNote(note.id) },
-      { label: context.t('Duplicate', 'Dupliquer'), onSelect: () => void duplicateNote(note) },
+      {
+        label: context.t('Edit', 'Modifier', 'Bearbeiten', 'Editar', '編集'),
+        onSelect: () => openNote(note.id),
+      },
+      {
+        label: context.t('Duplicate', 'Dupliquer', 'Duplizieren', 'Duplicar', '複製'),
+        onSelect: () => void duplicateNote(note),
+      },
       ...(onBoard
         ? [
             {
-              label: context.t('Fit the card to its text', 'Ajuster la carte au texte'),
+              label: context.t(
+                'Fit the card to its text',
+                'Ajuster la carte au texte',
+                'Karte an den Text anpassen',
+                'Ajustar la tarjeta a su texto',
+                'カードをテキストに合わせる',
+              ),
               disabled: note.board_h === null,
               onSelect: () => void changeCard(note.id, { board_h: null }),
             },
@@ -279,7 +311,13 @@
         : []),
       'separator',
       {
-        label: context.t('Delete note', 'Supprimer la note'),
+        label: context.t(
+          'Delete note',
+          'Supprimer la note',
+          'Notiz löschen',
+          'Eliminar nota',
+          'メモを削除',
+        ),
         danger: true,
         onSelect: () => void removeNote(note.id),
       },
@@ -306,13 +344,46 @@
   type TopTab = 'overview' | 'ideas' | 'app-help' | 'tweakable-help';
   let tab = $state<TopTab>('overview');
   const topTabs = $derived([
-    { id: 'overview' as const, label: context.t('Notes overview', 'Aperçu des notes') },
-    { id: 'app-help' as const, label: context.t('App help', "Aide de l'application") },
+    {
+      id: 'overview' as const,
+      label: context.t(
+        'Notes overview',
+        'Aperçu des notes',
+        'Notizübersicht',
+        'Resumen de notas',
+        'メモの概要',
+      ),
+    },
+    {
+      id: 'app-help' as const,
+      label: context.t(
+        'App help',
+        "Aide de l'application",
+        'App-Hilfe',
+        'Ayuda de la app',
+        'アプリのヘルプ',
+      ),
+    },
     {
       id: 'ideas' as const,
-      label: context.t('Try asking the Assistant', "Essayez de demander à l'Assistant"),
+      label: context.t(
+        'Try asking the Assistant',
+        "Essayez de demander à l'Assistant",
+        'Den Assistenten fragen',
+        'Intenta pedirle al asistente',
+        'アシスタントに頼んでみましょう',
+      ),
     },
-    { id: 'tweakable-help' as const, label: context.t('Tweakable help', 'Aide Tweakable') },
+    {
+      id: 'tweakable-help' as const,
+      label: context.t(
+        'Tweakable help',
+        'Aide Tweakable',
+        'Tweakable-Hilfe',
+        'Ayuda de Tweakable',
+        'Tweakableヘルプ',
+      ),
+    },
   ]);
   /**
    * The tab shown (back to the overview if the chosen one went away).
@@ -469,14 +540,28 @@
 <main class="layout">
   <section class="left" style="width:{leftW}px" bind:this={leftEl}>
     <header class="section-head">
-      <h2 class="section-title">{context.t('My notes', 'Mes notes')}</h2>
+      <h2 class="section-title">
+        {context.t('My notes', 'Mes notes', 'Meine Notizen', 'Mis notas', '自分のメモ')}
+      </h2>
       {#if notes.length > 0}
         <button
           class="ui-icon-btn search-toggle"
           type="button"
           aria-pressed={notesSearch}
-          aria-label={context.t('Search notes', 'Rechercher des notes')}
-          title={context.t('Search notes', 'Rechercher des notes')}
+          aria-label={context.t(
+            'Search notes',
+            'Rechercher des notes',
+            'Notizen durchsuchen',
+            'Buscar notas',
+            'メモを検索',
+          )}
+          title={context.t(
+            'Search notes',
+            'Rechercher des notes',
+            'Notizen durchsuchen',
+            'Buscar notas',
+            'メモを検索',
+          )}
           onclick={() => (notesSearch = !notesSearch)}
         >
           <svg viewBox="0 0 24 24" aria-hidden="true"
@@ -504,7 +589,13 @@
       onpointerdown={onResizeX}
       role="separator"
       aria-orientation="vertical"
-      aria-label={context.t('Resize left panel', 'Redimensionner le panneau de gauche')}
+      aria-label={context.t(
+        'Resize left panel',
+        'Redimensionner le panneau de gauche',
+        'Größe des linken Bereichs ändern',
+        'Cambiar el tamaño del panel izquierdo',
+        '左パネルのサイズを変更',
+      )}
     ></div>
   </section>
 
@@ -516,7 +607,13 @@
           class="tabs"
           role="tablist"
           tabindex="-1"
-          aria-label={context.t('Top panel', 'Panneau du haut')}
+          aria-label={context.t(
+            'Top panel',
+            'Panneau du haut',
+            'Oberer Bereich',
+            'Panel superior',
+            '上部パネル',
+          )}
           onkeydown={onTabsKey}
         >
           {#each topTabs as t (t.id)}
@@ -549,13 +646,21 @@
         onpointerdown={onResizeY}
         role="separator"
         aria-orientation="horizontal"
-        aria-label={context.t('Resize top pane', 'Redimensionner le volet supérieur')}
+        aria-label={context.t(
+          'Resize top pane',
+          'Redimensionner le volet supérieur',
+          'Größe des oberen Bereichs ändern',
+          'Cambiar el tamaño del panel superior',
+          '上部ペインのサイズを変更',
+        )}
       ></div>
     </div>
 
     <div class="pane-bottom">
       <header class="section-head">
-        <h2 class="section-title">{context.t('Board', 'Tableau')}</h2>
+        <h2 class="section-title">
+          {context.t('Board', 'Tableau', 'Pinnwand', 'Tablero', 'ボード')}
+        </h2>
         <!-- Hidden with the title bar's when Settings > Appearance turns the
              zoom control off (Ctrl/Cmd + wheel over the board still zooms it).
         -->
@@ -565,19 +670,26 @@
               class="zoom-btn"
               onclick={() => setBoardZoom(boardZoom - 0.1)}
               disabled={boardZoom <= LIMITS.boardZoom[0]}
-              aria-label={context.t('Zoom out', 'Zoom arrière')}>&minus;</button
+              aria-label={context.t('Zoom out', 'Zoom arrière', 'Verkleinern', 'Alejar', '縮小')}
+              >&minus;</button
             >
             <button
               class="zoom-btn pct"
               onclick={() => setBoardZoom(1)}
-              aria-label={context.t('Reset zoom', 'Réinitialiser le zoom')}
-              >{Math.round(boardZoom * 100)}%</button
+              aria-label={context.t(
+                'Reset zoom',
+                'Réinitialiser le zoom',
+                'Zoom zurücksetzen',
+                'Restablecer zoom',
+                'ズームをリセット',
+              )}>{Math.round(boardZoom * 100)}%</button
             >
             <button
               class="zoom-btn"
               onclick={() => setBoardZoom(boardZoom + 0.1)}
               disabled={boardZoom >= LIMITS.boardZoom[1]}
-              aria-label={context.t('Zoom in', 'Zoom avant')}>+</button
+              aria-label={context.t('Zoom in', 'Zoom avant', 'Vergrößern', 'Acercar', '拡大')}
+              >+</button
             >
           </div>
         {/if}
@@ -618,7 +730,7 @@
         <button
           class="ui-icon-btn"
           type="button"
-          aria-label={context.t('Dismiss', 'Fermer')}
+          aria-label={context.t('Dismiss', 'Fermer', 'Schließen', 'Cerrar', '閉じる')}
           onclick={() => (errorMsg = '')}>&times;</button
         >
       </div>

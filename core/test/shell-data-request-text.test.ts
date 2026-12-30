@@ -21,9 +21,11 @@ import {
   tableEffectText,
 } from '../shell/src/data-request-text.ts';
 import type { DataTableEffect } from '../src/shell-bridge.ts';
+import { translator } from '../src/i18n';
 
-const en = { t: (enLabel: string) => enLabel };
-const fr = { t: (_enLabel: string, frLabel: string) => frLabel };
+const en = translator('en');
+const fr = translator('fr');
+const ja = translator('ja');
 
 const effect = (
   table: string,
@@ -54,12 +56,17 @@ test('the rows of a table: only what happened, the French agreeing with "lignes"
   assert.equal(tableEffectText(fr, effect('notes', 2, 1, 0)), '2 ajoutées, 1 modifiée');
   assert.equal(tableEffectText(en, effect('notes', 0, 0, 1)), '1 deleted');
   assert.equal(tableEffectText(fr, effect('notes', 0, 0, 3)), '3 supprimées');
+  assert.equal(tableEffectText(ja, effect('notes', 2, 1, 0)), '2件追加、1件変更');
 });
 
 test('everything a request did, in one line', () => {
   const tables = [effect('notes', 0, 0, 2), effect('tags', 1, 0, 0)];
   assert.equal(effectSummary(en, tables), 'notes: 2 deleted; tags: 1 added');
   assert.equal(effectSummary(fr, tables), 'notes : 2 supprimées ; tags : 1 ajoutée');
+  assert.equal(
+    effectSummary(ja, [effect('notes', 2, 1, 0), effect('tags', 1, 0, 0)]),
+    'notes：2件追加、1件変更／tags：1件追加',
+  );
   assert.equal(effectSummary(en, []), 'No row was changed');
   assert.equal(effectSummary(fr, []), "Aucune ligne n'a été modifiée");
 });

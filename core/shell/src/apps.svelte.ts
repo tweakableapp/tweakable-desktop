@@ -115,6 +115,9 @@ export async function importFinished(context: Translate, code: number | null): P
         context.t(
           `The backup's data is in "${restoreOf}" (right away if it is open, else the next time you open it). Your previous data was saved as an export file first.`,
           `Les données de la sauvegarde sont dans « ${restoreOf} » (tout de suite si elle est ouverte, sinon à sa prochaine ouverture). Vos données précédentes ont d'abord été enregistrées dans un fichier d'export.`,
+          `Die Daten der Sicherung kommen in „${restoreOf}“ (sofort, wenn die App geöffnet ist, sonst beim nächsten Öffnen). Deine bisherigen Daten wurden vorher als Exportdatei gespeichert.`,
+          `Los datos de la copia de seguridad están en “${restoreOf}” (al instante si está abierta; si no, la próxima vez que la abras). Tus datos anteriores se guardaron antes como archivo de exportación.`,
+          `バックアップのデータは「${restoreOf}」に入りました（開いている場合はすぐに、そうでなければ次に開いたときに）。以前のデータは、先にエクスポートファイルとして保存されました。`,
         ),
       );
     } else {
@@ -125,6 +128,9 @@ export async function importFinished(context: Translate, code: number | null): P
       context.t(
         'App installed. Click "Open" in the list above to launch it.',
         'Application installée. Cliquez sur « Ouvrir » dans la liste ci-dessus pour la lancer.',
+        'App installiert. Klicke in der Liste oben auf „Öffnen“, um sie zu starten.',
+        'App instalada. Haz clic en “Abrir” en la lista de arriba para iniciarla.',
+        'アプリをインストールしました。上のリストの「開く」をクリックすると起動します。',
       ),
     );
   } else {
@@ -174,10 +180,16 @@ export async function exportApp(
           ? context.t(
               `Exported to ${where}. Whoever receives this file needs nothing else: it installs ${apps.kitName} and the app.`,
               `Exporté vers ${where}. La personne qui reçoit ce fichier n'a besoin de rien d'autre : il installe ${apps.kitName} et l'application.`,
+              `Exportiert nach ${where}. Wer diese Datei erhält, braucht nichts weiter: Sie installiert ${apps.kitName} und die App.`,
+              `Exportado a ${where}. Quien reciba este archivo no necesita nada más: instala ${apps.kitName} y la app.`,
+              `${where}にエクスポートしました。このファイルを受け取った人は、ほかに何も必要ありません：${apps.kitName}とアプリがインストールされます。`,
             )
           : context.t(
               `${res.paths.length} files exported to ${where}, one per system. Whoever receives one needs nothing else: it installs ${apps.kitName} and the app.`,
               `${res.paths.length} fichiers exportés vers ${where}, un par système. La personne qui en reçoit un n'a besoin de rien d'autre : il installe ${apps.kitName} et l'application.`,
+              `${res.paths.length} Dateien nach ${where} exportiert, eine pro System. Wer eine erhält, braucht nichts weiter: Sie installiert ${apps.kitName} und die App.`,
+              `${res.paths.length} archivos exportados a ${where}, uno por sistema. Quien reciba uno no necesita nada más: instala ${apps.kitName} y la app.`,
+              `${res.paths.length}個のファイルを${where}にエクスポートしました（システムごとに1つ）。受け取った人は他に何も必要ありません：${apps.kitName}とアプリがインストールされます。`,
             ),
       );
     } else if (res.ok && res.path) {
@@ -188,6 +200,9 @@ export async function exportApp(
         context.t(
           `Exported to ${res.path}. Whoever opens this file needs the same Kit installed.`,
           `Exporté vers ${res.path}. Quiconque ouvre ce fichier doit avoir le même Kit installé.`,
+          `Exportiert nach ${res.path}. Wer diese Datei öffnet, muss dasselbe Kit installiert haben.`,
+          `Exportado a ${res.path}. Quien abra este archivo necesita tener instalado el mismo Kit.`,
+          `${res.path}にエクスポートしました。このファイルを開く人には、同じKitのインストールが必要です。`,
         ),
       );
     } else if (res.error) {

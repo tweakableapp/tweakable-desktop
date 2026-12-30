@@ -68,6 +68,7 @@ import {
 } from './data-read';
 import { NO_DATABASE, parseDataRequest, runDataSchema, type DataResult } from './data-request';
 import { errorText } from './error-text';
+import { translator, type Translate } from './i18n';
 import type {
   DataChangePending,
   DataReadPending,
@@ -110,6 +111,12 @@ export interface DataRequestFlowDeps {
    */
   log?: (text: string) => void;
   now?: () => number;
+  /**
+   * The language of the texts the user reads in the Assistant window (an
+   * error on a request), asked each time: the user may change it. Absent =
+   * English. What the agent is told stays English.
+   */
+  context?: () => Translate;
 }
 
 export interface DataRequestFlow {
@@ -174,27 +181,56 @@ export function effectText(tables: TableEffect[]): string {
 }
 
 /**
- * Why a try or a run failed, in words for the user and the agent.
+ * Why a try or a run failed, in words for the user (in `context`'s language)
+ * or the agent (English). SQLite's own error stays as it wrote it.
  */
 export function failureText(
+  context: Translate,
   outcome: Extract<ChangeOutcome, { ok: false }> | Extract<ReadOutcome, { ok: false }>,
 ): string {
+  const error = outcome.error;
   if (outcome.code === 'not-a-query')
-    return `${outcome.error}: a read request is one SELECT, and a change goes in a "change" request`;
+    return context.t(
+      `${error}: a read request is one SELECT, and a change goes in a "change" request`,
+      `${error} : une demande de lecture est un seul SELECT, et une modification passe par une demande « change »`,
+      `${error}: Eine Leseanfrage ist ein einziges SELECT, eine Änderung gehört in eine „change“-Anfrage`,
+      `${error}: una solicitud de lectura es un solo SELECT, y un cambio va en una solicitud “change”`,
+      `${error}：読み取りリクエストに使えるのは1つのSELECTだけで、変更は「change」リクエストで行います`,
+    );
   if (outcome.code === 'shape')
-    return `${outcome.error}: that is a migration's job, never a data request's`;
-  if (outcome.code !== 'sql') return outcome.error;
-  const where =
-    'statement' in outcome && outcome.statement ? `statement ${outcome.statement} failed: ` : '';
-  const fn = /no such function: (\S+)/.exec(outcome.error)?.[1];
-  return (
-    `${where}${outcome.error}` +
-    (fn
-      ? ` (${fn} is an SQL function the app defines on its own connection, which a data request ` +
-        "cannot use: change these rows through the app's own code instead)"
-      : '')
+    return context.t(
+      `${error}: that is a migration's job, never a data request's`,
+      `${error} : c'est le rôle d'une migration, jamais d'une demande de données`,
+      `${error}: Das ist Aufgabe einer Migration, nie einer Datenanfrage`,
+      `${error}: eso es tarea de una migración, nunca de una solicitud de datos`,
+      `${error}：これはマイグレーションの役割で、データリクエストの役割ではありません`,
+    );
+  if (outcome.code !== 'sql') return error;
+  const statement = 'statement' in outcome ? outcome.statement : undefined;
+  const failed = statement
+    ? context.t(
+        `statement ${statement} failed: ${error}`,
+        `l'instruction ${statement} a échoué : ${error}`,
+        `Anweisung ${statement} fehlgeschlagen: ${error}`,
+        `la sentencia ${statement} falló: ${error}`,
+        `${statement}番目の文が失敗しました：${error}`,
+      )
+    : error;
+  const fn = /no such function: (\S+)/.exec(error)?.[1];
+  if (!fn) return failed;
+  return context.t(
+    `${failed} (${fn} is an SQL function the app defines on its own connection, which a data request cannot use: change these rows through the app's own code instead)`,
+    `${failed} (${fn} est une fonction SQL que l'application définit sur sa propre connexion, qu'une demande de données ne peut pas utiliser : modifiez plutôt ces lignes par le code de l'application)`,
+    `${failed} (${fn} ist eine SQL-Funktion, die die App auf ihrer eigenen Verbindung definiert und die eine Datenanfrage nicht nutzen kann: Ändere diese Zeilen stattdessen über den Code der App)`,
+    `${failed} (${fn} es una función SQL que la app define en su propia conexión, y una solicitud de datos no puede usarla: cambia estas filas con el propio código de la app)`,
+    `${failed}（${fn}はアプリが自身の接続で定義しているSQL関数で、データリクエストでは使えません。代わりにアプリ自身のコードでこれらの行を変更してください）`,
   );
 }
+
+/**
+ * What the agent is told stays English.
+ */
+const AGENT_TEXT = translator('en');
 
 /**
  * For the app's log: hidden characters were removed from the rows the AI got.
@@ -214,6 +250,8 @@ const AFTER_A_NO =
 
 export function createDataRequestFlow(deps: DataRequestFlowDeps): DataRequestFlow {
   const now = deps.now ?? Date.now;
+  // The user's language, asked when a text for them is written.
+  const user = (): Translate => deps.context?.() ?? AGENT_TEXT;
   let pending: Pending | null = null;
   /**
    * What became of the last request the user decided, for `status`; and
@@ -335,9 +373,13 @@ export function createDataRequestFlow(deps: DataRequestFlowDeps): DataRequestFlo
    * (the app is being applied or restarted): nothing ran.
    */
   const runOnData = async (r: ChangeToRun, auto: boolean): Promise<ChangeOutcome | null> => {
+    // A run without asking is reported to the agent only: its texts in
+    // English.
+    const lang = (auto ? AGENT_TEXT : user()).getCurrentLang();
     try {
       return await deps.withAppStopped(() =>
         runChange({
+          lang,
           dbPath: deps.dbPath(),
           storeDir: deps.storeDir(),
           statements: r.list,
@@ -378,7 +420,7 @@ export function createDataRequestFlow(deps: DataRequestFlowDeps): DataRequestFlo
     if (!outcome.ok) {
       const failed = {
         ok: false,
-        text: `The read request "${title}" FAILED: ${failureText(outcome)}.`,
+        text: `The read request "${title}" FAILED: ${failureText(AGENT_TEXT, outcome)}.`,
       };
       lastResult = failed;
       lastAfter = null;
@@ -415,7 +457,7 @@ export function createDataRequestFlow(deps: DataRequestFlowDeps): DataRequestFlo
     if (!outcome.ok) {
       result = {
         ok: false,
-        text: `The data request "${r.title}" FAILED - nothing was changed: ${failureText(outcome)}.`,
+        text: `The data request "${r.title}" FAILED - nothing was changed: ${failureText(AGENT_TEXT, outcome)}.`,
       };
     } else {
       deps.log?.(`Data request run without asking: "${r.title}" (${effectText(outcome.tables)}).`);
@@ -530,8 +572,10 @@ export function createDataRequestFlow(deps: DataRequestFlowDeps): DataRequestFlo
         p.busy = 'read';
         notify();
         let result: DataReadResult;
+        const context = user();
         try {
           const outcome = await readQuery({
+            lang: context.getCurrentLang(),
             dbPath: deps.dbPath(),
             sql: p.query,
             snapshot: deps.snapshot,
@@ -548,7 +592,7 @@ export function createDataRequestFlow(deps: DataRequestFlowDeps): DataRequestFlo
                 hidden: outcome.hidden,
                 hasText: outcome.hasText,
               }
-            : { ok: false, error: failureText(outcome) };
+            : { ok: false, error: failureText(context, outcome) };
         } catch (err) {
           result = { ok: false, error: errorText(err) };
         }
@@ -560,8 +604,10 @@ export function createDataRequestFlow(deps: DataRequestFlowDeps): DataRequestFlo
       p.busy = 'try';
       notify();
       let tried: DataTryResult;
+      const context = user();
       try {
         const outcome = await tryChange({
+          lang: context.getCurrentLang(),
           dbPath: deps.dbPath(),
           statements: p.list,
           snapshot: deps.snapshot,
@@ -569,7 +615,7 @@ export function createDataRequestFlow(deps: DataRequestFlowDeps): DataRequestFlo
         });
         tried = outcome.ok
           ? { ok: true, tables: outcome.tables }
-          : { ok: false, error: failureText(outcome) };
+          : { ok: false, error: failureText(context, outcome) };
       } catch (err) {
         tried = { ok: false, error: errorText(err) };
       }
@@ -594,12 +640,12 @@ export function createDataRequestFlow(deps: DataRequestFlowDeps): DataRequestFlo
         return { ok: false, reason: 'busy' };
       }
       if (!outcome.ok) {
-        const error = failureText(outcome);
+        const error = failureText(user(), outcome);
         // The agent is told, and the request is over: it can ask again with
         // one that works.
         settle(p, {
           ok: false,
-          text: `The user ran the data request "${p.title}", and it FAILED - nothing was changed: ${error}.`,
+          text: `The user ran the data request "${p.title}", and it FAILED - nothing was changed: ${failureText(AGENT_TEXT, outcome)}.`,
         });
         notify();
         return { ok: false, reason: 'failed', error };
@@ -623,7 +669,13 @@ export function createDataRequestFlow(deps: DataRequestFlowDeps): DataRequestFlo
         return {
           ok: false,
           reason: 'failed',
-          error: 'there are no rows to share: the query has not run, or it failed',
+          error: user().t(
+            'there are no rows to share: the query has not run, or it failed',
+            "il n'y a aucune ligne à partager : la requête n'a pas été exécutée, ou elle a échoué",
+            'es gibt keine Zeilen zum Teilen: Die Abfrage wurde nicht ausgeführt oder ist fehlgeschlagen',
+            'no hay filas que compartir: la consulta no se ejecutó o falló',
+            '共有する行がありません：クエリが実行されていないか、失敗しました',
+          ),
         };
       deps.log?.(
         `Data read shared with the AI: "${p.title}" (${rowsCountText(p.result)})` +
@@ -683,6 +735,7 @@ export function createDataRequestFlow(deps: DataRequestFlowDeps): DataRequestFlo
       try {
         aside = await deps.withAppStopped(() =>
           undoChange({
+            lang: user().getCurrentLang(),
             dbPath: deps.dbPath(),
             storeDir: deps.storeDir(),
             snapshot: deps.snapshot,

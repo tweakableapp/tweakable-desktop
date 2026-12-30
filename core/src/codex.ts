@@ -45,6 +45,7 @@ import {
   withVendorHosts,
   type InstallResult,
 } from './agent-cli';
+import { normalizeLang, translate, type Translate } from './i18n';
 
 /**
  * The pinned Codex version (an npm `latest` release - OpenAI's stable channel):
@@ -194,6 +195,10 @@ export function installCodex(opts: {
   plat: CodexPlatform;
   version?: string;
   onOutput: (text: string) => void;
+  /**
+   * The language of the failure the user sees.
+   */
+  tr: Translate;
 }): Promise<InstallResult> {
   const { paths, plat } = opts;
   const version = opts.version ?? CODEX_VERSION;
@@ -205,6 +210,7 @@ export function installCodex(opts: {
     findBinary: (dir) => findCodexBinary(dir, plat),
     missing: `${plat.pkg} (no ${plat.bin})`,
     onOutput: opts.onOutput,
+    tr: opts.tr,
   });
 }
 
@@ -742,10 +748,14 @@ export function watchCodexSignInEnd(
  * panel started by itself).
  */
 export function codexSignInPrompt(lang: string): string {
-  const text =
-    lang === 'fr'
-      ? 'Codex a besoin que vous vous connectiez à ChatGPT. Appuyez sur Entrée pour ouvrir la page de connexion dans votre navigateur (Ctrl+C pour annuler).'
-      : 'Codex needs you to sign in to ChatGPT. Press Enter to open the sign-in page in your browser (Ctrl+C to cancel).';
+  const text = translate(
+    normalizeLang(lang),
+    'Codex needs you to sign in to ChatGPT. Press Enter to open the sign-in page in your browser (Ctrl+C to cancel).',
+    'Codex a besoin que vous vous connectiez à ChatGPT. Appuyez sur Entrée pour ouvrir la page de connexion dans votre navigateur (Ctrl+C pour annuler).',
+    'Codex möchte, dass du dich bei ChatGPT anmeldest. Drücke Enter, um die Anmeldeseite in deinem Browser zu öffnen (Ctrl+C zum Abbrechen).',
+    'Codex necesita que inicies sesión en ChatGPT. Pulsa Enter para abrir la página de inicio de sesión en tu navegador (Ctrl+C para cancelar).',
+    'CodexではChatGPTへのサインインが必要です。Enterを押すとブラウザーでサインインページが開きます（Ctrl+Cでキャンセル）。',
+  );
   return `\x1b[1m${text}\x1b[0m\r\n`;
 }
 

@@ -53,7 +53,10 @@ import {
   grokLaunchArgs,
 } from '../src/grok.ts';
 import { HOOK_SOCKET_ENV, startHookServer } from '../src/agent-hooks.ts';
+import { translator } from '../src/i18n.ts';
 import { forwardTo } from './helpers.ts';
+
+const en = translator('en');
 
 const unix = process.platform !== 'win32';
 
@@ -151,13 +154,13 @@ test('judgeGrokTools: the tool offered + its result returned, none of the remove
   const kept = GROK_TOOLS.filter((t) => !(GROK_DISALLOWED_TOOLS as readonly string[]).includes(t));
   const after = ['system', 'user', 'assistant', 'tool'];
   assert.equal(
-    judgeGrokTools([request(['session_title']), request(kept), request(kept, after)]),
+    judgeGrokTools([request(['session_title']), request(kept), request(kept, after)], en),
     null,
   );
-  assert.match(judgeGrokTools([request(['session_title'])]) ?? '', /read_file was not offered/);
-  assert.match(judgeGrokTools([request(kept)]) ?? '', /never came back/);
+  assert.match(judgeGrokTools([request(['session_title'])], en) ?? '', /read_file was not offered/);
+  assert.match(judgeGrokTools([request(kept)], en) ?? '', /never came back/);
   assert.match(
-    judgeGrokTools([request([...kept, 'workflow']), request(kept, after)]) ?? '',
+    judgeGrokTools([request([...kept, 'workflow']), request(kept, after)], en) ?? '',
     /tools we remove were offered: workflow/,
   );
 });
@@ -213,9 +216,9 @@ test('grokInspectCell: the 13 cells Grok reads back, none for Codex beyond its s
 
 test('judgeGrokInspect: compat surfaces off from the env, our hook loaded on every event', () => {
   const dir = '/data/grok-home/hooks';
-  assert.equal(judgeGrokInspect(inspectJson(dir), dir), null);
+  assert.equal(judgeGrokInspect(inspectJson(dir), dir, en), null);
   assert.equal(
-    judgeGrokInspect(`warning: something\n${inspectJson(dir)}\n`, dir),
+    judgeGrokInspect(`warning: something\n${inspectJson(dir)}\n`, dir, en),
     null,
     'a stderr line around the JSON',
   );
@@ -227,6 +230,7 @@ test('judgeGrokInspect: compat surfaces off from the env, our hook loaded on eve
         )!.enabled = true;
       }),
       dir,
+      en,
     ) ?? '',
     /GROK_CLAUDE_HOOKS_ENABLED=0 did not turn claude hooks off/,
   );
@@ -236,6 +240,7 @@ test('judgeGrokInspect: compat surfaces off from the env, our hook loaded on eve
         d.externalCompat.cells = d.externalCompat.cells.filter((c) => c.surface !== 'mcps');
       }),
       dir,
+      en,
     ) ?? '',
     /no longer reports its (cursor|claude) mcps compatibility/,
   );
@@ -245,6 +250,7 @@ test('judgeGrokInspect: compat surfaces off from the env, our hook loaded on eve
         d.externalCompat.cells.find((c) => c.vendor === 'codex')!.enabled = true;
       }),
       dir,
+      en,
     ) ?? '',
     /GROK_CODEX_SESSIONS_ENABLED=0 did not turn codex sessions off/,
   );
@@ -254,15 +260,16 @@ test('judgeGrokInspect: compat surfaces off from the env, our hook loaded on eve
         d.hooks = d.hooks.filter((h) => h.event !== 'stop_cancelled');
       }),
       dir,
+      en,
     ) ?? '',
     /our StopCancelled hook is not loaded/,
   );
   assert.match(
-    judgeGrokInspect(inspectJson('/elsewhere/hooks'), dir) ?? '',
+    judgeGrokInspect(inspectJson('/elsewhere/hooks'), dir, en) ?? '',
     /our UserPromptSubmit hook is not loaded/,
     'hooks from another folder are not ours',
   );
-  assert.match(judgeGrokInspect('nope', dir) ?? '', /did not print JSON/);
+  assert.match(judgeGrokInspect('nope', dir, en) ?? '', /did not print JSON/);
 });
 
 test('missingOffSwitches: every GROK_OFF_ENV name, found across read chunks', async () => {
@@ -405,6 +412,7 @@ for (const variant of ['pass', ...Object.keys(BREAKS), 'forwarder', 'real'] as c
       const launches: string[][] = [];
       const breaks = variant in BREAKS ? BREAKS[variant as keyof typeof BREAKS] : null;
       const result = await checkGrok({
+        tr: en,
         binary: variant === 'real' ? realBinary : fake,
         version: GROK_VERSION,
         cwd: work,
@@ -498,6 +506,7 @@ test('checkGrok: a sandbox that cannot be prepared fails the check', async () =>
     const bin = path.join(dir, 'grok');
     fs.writeFileSync(bin, Object.keys(GROK_OFF_ENV).join('\n'));
     const result = await checkGrok({
+      tr: en,
       binary: bin,
       version: GROK_VERSION,
       cwd: dir,

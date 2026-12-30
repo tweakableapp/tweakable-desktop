@@ -8,9 +8,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { dateTimeText, timeAgo } from '../shell/src/format.ts';
+import { translator } from '../src/i18n';
 
-const en = { t: (enLabel: string) => enLabel };
-const fr = { t: (_enLabel: string, frLabel: string) => frLabel };
+const en = translator('en');
+const fr = translator('fr');
 
 test('timeAgo: just now, minutes, hours, days, then the date after a week', () => {
   const now = Date.UTC(2026, 10, 5, 15, 0, 0);
@@ -30,12 +31,17 @@ test('timeAgo: just now, minutes, hours, days, then the date after a week', () =
   );
 });
 
-test('timeAgo compact: 5m, 3h, 2d (2 j in French)', () => {
+test('timeAgo compact: 5m, 3h, 2d (5 min, 3 h, 2 j in French; 5分 in Japanese)', () => {
   const now = Date.UTC(2026, 10, 5, 15, 0, 0);
   assert.equal(timeAgo(en, now - 5 * 60_000, true, now), '5m');
   assert.equal(timeAgo(en, now - 3 * 3_600_000, true, now), '3h');
   assert.equal(timeAgo(en, now - 2 * 86_400_000, true, now), '2d');
   assert.equal(timeAgo(fr, now - 2 * 86_400_000, true, now), '2 j');
+  assert.equal(timeAgo(fr, now - 5 * 60_000, true, now), '5 min');
+  assert.equal(timeAgo(fr, now - 3 * 3_600_000, true, now), '3 h');
+  const ja = translator('ja');
+  assert.equal(timeAgo(ja, now - 5 * 60_000, true, now), '5分');
+  assert.equal(timeAgo(ja, now - 3 * 3_600_000, true, now), '3時間');
 });
 
 test('dateTimeText: a date + time in the panel language; empty when missing or invalid', () => {

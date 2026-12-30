@@ -43,6 +43,7 @@ import { ROW_STATEMENTS, verbAfterWith, type ReadRunner } from './data-change';
 import type { ReadOutcome } from './data-change-runner';
 import { forbiddenSqlWord, splitSqlStatements, tokenizeSql, type SqlToken } from './data-dump';
 import { errorText } from './error-text';
+import type { Lang } from './i18n';
 import { cleanOutsideText, outsideBlock } from './outside-text';
 import type { DataReadResult } from './shell-bridge';
 
@@ -167,6 +168,10 @@ export async function readQuery(opts: {
   sql: string;
   snapshot: SnapshotDb;
   reader: ReadRunner;
+  /**
+   * The language of the texts the user reads (English when absent).
+   */
+  lang?: Lang;
 }): Promise<CleanReadOutcome> {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tweakable-read-'));
   try {
@@ -182,6 +187,7 @@ export async function readQuery(opts: {
           maxBytes: MAX_READ_BYTES,
           maxText: MAX_READ_TEXT,
           countUpTo: READ_COUNT_UP_TO,
+          lang: opts.lang,
         },
         READ_TIMEOUT_MS,
       ),

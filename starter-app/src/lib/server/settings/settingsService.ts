@@ -10,6 +10,7 @@
 import { runInTransaction } from '../dbUtils';
 import { getSetting, upsertSetting } from './settingsRepository';
 import type { ContextServer } from '../context';
+import { LANGS, type Lang, normalizeLang } from '../../common/i18n';
 
 export interface Layout {
   leftW?: number;
@@ -62,7 +63,15 @@ export async function getLayout(context: ContextServer): Promise<Layout | null> 
 export async function saveLayout(context: ContextServer, layout: unknown): Promise<void> {
   const clean = sanitizeLayout(layout);
   if (!clean) {
-    throw new Error(context.t('Invalid layout.', 'Disposition invalide.'));
+    throw new Error(
+      context.t(
+        'Invalid layout.',
+        'Disposition invalide.',
+        'Ungültiges Layout.',
+        'Disposición no válida.',
+        '無効なレイアウトです。',
+      ),
+    );
   }
   await runInTransaction(context, async (ctx) =>
     upsertSetting(ctx, LAYOUT_KEY, JSON.stringify({ ...(await getLayout(ctx)), ...clean })),
@@ -74,25 +83,25 @@ export async function saveLayout(context: ContextServer, layout: unknown): Promi
  * (its assistant's language, TWEAKABLE_DEFAULT_LANG), else English - also when
  * the app runs without a Core.
  */
-export function defaultLang(): 'en' | 'fr' {
-  return process.env.TWEAKABLE_DEFAULT_LANG === 'fr' ? 'fr' : 'en';
+export function defaultLang(): Lang {
+  return normalizeLang(process.env.TWEAKABLE_DEFAULT_LANG);
 }
 
 /**
- * The app's interface language: the one saved in Settings > General, else
- * defaultLang(). Read on the server so the first render is already in the right
- * language.
+ * The app's interface language: the one saved in Settings > General (while the
+ * app still has it: a language may have been removed), else defaultLang().
+ * Read on the server so the first render is already in the right language.
  */
-export async function getLang(context: ContextServer): Promise<'en' | 'fr'> {
+export async function getLang(context: ContextServer): Promise<Lang> {
   const saved = await getSetting(context, LANG_KEY);
-  return saved === 'fr' || saved === 'en' ? saved : defaultLang();
+  return saved !== null && LANGS.includes(saved) ? saved : defaultLang();
 }
 
 /**
  * Persist the interface language (coerced to a supported value).
  */
-export async function saveLang(context: ContextServer, lang: unknown): Promise<'en' | 'fr'> {
-  const clean = lang === 'fr' ? 'fr' : 'en';
+export async function saveLang(context: ContextServer, lang: unknown): Promise<Lang> {
+  const clean = normalizeLang(lang);
   await runInTransaction(context, (ctx) => upsertSetting(ctx, LANG_KEY, clean));
   return clean;
 }

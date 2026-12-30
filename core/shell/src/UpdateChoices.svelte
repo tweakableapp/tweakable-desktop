@@ -39,12 +39,15 @@
 <Modal small alert labelledby="a-upd-choices-title">
   <div class="a-leave-body">
     <h2 id="a-upd-choices-title">
-      {context.t('Choose file by file', 'Choisir fichier par fichier')}
+      {context.t('Choose file by file', 'Choisir fichier par fichier', 'Dateiweise auswählen', 'Elegir archivo por archivo', 'ファイルごとに選択')}
     </h2>
     <p class="a-help">
       {context.t(
         "For each file, keep your version or take the new version's. The other side's changes in that file are dropped; everything else is combined. You review the result before it is applied.",
         'Pour chaque fichier, gardez votre version ou prenez celle de la nouvelle version. Les changements de l’autre côté dans ce fichier sont abandonnés ; tout le reste est combiné. Vous vérifiez le résultat avant qu’il soit appliqué.',
+        'Behalte für jede Datei deine Version oder nimm die der neuen Version. Die Änderungen der anderen Seite in dieser Datei werden verworfen; alles andere wird zusammengeführt. Du prüfst das Ergebnis, bevor es übernommen wird.',
+        'Para cada archivo, conserva tu versión o toma la de la nueva versión. Los cambios del otro lado en ese archivo se descartan; todo lo demás se combina. Revisas el resultado antes de que se aplique.',
+        'ファイルごとに、自分のバージョンを残すか、新しいバージョンを使うかを選んでください。そのファイルでの相手側の変更は破棄され、それ以外はすべて結合されます。結果は適用前に確認できます。',
       )}
     </p>
     <ul class="a-upd-files">
@@ -73,9 +76,9 @@
     {#if error}<p class="a-error">{error}</p>{/if}
     <div class="a-btn-row a-leave-actions">
       <button class="a-btn" type="button" disabled={busy} onclick={() => onconfirm({ ...choices })}
-        >{busy ? context.t('Updating...', 'Mise à jour...') : context.t('Update', 'Mettre à jour')}</button>
+        >{busy ? context.t('Updating...', 'Mise à jour...', 'Wird aktualisiert...', 'Actualizando...', '更新しています...') : context.t('Update', 'Mettre à jour', 'Aktualisieren', 'Actualizar', '更新')}</button>
       <button class="a-btn a-btn-ghost" type="button" disabled={busy} onclick={oncancel}
-        >{context.t('Back', 'Retour')}</button>
+        >{context.t('Back', 'Retour', 'Zurück', 'Atrás', '戻る')}</button>
     </div>
   </div>
 </Modal>

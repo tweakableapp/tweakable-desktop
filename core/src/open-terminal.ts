@@ -34,6 +34,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { errorText } from './error-text';
+import type { Translate } from './i18n';
 
 export interface TerminalLaunch {
   /**
@@ -282,18 +283,21 @@ function linuxLaunch(folder: string, probe: TerminalProbe): TerminalLaunch | nul
   return null;
 }
 
-function macLaunch(folder: string, probe: TerminalProbe): TerminalLaunch {
+function macLaunch(context: Translate, folder: string, probe: TerminalProbe): TerminalLaunch {
   const apps = ['/Applications', path.posix.join(probe.homedir, 'Applications')];
   const iterm = apps.some((a) => probe.isDir(path.posix.join(a, 'iTerm.app')));
   return {
     command: '/usr/bin/open',
     args: ['-a', iterm ? 'iTerm' : 'Terminal', folder],
     cwd: folder,
-    name: iterm ? 'iTerm2' : 'Terminal',
+    // Terminal.app as macOS names it in each language.
+    name: iterm
+      ? 'iTerm2'
+      : context.t('Terminal', 'Terminal', 'Terminal', 'Terminal', 'ターミナル'),
   };
 }
 
-function windowsLaunch(folder: string, probe: TerminalProbe): TerminalLaunch {
+function windowsLaunch(context: Translate, folder: string, probe: TerminalProbe): TerminalLaunch {
   const local = probe.env.LOCALAPPDATA;
   const wt =
     findProgram('wt.exe', probe) ??
@@ -312,18 +316,30 @@ function windowsLaunch(folder: string, probe: TerminalProbe): TerminalLaunch {
     command: cmd,
     args: ['/d', '/c', 'start', '""', `"${cmd}"`],
     cwd: folder,
-    name: 'Command Prompt',
+    // cmd.exe as Windows names it in each language.
+    name: context.t(
+      'Command Prompt',
+      'Invite de commandes',
+      'Eingabeaufforderung',
+      'Símbolo del sistema',
+      'コマンド プロンプト',
+    ),
     verbatim: true,
   };
 }
 
 /**
  * How to open a terminal in `folder` on this machine, or null when no terminal
- * was found (Linux only).
+ * was found (Linux only). `context` = the language of its name (the OS's own
+ * name for its terminal, shown in Settings > Version control).
  */
-export function detectTerminal(folder: string, probe: TerminalProbe): TerminalLaunch | null {
-  if (probe.platform === 'win32') return windowsLaunch(folder, probe);
-  if (probe.platform === 'darwin') return macLaunch(folder, probe);
+export function detectTerminal(
+  context: Translate,
+  folder: string,
+  probe: TerminalProbe,
+): TerminalLaunch | null {
+  if (probe.platform === 'win32') return windowsLaunch(context, folder, probe);
+  if (probe.platform === 'darwin') return macLaunch(context, folder, probe);
   return linuxLaunch(folder, probe);
 }
 
@@ -356,6 +372,7 @@ export type OpenTerminalResult =
  * detached: it outlives the Core.
  */
 export function openTerminal(
+  context: Translate,
   folder: string,
   opts: { custom?: string; coreAddedEnv?: readonly string[]; probe?: TerminalProbe } = {},
 ): Promise<OpenTerminalResult> {
@@ -371,7 +388,7 @@ export function openTerminal(
       );
     }
     launch = c;
-  } else launch = detectTerminal(folder, probe);
+  } else launch = detectTerminal(context, folder, probe);
   if (!launch) return Promise.resolve({ ok: false, reason: 'no-terminal' });
   const l = launch;
   return new Promise((resolve) => {

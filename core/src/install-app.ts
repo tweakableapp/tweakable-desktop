@@ -59,6 +59,7 @@ import {
 import { copyLicenseSet } from './license-files';
 import { errorText } from './error-text';
 import { isSkippedAppEntry } from './app-source-skip';
+import { LANGS, type Translate, translate } from './i18n';
 
 /**
  * The brand-prefixed extension body (no leading dot). It always begins with
@@ -239,7 +240,7 @@ export function buildLinuxDesktopEntry(inp: {
   displayName: string;
   /**
    * The app manifest's own `description` (sanitized like the name); absent /
-   * blank = the generic en + fr one.
+   * blank = the generic one, in every language.
    */
   description?: string;
   iconName: string;
@@ -251,13 +252,11 @@ export function buildLinuxDesktopEntry(inp: {
       'Type=Application',
       `Name=${desktopEntryValue(inp.displayName) || inp.appSlug}`,
       // The app's own description when it has one (a single language, so no
-      // Comment[fr] to override it).
-      // Else the generic one + a localized Comment[fr] the desktop picks under
-      // a French locale (the standard .desktop localization mechanism - no
-      // runtime locale needed).
-      ...(description
-        ? [`Comment=${description}`]
-        : ['Comment=A Tweakable app', 'Comment[fr]=Une application Tweakable']),
+      // Comment[xx] to override it).
+      // Else the generic one + a localized Comment[xx] per translated language,
+      // which the desktop picks under that locale (the standard .desktop
+      // localization mechanism - no runtime locale needed).
+      ...(description ? [`Comment=${description}`] : genericDesktopComments()),
       `Exec="${inp.coreExe}" --app=${inp.appSlug} %U`,
       `Icon=${inp.iconName}`,
       'Terminal=false',
@@ -267,6 +266,27 @@ export function buildLinuxDesktopEntry(inp: {
       `StartupWMClass=${desktopEntryValue(inp.displayName) || inp.appSlug}`,
     ].join('\n') + '\n'
   );
+}
+
+/**
+ * The generic `.desktop` Comment lines: English, then each language that has a
+ * translation of it (`Comment[fr]=Une application Tweakable`).
+ */
+function genericDesktopComments(): string[] {
+  const en = 'A Tweakable app';
+  const lines = [`Comment=${en}`];
+  for (const l of LANGS) {
+    const text = translate(
+      l.code,
+      'A Tweakable app',
+      'Une application Tweakable',
+      'Eine Tweakable-App',
+      'Una app de Tweakable',
+      'Tweakableアプリ',
+    );
+    if (l.code !== 'en' && text !== en) lines.push(`Comment[${l.code}]=${desktopEntryValue(text)}`);
+  }
+  return lines;
 }
 
 /**
@@ -1017,6 +1037,52 @@ export function extractPayloadBytes(bytes: Buffer, destDir: string): void {
   }
 }
 
+/**
+ * The error for a file that is no app (not an archive, damaged, no valid
+ * descriptor): one sentence in the user's language, the technical reason
+ * (e.g. node-tar's "TAR_BAD_ARCHIVE") only in the log.
+ */
+function notAnAppFile(err: unknown, tr: Translate): Error {
+  console.error(`[install-app] not an app file: ${errorText(err)}`);
+  return new Error(
+    tr.t(
+      'this file is not a Tweakable app, or it is damaged.',
+      "ce fichier n'est pas une application Tweakable, ou il est endommagé.",
+      'Diese Datei ist keine Tweakable-App oder sie ist beschädigt.',
+      'este archivo no es una app de Tweakable, o está dañado.',
+      'このファイルはTweakableのアプリではないか、破損しています。',
+    ),
+    { cause: err },
+  );
+}
+
+/**
+ * extractPayloadBytes for an app file the user opened: a file that cannot be
+ * unpacked throws notAnAppFile's sentence. A system error (a full disk, a
+ * refused write in the temporary folder: it has a `syscall`) is no fault of
+ * the file and is thrown as it is.
+ */
+export function extractAppFile(bytes: Buffer, destDir: string, tr: Translate): void {
+  try {
+    extractPayloadBytes(bytes, destDir);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | null)?.syscall) throw err;
+    throw notAnAppFile(err, tr);
+  }
+}
+
+/**
+ * readPayloadAppJson for an app file the user opened: a missing or invalid
+ * descriptor throws notAnAppFile's sentence.
+ */
+export function readAppFileJson(envelopeDir: string, tr: Translate): PayloadAppJson {
+  try {
+    return readPayloadAppJson(envelopeDir);
+  } catch (err) {
+    throw notAnAppFile(err, tr);
+  }
+}
+
 // The App-installer SIGNATURE trailer. The App-alone download / a friend's
 // export is a SINGLE `.tweakable-<kitSlug>` file; it carries its own signed
 // sidecar as an appended, uncompressed trailer so the Core can verify it
@@ -1084,32 +1150,47 @@ export function splitAppSignatureTrailer(
 export function signatureRefusalText(
   failure: { reason: string; detail?: string },
   cli: boolean,
-  t: (en: string, fr: string) => string,
+  tr: Translate,
 ): string {
   const detail = `${failure.reason}${failure.detail ? `: ${failure.detail}` : ''}`;
   const why =
     failure.reason === 'unknown-keyid'
-      ? t(
+      ? tr.t(
           `This app was not signed by Tweakable: its signature uses a key this Kit does not ` +
             `trust (a developer's test build, or a file from somewhere else). Download the app ` +
             `again from tweakable.app.`,
           `Cette application n'a pas été signée par Tweakable : sa signature utilise une clé à ` +
             `laquelle ce Kit ne fait pas confiance (une version de test d'un développeur, ou un ` +
             `fichier venu d'ailleurs). Téléchargez de nouveau l'application depuis tweakable.app.`,
+          'Diese App wurde nicht von Tweakable signiert: Ihre Signatur verwendet einen Schlüssel, dem dieses Kit nicht vertraut (ein Test-Build eines Entwicklers oder eine Datei von anderswo). Lade die App erneut von tweakable.app herunter.',
+          'Tweakable no firmó esta app: su firma usa una clave en la que este Kit no confía (una compilación de prueba de un desarrollador, o un archivo de otro lugar). Descarga la app de nuevo desde tweakable.app.',
+          'このアプリはTweakableによって署名されていません：その署名には、このKitが信頼していない鍵が使われています（開発者のテストビルド、または別の場所から入手したファイル）。tweakable.appからアプリをもう一度ダウンロードしてください。',
         )
-      : t(
+      : tr.t(
           `This file's signature does not match its content - it may be damaged or tampered ` +
             `with. Download the app again.`,
           `La signature de ce fichier ne correspond pas à son contenu - il est peut-être ` +
             `endommagé ou falsifié. Téléchargez de nouveau l'application.`,
+          'Die Signatur dieser Datei passt nicht zu ihrem Inhalt - sie ist möglicherweise beschädigt oder manipuliert. Lade die App erneut herunter.',
+          'La firma de este archivo no coincide con su contenido - puede estar dañado o manipulado. Descarga la app de nuevo.',
+          'このファイルの署名が内容と一致しません：破損しているか、改ざんされている可能性があります。アプリをもう一度ダウンロードしてください。',
         );
   const force = cli
-    ? t(
+    ? tr.t(
         ' Or pass --force to install it anyway (not recommended).',
         " Ou passez --force pour l'installer quand même (non recommandé).",
+        ' Oder gib --force an, um sie trotzdem zu installieren (nicht empfohlen).',
+        ' O usa --force para instalarla de todos modos (no recomendado).',
+        'または、--forceを指定するとそのままインストールできます（非推奨）。',
       )
     : '';
-  return `${t('signature check failed', 'échec de la vérification de la signature')} (${detail}). ${why}${force}`;
+  return tr.t(
+    `signature check failed (${detail}). ${why}${force}`,
+    `échec de la vérification de la signature (${detail}). ${why}${force}`,
+    `Signaturprüfung fehlgeschlagen (${detail}). ${why}${force}`,
+    `falló la comprobación de la firma (${detail}). ${why}${force}`,
+    `署名の確認に失敗しました（${detail}）。${why}${force}`,
+  );
 }
 
 // The Windows Kit `.exe`'s kit.json ENVELOPE trailer

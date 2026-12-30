@@ -89,11 +89,18 @@ test('getRow returns null when nothing matches', (t) => {
 
 test("createBasic speaks the assistant's language; createWithLang defaults to English", (t) => {
   freshCoreDb(t);
-  assert.equal(ContextServer.createBasic().t('Hello', 'Bonjour'), 'Hello');
+  assert.equal(
+    ContextServer.createBasic().t('Hello', 'Bonjour', 'Hallo', 'Hola', 'こんにちは'),
+    'Hello',
+  );
   execute(ContextServer.createBasic(), 'UPDATE core_config SET data = ? WHERE id = 1', [
     JSON.stringify({ assistantLang: 'fr' }),
   ]);
-  assert.equal(ContextServer.createBasic().t('Hello', 'Bonjour'), 'Bonjour');
+  assert.equal(
+    ContextServer.createBasic().t('Hello', 'Bonjour', 'Hallo', 'Hola', 'こんにちは'),
+    'Bonjour',
+  );
   assert.equal(ContextServer.createWithLang('fr').getCurrentLang(), 'fr');
-  assert.equal(ContextServer.createWithLang('de').getCurrentLang(), 'en');
+  assert.equal(ContextServer.createWithLang('de').getCurrentLang(), 'de');
+  assert.equal(ContextServer.createWithLang('it').getCurrentLang(), 'en', 'not offered');
 });

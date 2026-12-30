@@ -40,6 +40,9 @@ import {
   forgetRetiredPreloadSkips,
   RETIRED_PRELOAD_FAILURE,
 } from '../src/claude-code-updates.ts';
+import { translator } from '../src/i18n.ts';
+
+const en = translator('en');
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'tw-ccu-'));
 
@@ -277,7 +280,7 @@ test("fetchStableVersion reads npm's stable dist-tag and refuses anything odd", 
       return new Response(JSON.stringify(body), { status });
     }) as typeof fetch;
   assert.equal(
-    await fetchStableVersion(reply(200, { stable: '2.1.285', latest: '2.1.289' })),
+    await fetchStableVersion(en, reply(200, { stable: '2.1.285', latest: '2.1.289' })),
     '2.1.285',
   );
   assert.equal(asked, DIST_TAGS_URL);
@@ -285,12 +288,15 @@ test("fetchStableVersion reads npm's stable dist-tag and refuses anything odd", 
     DIST_TAGS_URL,
     /^https:\/\/registry\.npmjs\.org\/-\/package\/@anthropic-ai\/claude-code\/dist-tags$/,
   );
-  await assert.rejects(fetchStableVersion(reply(200, { latest: '2.1.289' })), /no valid "stable"/);
   await assert.rejects(
-    fetchStableVersion(reply(200, { stable: '2.1.289; x' })),
+    fetchStableVersion(en, reply(200, { latest: '2.1.289' })),
     /no valid "stable"/,
   );
-  await assert.rejects(fetchStableVersion(reply(503, {})), /503/);
+  await assert.rejects(
+    fetchStableVersion(en, reply(200, { stable: '2.1.289; x' })),
+    /no valid "stable"/,
+  );
+  await assert.rejects(fetchStableVersion(en, reply(503, {})), /503/);
 });
 
 // Core 1.6.1 and older refused every Claude Code version from 2.1.339 on

@@ -57,18 +57,28 @@ import path from 'node:path';
 import {
   CHECK_PROMPT,
   answerChatCompletion,
+  answerSnippet,
+  callNeverCameBack,
+  commandExitedWithCode,
+  flagsUnknown,
+  helpListedNoFlag,
+  hookNeverFired,
   judgeCheck,
   missingBinaryNames,
+  notDeniedByHook,
+  offSwitchesUnknown,
   parseChatRequest,
   requestToolNames,
   runCheckLaunch,
   startFakeApi,
   stringsIn,
+  versionNotNamed,
   type ChatRequest,
   type CheckLaunch,
   type CheckResult,
 } from './agent-check';
 import { tomlString } from './agent-cli';
+import { namesList, type Translate } from './i18n';
 import {
   VIBE_READY_HOOK,
   parseVibeVersion,
@@ -318,28 +328,35 @@ export function vibeLaunchFlags(): string[] {
 
 /**
  * Judge `--help` (pure): each of our flags has its own line (3.2.7:
- * "      --trust" or "  -c, --continue"). Null = fine, else why not.
+ * "      --trust" or "  -c, --continue"). Null = fine, else why not (worded by
+ * `tr`).
  */
-export function judgeVibeHelp(output: string): string | null {
+export function judgeVibeHelp(output: string, tr: Translate): string | null {
   const listed = new Set(
     output
       .split('\n')
       .map((line) => /^\s*(?:-[A-Za-z],\s+)?(--[a-z][a-z-]*)(?=[\s,=[<]|$)/.exec(line)?.[1])
       .filter((f): f is string => !!f),
   );
-  if (!listed.size) return '`--help` listed no flag';
+  if (!listed.size) return helpListedNoFlag(tr);
   const missing = vibeLaunchFlags().filter((f) => !listed.has(f));
-  return missing.length ? `flags unknown to this version: ${missing.join(', ')}` : null;
+  return missing.length ? flagsUnknown(tr, missing) : null;
 }
 
 /**
  * Judge `config schema` (pure): a JSON Schema whose top-level `properties`
  * hold each key VIBE_OFF_ENV sets, as a boolean (the value we give is
  * `false`). Anything printed around the JSON is ignored. Null = fine, else
- * why not.
+ * why not (worded by `tr`).
  */
-export function judgeVibeSchema(output: string): string | null {
-  const none = '`config schema` printed no configuration schema';
+export function judgeVibeSchema(output: string, tr: Translate): string | null {
+  const none = tr.t(
+    '`config schema` printed no configuration schema',
+    '`config schema` n’a affiché aucun schéma de configuration',
+    '`config schema` hat kein Konfigurationsschema ausgegeben',
+    '`config schema` no mostró ningún esquema de configuración',
+    '`config schema`が設定スキーマを出力しませんでした',
+  );
   const start = output.indexOf('{');
   const end = output.lastIndexOf('}');
   if (start < 0 || end < start) return none;
@@ -354,7 +371,7 @@ export function judgeVibeSchema(output: string): string | null {
   }
   if (!props) return none;
   const missing = vibeOffConfigKeys().filter((k) => props[k]?.type !== 'boolean');
-  return missing.length ? `off switches unknown to this version: ${missing.join(', ')}` : null;
+  return missing.length ? offSwitchesUnknown(tr, missing) : null;
 }
 
 /**
@@ -368,37 +385,69 @@ function lastResults(bodies: string[]): { name: string; content: string }[] {
  * Judge the check turn's tools beyond judgeCheck (pure): `bash` offered and
  * not `wait` (our off switches), and the scripted `pwd` printed the work
  * folder on a line of its own (`workDirs`: its path, and the same folder
- * with its links resolved). Null = fine, else why not.
+ * with its links resolved). Null = fine, else why not (worded by `tr`).
  */
-export function judgeVibeTurnTools(bodies: string[], workDirs: readonly string[]): string | null {
+export function judgeVibeTurnTools(
+  bodies: string[],
+  workDirs: readonly string[],
+  tr: Translate,
+): string | null {
   const offered = new Set(bodies.flatMap(requestToolNames));
-  if (!offered.has('bash')) return 'its command tool (bash) was not offered to the model';
+  if (!offered.has('bash')) {
+    return tr.t(
+      'its command tool (bash) was not offered to the model',
+      'son outil de commandes (bash) n’a pas été proposé au modèle',
+      'sein Befehlswerkzeug (bash) wurde dem Modell nicht angeboten',
+      'su herramienta de comandos (bash) no se ofreció al modelo',
+      'コマンドツール（bash）がモデルに提供されませんでした',
+    );
+  }
   if (offered.has(VIBE_CHECK_DENIED_TOOL)) {
-    return `${VIBE_CHECK_DENIED_TOOL} was offered: our off switches did not hold`;
+    const tool = VIBE_CHECK_DENIED_TOOL;
+    return tr.t(
+      `${tool} was offered: our off switches did not hold`,
+      `${tool} a été proposé : nos interrupteurs de désactivation n’ont pas tenu`,
+      `${tool} wurde angeboten: Unsere Ausschalter haben nicht gegriffen`,
+      `se ofreció ${tool}: nuestros interruptores de desactivación no funcionaron`,
+      `${tool}が提供されました：私たちの無効化スイッチが効いていません`,
+    );
   }
   const result = lastResults(bodies).find((r) => r.name === 'bash');
-  if (!result) return 'the bash call never came back to the model';
+  if (!result) return callNeverCameBack(tr, 'bash');
   const lines = stringsIn(jsonOrText(result.content))
     .split('\n')
     .map((l) => l.trim());
   if (lines.some((l) => workDirs.includes(l))) return null;
-  return `its command tool did not run the command in the app folder: ${snippet(result.content)}`;
+  const got = answerSnippet(tr, result.content);
+  return tr.t(
+    `its command tool did not run the command in the app folder: ${got}`,
+    `son outil de commandes n’a pas exécuté la commande dans le dossier de l’application : ${got}`,
+    `sein Befehlswerkzeug hat den Befehl nicht im App-Ordner ausgeführt: ${got}`,
+    `su herramienta de comandos no ejecutó el comando en la carpeta de la app: ${got}`,
+    `コマンドツールがアプリのフォルダーでコマンドを実行しませんでした：${got}`,
+  );
 }
 
 /**
  * Judge the denial turn (pure): the denied tool was offered (subagents on)
  * and its call came back with our hook's own reason. Null = fine, else why
- * not.
+ * not (worded by `tr`).
  */
-export function judgeVibeDenial(bodies: string[]): string | null {
+export function judgeVibeDenial(bodies: string[], tr: Translate): string | null {
   const tool = VIBE_CHECK_DENIED_TOOL;
   if (!bodies.some((b) => requestToolNames(b).includes(tool))) {
-    return `${tool} was not offered with subagents on: the denial could not be tested`;
+    return tr.t(
+      `${tool} was not offered with subagents on: the denial could not be tested`,
+      `${tool} n’a pas été proposé avec les sous-agents activés : le refus n’a pas pu être testé`,
+      `${tool} wurde bei eingeschalteten Subagenten nicht angeboten: Die Ablehnung konnte nicht getestet werden`,
+      `${tool} no se ofreció con los subagentes activados: no se pudo probar el rechazo`,
+      `サブエージェントを有効にしても${tool}が提供されませんでした：拒否をテストできませんでした`,
+    );
   }
   const result = lastResults(bodies).find((r) => r.name === tool);
-  if (!result) return `the ${tool} call never came back to the model`;
+  if (!result) return callNeverCameBack(tr, tool);
   if (result.content.includes(vibeToolDecision(tool).reason ?? '\0')) return null;
-  return `${tool} was not denied by our hook: ${snippet(result.content)}`;
+  return notDeniedByHook(tr, tool, answerSnippet(tr, result.content));
 }
 
 /**
@@ -411,14 +460,6 @@ function jsonOrText(text: string): unknown {
   } catch {
     return text;
   }
-}
-
-/**
- * The start of a tool's answer for a failure message: on one line, at most
- * 200 characters, "(nothing)" when empty.
- */
-function snippet(text: string): string {
-  return text.trim().replace(/\s+/g, ' ').slice(0, 200) || '(nothing)';
 }
 
 /**
@@ -449,34 +490,67 @@ export function vibeCheckLogin(): string {
 
 /**
  * Null when `logout` removed the planted login file, else what is wrong
- * (`loginLeft`: the file is still there).
+ * (`loginLeft`: the file is still there), worded by `tr`.
  */
 export function judgeVibeLogout(
   run: { code: number | null; output: string },
   loginLeft: boolean,
+  tr: Translate,
 ): string | null {
   if (run.code === 0 && !loginLeft) return null;
   const said = run.output.trim().slice(-200);
+  const code = run.code;
   return loginLeft
-    ? `\`logout\` could not remove a login file in the sandbox (code ${run.code}): ${said}`
-    : `\`logout\` exited with code ${run.code}: ${said}`;
+    ? tr.t(
+        `\`logout\` could not remove a login file in the sandbox (code ${code}): ${said}`,
+        `\`logout\` n’a pas pu supprimer un fichier de connexion dans le bac à sable (code ${code}) : ${said}`,
+        `\`logout\` konnte eine Anmeldedatei in der Sandbox nicht entfernen (Code ${code}): ${said}`,
+        `\`logout\` no pudo eliminar un archivo de inicio de sesión en el sandbox (código ${code}): ${said}`,
+        `\`logout\`がサンドボックス内のサインインファイルを削除できませんでした（コード${code}）：${said}`,
+      )
+    : commandExitedWithCode(tr, 'logout', code, said);
 }
 
 /**
  * Null when Vibe can still open everything it made during the runs, else what
- * is wrong (VibeCheckOptions.closedItems).
+ * is wrong (VibeCheckOptions.closedItems), worded by `tr`.
  */
-export function judgeVibeClosedItems(closedItems: (() => string[]) | undefined): string | null {
+export function judgeVibeClosedItems(
+  closedItems: (() => string[]) | undefined,
+  tr: Translate,
+): string | null {
   if (!closedItems) return null;
   let closed: string[];
   try {
     closed = closedItems();
   } catch (err) {
-    return `the permissions of what it made could not be read: ${String(err)}`;
+    const why = String(err);
+    return tr.t(
+      `the permissions of what it made could not be read: ${why}`,
+      `les autorisations de ce qu’il a créé n’ont pas pu être lues : ${why}`,
+      `die Berechtigungen dessen, was es erstellt hat, konnten nicht gelesen werden: ${why}`,
+      `no se pudieron leer los permisos de lo que creó: ${why}`,
+      `作成したものの権限を読み取れませんでした：${why}`,
+    );
   }
   if (!closed.length) return null;
-  const names = closed.slice(0, 3).join(', ');
-  return `it made ${closed.length} file(s) or folder(s) it cannot open again in the sandbox: ${names}`;
+  const n = closed.length;
+  const names = namesList(closed.slice(0, 3));
+  return n === 1
+    ? tr.t(
+        `it made 1 file or folder it cannot open again in the sandbox: ${names.comma}`,
+        `il a créé 1 fichier ou dossier qu’il ne peut plus ouvrir dans le bac à sable : ${names.comma}`,
+        `es hat 1 Element (Datei oder Ordner) erstellt, das es in der Sandbox nicht mehr öffnen kann: ${names.comma}`,
+        `creó 1 archivo o carpeta que ya no puede abrir en el sandbox: ${names.comma}`,
+        `サンドボックス内で再び開けないファイルまたはフォルダーを1個作成しました：${names.ja}`,
+      )
+    : tr.t(
+        `it made ${n} files or folders it cannot open again in the sandbox: ${names.comma}`,
+        `il a créé ${n} fichiers ou dossiers qu’il ne peut plus ouvrir dans le bac à sable : ${names.comma}`,
+        `es hat ${n} Dateien oder Ordner erstellt, die es in der Sandbox nicht mehr öffnen kann: ${names.comma}`,
+        `creó ${n} archivos o carpetas que ya no puede abrir en el sandbox: ${names.comma}`,
+        `サンドボックス内で再び開けないファイルまたはフォルダーを${n}個作成しました：${names.ja}`,
+      );
 }
 
 export interface VibeCheckOptions {
@@ -539,6 +613,10 @@ export interface VibeCheckOptions {
    */
   closedItems?: () => string[];
   timeoutMs?: number;
+  /**
+   * Words a failure's detail (Settings > AI shows it).
+   */
+  tr: Translate;
 }
 
 /**
@@ -548,11 +626,22 @@ export interface VibeCheckOptions {
 const PROBE_TIMEOUT_MS = 20_000;
 
 export async function checkVibe(opts: VibeCheckOptions): Promise<CheckResult> {
+  const { tr } = opts;
   const missing = await missingBinaryNames(opts.binary, VIBE_CHECK_BINARY_NAMES).catch(
     (err: unknown) => [String(err)],
   );
   if (missing.length) {
-    return { ok: false, detail: `settings unknown to this version: ${missing.join(', ')}` };
+    const list = namesList(missing);
+    return {
+      ok: false,
+      detail: tr.t(
+        `settings unknown to this version: ${list.comma}`,
+        `paramètres inconnus de cette version : ${list.comma}`,
+        `dieser Version unbekannte Einstellungen: ${list.comma}`,
+        `ajustes desconocidos para esta versión: ${list.comma}`,
+        `このバージョンが認識しない設定：${list.ja}`,
+      ),
+    };
   }
   const api = await startFakeVibeApi();
   try {
@@ -566,6 +655,7 @@ export async function checkVibe(opts: VibeCheckOptions): Promise<CheckResult> {
         launch: () => opts.launch(opts.binary, args, { ...env, ...extraEnv }, api.port),
         cwd: opts.cwd,
         timeoutMs,
+        tr,
         prepare: (cmd) => {
           writeVibeCheckConfig(opts.homeDir, cmd.apiPort ?? api.port);
           return cmd;
@@ -576,33 +666,38 @@ export async function checkVibe(opts: VibeCheckOptions): Promise<CheckResult> {
     const version = await run(VIBE_VERSION_ARGS, PROBE_TIMEOUT_MS);
     const reported = version.code === 0 ? parseVibeVersion(version.output) : null;
     if (reported !== opts.version) {
-      return fail(
-        `\`--version\` did not name ${opts.version}: ${version.output.trim().slice(0, 200)}`,
-      );
+      return fail(versionNotNamed(tr, opts.version, version.output.trim().slice(0, 200)));
     }
     const schema = await run(VIBE_SCHEMA_ARGS, PROBE_TIMEOUT_MS);
-    if (schema.code !== 0) return fail(`\`config schema\` exited with code ${schema.code}`);
-    const switches = judgeVibeSchema(schema.output);
+    if (schema.code !== 0) return fail(commandExitedWithCode(tr, 'config schema', schema.code));
+    const switches = judgeVibeSchema(schema.output, tr);
     if (switches) return fail(switches);
 
     const turnTimeout = opts.timeoutMs ?? 90_000;
     api.setScript(VIBE_CHECK_TURN);
     const turn = await run(vibeCheckArgs(agent, crypto.randomUUID()), turnTimeout);
-    const check = judgeCheck({
-      ...turn,
-      bodies: api.bodies,
-      events: opts.events(),
-      prompts: opts.prompts(),
-      instructionsMarker: opts.instructionsMarker,
-      instructionsVia: 'the agent file',
-      contextMarker: opts.contextMarker,
-    });
+    const check = judgeCheck(
+      {
+        ...turn,
+        bodies: api.bodies,
+        events: opts.events(),
+        prompts: opts.prompts(),
+        instructionsMarker: opts.instructionsMarker,
+        instructionsVia: tr.t(
+          'the agent file',
+          'le fichier de l’agent',
+          'die Agent-Datei',
+          'el archivo del agente',
+          'エージェントファイル',
+        ),
+        contextMarker: opts.contextMarker,
+      },
+      tr,
+    );
     if (!check.ok) return check;
-    if (!opts.events().includes(VIBE_READY_HOOK)) {
-      return fail(`the ${VIBE_READY_HOOK} hook never fired`);
-    }
+    if (!opts.events().includes(VIBE_READY_HOOK)) return fail(hookNeverFired(tr, VIBE_READY_HOOK));
     const workDirs = [...new Set([opts.cwd, fs.realpathSync(opts.cwd)])];
-    const tools = judgeVibeTurnTools(api.bodies, workDirs);
+    const tools = judgeVibeTurnTools(api.bodies, workDirs, tr);
     if (tools) return fail(tools);
 
     const turnBodies = api.bodies.length;
@@ -613,24 +708,32 @@ export async function checkVibe(opts: VibeCheckOptions): Promise<CheckResult> {
       VIBE_CHECK_DENIAL_ENV,
     );
     if (denial.code !== 0) {
+      const code = denial.code;
+      const said = denial.output.trim().slice(-200);
       return fail(
-        `the denial turn exited with code ${denial.code}: ${denial.output.trim().slice(-200)}`,
+        tr.t(
+          `the denial turn exited with code ${code}: ${said}`,
+          `le tour de test du refus s’est terminé avec le code ${code} : ${said}`,
+          `die Ablehnungsrunde wurde mit Code ${code} beendet: ${said}`,
+          `el turno del rechazo terminó con el código ${code}: ${said}`,
+          `拒否のターンが終了コード${code}で終了しました：${said}`,
+        ),
       );
     }
-    const denied = judgeVibeDenial(api.bodies.slice(turnBodies));
+    const denied = judgeVibeDenial(api.bodies.slice(turnBodies), tr);
     if (denied) return fail(denied);
 
     const help = await run(VIBE_HELP_ARGS, PROBE_TIMEOUT_MS);
-    if (help.code !== 0) return fail(`\`--help\` exited with code ${help.code}`);
-    const flags = judgeVibeHelp(help.output);
+    if (help.code !== 0) return fail(commandExitedWithCode(tr, '--help', help.code));
+    const flags = judgeVibeHelp(help.output, tr);
     if (flags) return fail(flags);
     if (opts.closedItems) {
       const login = vibeTokenFilePath(opts.homeDir);
       fs.writeFileSync(login, vibeCheckLogin());
       const logout = await run(VIBE_LOGOUT_ARGS, PROBE_TIMEOUT_MS);
-      const signedOut = judgeVibeLogout(logout, fs.existsSync(login));
+      const signedOut = judgeVibeLogout(logout, fs.existsSync(login), tr);
       if (signedOut) return fail(signedOut);
-      const closed = judgeVibeClosedItems(opts.closedItems);
+      const closed = judgeVibeClosedItems(opts.closedItems, tr);
       if (closed) return fail(closed);
     }
     return {

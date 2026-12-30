@@ -43,6 +43,14 @@ test('webLinkUrl: the website pages follow the website, the language and the Kit
     'https://tweakable.app/kits/tweakable-desktop/quick-start#choose',
   );
   assert.equal(webLinkUrl('pro', { ...prod, lang: 'fr' }), 'https://tweakable.app/fr/buy');
+  assert.equal(webLinkUrl('pro', { ...prod, lang: 'de' }), 'https://tweakable.app/de/buy');
+  assert.equal(webLinkUrl('pro', { ...prod, lang: 'es' }), 'https://tweakable.app/es/buy');
+  assert.equal(
+    webLinkUrl('quick-start', { ...prod, lang: 'ja' }),
+    'https://tweakable.app/ja/kits/tweakable-desktop/quick-start#choose',
+  );
+  // A language the website does not have: the English pages.
+  assert.equal(webLinkUrl('pro', { ...prod, lang: 'it' }), 'https://tweakable.app/buy');
   assert.equal(
     webLinkUrl('quick-start', { ...prod, site: 'https://localhost:7777', lang: 'fr' }),
     'https://localhost:7777/fr/kits/tweakable-desktop/quick-start#choose',

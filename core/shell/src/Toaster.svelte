@@ -91,7 +91,7 @@
     class:is-chat={place === 'chat'}
     class:is-mac={isMac}
     role="region"
-    aria-label={context.t('Notifications', 'Notifications')}
+    aria-label={context.t('Notifications', 'Notifications', 'Benachrichtigungen', 'Notificaciones', '通知')}
     data-position={place === 'pane' ? 'top-center' : 'bottom-center'}
     onpointerenter={() => toaster.pause()}
     onpointerleave={() => toaster.resume()}
@@ -132,7 +132,7 @@
               <button
                 type="button"
                 class="tst-close"
-                aria-label={context.t('Close the message', 'Fermer le message')}
+                aria-label={context.t('Close the message', 'Fermer le message', 'Meldung schließen', 'Cerrar el mensaje', 'メッセージを閉じる')}
                 tabindex={t.phase === 'open' ? 0 : -1}
                 onclick={() => toaster.dismiss(t.id)}>
                 <svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true">

@@ -8,12 +8,18 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {
+  downloadFile,
   executableMagicOk,
+  failedLine,
   isAgentReleaseVersion,
   isSha256Hex,
   isSha512Hex,
 } from '../src/agent-download.ts';
+import { translator } from '../src/i18n.ts';
 
 test('isAgentReleaseVersion: plain X.Y.Z only, of bounded length', () => {
   for (const v of ['1.0.97', '3.2.7', '1.5.25', '0.0.0', '9999.9999.999999']) {
@@ -56,4 +62,25 @@ test('executableMagicOk: ELF on Linux, Mach-O 64-bit or universal on macOS, MZ o
   assert.equal(executableMagicOk('macos', elf), false);
   assert.equal(executableMagicOk('windows', elf), false);
   assert.equal(executableMagicOk('linux', elf.subarray(0, 3)), false, 'a truncated file');
+});
+
+test("a download's failure and its log line are worded in the install's language", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tw-agent-download-'));
+  try {
+    const es = translator('es');
+    const notFound = (async () => new Response('gone', { status: 404 })) as typeof fetch;
+    const got = await downloadFile('https://example.invalid/x', path.join(dir, 'x'), {
+      fetchImpl: notFound,
+      stallMs: 5000,
+      onOutput: () => {},
+      hash: 'sha256',
+      maxBytes: 1024,
+      tr: es,
+    });
+    assert.deepEqual(got, { error: 'el servidor respondió 404' });
+    assert.equal(failedLine(es, 'x'), '  falló: x\n');
+    assert.equal(failedLine(translator('ja'), 'x'), '  失敗しました：x\n');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

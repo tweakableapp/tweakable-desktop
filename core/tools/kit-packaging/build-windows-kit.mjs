@@ -53,6 +53,7 @@ import {
 } from './kit-identity.mjs';
 import { copyAppSource } from './app-source.mjs';
 import { pickupMessagesNsh } from './nsis-pickup-messages.mjs';
+import { kitMessagesNsh } from './nsis-kit-messages.mjs';
 import { runningMessagesNsh } from './nsis-running-messages.mjs';
 import { arg, archArg, defaultStarterApp } from './cli-args.mjs';
 
@@ -185,6 +186,7 @@ const subst = {
   '@@INITIAL_SLUG@@': INITIAL_SLUG,
   '@@RUNNING_APP_MESSAGES@@': runningMessagesNsh(SHORTCUT_NAME),
   '@@PICKUP_MESSAGES@@': pickupMessagesNsh(KIT_NAME),
+  '@@KIT_MESSAGES@@': kitMessagesNsh(),
   // NB no per-app store path is substituted into the NSIS template: the
   // uninstaller never deletes app data, so it never needs the core's per-app
   // store path (%APPDATA%\<slug>-<major>\apps\<appSlug>).

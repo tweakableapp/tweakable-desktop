@@ -70,7 +70,7 @@ test('Settings > License says why Pro cannot unlock a paid item with no verified
       timeout: 15_000,
     });
     // ...the paid app still runs its trial, and the card says why.
-    await expect(settings.getByText(/Trial - \d+ day\(s\) left/).first()).toBeVisible();
+    await expect(settings.getByText(/Trial - \d+ days? left/).first()).toBeVisible();
     await expect(
       settings.getByText('Tweakable Pro cannot unlock this app: its signed license information'),
     ).toBeVisible();

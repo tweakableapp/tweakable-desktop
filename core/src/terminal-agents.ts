@@ -216,9 +216,11 @@ import { checkVibe } from './vibe-check';
 import { installVibe } from './vibe-install';
 import { checkVibeChannel, readVibeChannel, vibeChannelDownloads } from './vibe-updates';
 import type { ContainmentScope } from './containment';
+import { ContextServer } from './context-server';
 import { linuxEgressSocketPath } from './egress-actions';
 import { start as startEgress } from './egress-broker';
 import { errorText } from './error-text';
+import { namesList, type Translate } from './i18n';
 import { INSTALL_DIR } from './kit-identity';
 import { macDeveloperDir } from './linked-git';
 import { resolveNodeRuntime, nodeInvocation, execPathEnv } from './node-runtime';
@@ -377,13 +379,24 @@ interface AgentUpdater {
   toolsDir: () => string;
   installed: (version: string) => boolean;
   active: () => string;
-  fetchChannel: () => Promise<string>;
+  /**
+   * The channel's version; a failure throws a text worded by `tr` (Settings >
+   * AI shows it).
+   */
+  fetchChannel: (tr: Translate) => Promise<string>;
   /**
    * npm's output goes to `onOutput` (the panel's consent card for a first
-   * install).
+   * install); the progress lines and a failure are worded by `tr`.
    */
-  install: (version: string, onOutput?: (text: string) => void) => Promise<InstallResult>;
-  test: (installDir: string, binary: string) => Promise<CheckResult>;
+  install: (
+    version: string,
+    tr: Translate,
+    onOutput?: (text: string) => void,
+  ) => Promise<InstallResult>;
+  /**
+   * The version's test in the cage; a failure's detail is worded by `tr`.
+   */
+  test: (installDir: string, binary: string, tr: Translate) => Promise<CheckResult>;
   installDir: (version: string) => string;
   /**
    * Why a test cannot run here yet (Windows: the one-time admin permission),
@@ -458,9 +471,12 @@ async function runAgentUpdateLocked(
     writeUpdateState(toolsDir, state);
     logShell('info', 'terminal', `${u.name}: the versions an older core skipped are tested again`);
   } else if (!force && !dueForCheck(state, Date.now())) return;
+  // The texts this run stores for Settings > AI (a failed check, a failed
+  // test) are in the assistant's language of the moment.
+  const tr = ContextServer.createBasic();
   let channel: string | null = null;
   try {
-    channel = await u.fetchChannel();
+    channel = await u.fetchChannel(tr);
     state.latestStable = channel;
     state.lastCheckError = null;
   } catch (err) {
@@ -477,11 +493,31 @@ async function runAgentUpdateLocked(
     return;
   }
   logShell('info', 'terminal', `${u.name} update ${u.active()} -> ${target}: installing`);
-  const inst = await u.install(target);
-  const result: CheckResult =
-    inst.ok && inst.binary
-      ? await u.test(u.installDir(target), inst.binary)
-      : { ok: false, detail: `the download failed: ${inst.error ?? 'unknown error'}` };
+  const inst = await u.install(target, tr);
+  let result: CheckResult;
+  if (inst.ok && inst.binary) {
+    result = await u.test(u.installDir(target), inst.binary, tr);
+  } else {
+    const why =
+      inst.error ??
+      tr.t(
+        'unknown error',
+        'erreur inconnue',
+        'unbekannter Fehler',
+        'error desconocido',
+        '不明なエラー',
+      );
+    result = {
+      ok: false,
+      detail: tr.t(
+        `the download failed: ${why}`,
+        `le téléchargement a échoué : ${why}`,
+        `der Download ist fehlgeschlagen: ${why}`,
+        `la descarga falló: ${why}`,
+        `ダウンロードに失敗しました：${why}`,
+      ),
+    };
+  }
   if (result.notRun) {
     logShell('info', 'terminal', `${u.name} ${target} not tested yet: ${result.detail}`);
     return;
@@ -551,7 +587,18 @@ export function rollbackAgent(u: AgentUpdater): { ok: boolean; error?: string } 
   const toolsDir = u.toolsDir();
   const state = readUpdateState(toolsDir);
   const prev = state.previous;
-  if (!prev || !u.installed(prev)) return { ok: false, error: 'no previous version' };
+  if (!prev || !u.installed(prev)) {
+    return {
+      ok: false,
+      error: ContextServer.createBasic().t(
+        'no previous version',
+        'aucune version précédente',
+        'keine vorherige Version',
+        'no hay ninguna versión anterior',
+        '以前のバージョンがありません',
+      ),
+    };
+  }
   const left = u.active();
   state.skipped = [...new Set([...state.skipped, left])];
   state.current = prev;
@@ -566,17 +613,18 @@ const claudeUpdater: AgentUpdater = {
   name: 'Claude Code',
   autoUpdatesEnv: 'TWEAKABLE_CLAUDE_CODE_UPDATES',
   changedEvent: 'shell:claude-code-changed',
-  fetchChannel: () => fetchStableVersion(),
+  fetchChannel: (tr) => fetchStableVersion(tr),
   repairState: forgetRetiredPreloadSkips,
-  install: (version, onOutput = () => {}) =>
+  install: (version, tr, onOutput = () => {}) =>
     installClaudeCode({
       paths: claudeVersions.dirs(version),
       runtime: resolveNodeRuntime(INSTALL_DIR)!,
       plat: currentClaudePlatform()!,
       version,
       onOutput,
+      tr,
     }),
-  test: (installDir, binary) => testClaudeVersion(installDir, binary),
+  test: (installDir, binary, tr) => testClaudeVersion(installDir, binary, tr),
   /**
    * Windows: the caged test needs the one-time admin permission like a start
    * does.
@@ -586,22 +634,60 @@ const claudeUpdater: AgentUpdater = {
 };
 
 /**
+ * A version test that cannot run because the hook channel is missing (its
+ * detail worded by `tr`).
+ */
+function hookChannelUnavailable(tr: Translate): CheckResult {
+  return {
+    ok: false,
+    detail: tr.t(
+      'the hook channel is unavailable',
+      'le canal des hooks est indisponible',
+      'der Hook-Kanal ist nicht verfügbar',
+      'el canal de hooks no está disponible',
+      'フックのチャネルを使用できません',
+    ),
+  };
+}
+
+/**
+ * A version test that cannot run because the app's cage is not set up yet
+ * (its detail worded by `tr`).
+ */
+function sandboxNotReady(tr: Translate): CheckResult {
+  return {
+    ok: false,
+    detail: tr.t(
+      'the sandbox is not ready yet',
+      'le bac à sable n’est pas encore prêt',
+      'die Sandbox ist noch nicht bereit',
+      'el sandbox aún no está listo',
+      'サンドボックスの準備がまだできていません',
+    ),
+  };
+}
+
+/**
  * Test an installed version in the cage (claude-code-check.ts), with a
  * throwaway config + scratch folder (never the user's Claude Code config: no
- * login, no sessions touched).
+ * login, no sessions touched); a failure's detail is worded by `tr`.
  */
-async function testClaudeVersion(installDir: string, binary: string): Promise<CheckResult> {
+async function testClaudeVersion(
+  installDir: string,
+  binary: string,
+  tr: Translate,
+): Promise<CheckResult> {
   const hooks = await getAgentHooks();
-  if (!hooks) return { ok: false, detail: 'the hook channel is unavailable' };
+  if (!hooks) return hookChannelUnavailable(tr);
   const scope = session.activeScope;
   const caged = ['linux', 'win32', 'darwin'].includes(process.platform) && !scope?.unconfined;
-  if (caged && !scope) return { ok: false, detail: 'the sandbox is not ready yet' };
+  if (caged && !scope) return sandboxNotReady(tr);
   const hookDir = hooks.server.dir;
   const checkDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tweakable-cc-check-'));
   if (process.platform === 'win32' && caged) {
     // Claude Code vets every folder above the files it is given
     // (claudeWinAncestorDirs).
-    const g = await winGrantAncestors(INSTALL_DIR, [checkDir, hookDir], CLAUDE_WIN_CAPABILITY);
+    const g = await winGrantAncestors(INSTALL_DIR, [checkDir, hookDir], CLAUDE_WIN_CAPABILITY, tr);
     if (g.status !== 'ok') {
       fs.rmSync(checkDir, { recursive: true, force: true });
       return g.status === 'needs-admin'
@@ -638,6 +724,7 @@ async function testClaudeVersion(installDir: string, binary: string): Promise<Ch
     const result = await checkClaudeCode({
       binary,
       cwd: work,
+      tr,
       settingsFile: hooks.claudeSettingsFile,
       appendFile,
       appendMarker,
@@ -800,16 +887,17 @@ const codexUpdater: AgentUpdater = {
   name: 'Codex',
   autoUpdatesEnv: 'TWEAKABLE_CODEX_UPDATES',
   changedEvent: 'shell:codex-changed',
-  fetchChannel: () => fetchCodexChannelVersion(),
-  install: (version, onOutput = () => {}) =>
+  fetchChannel: (tr) => fetchCodexChannelVersion(tr),
+  install: (version, tr, onOutput = () => {}) =>
     installCodex({
       paths: codexVersions.dirs(version),
       runtime: resolveNodeRuntime(INSTALL_DIR)!,
       plat: currentCodexPlatform()!,
       version,
       onOutput,
+      tr,
     }),
-  test: (installDir, binary) => testCodexVersion(installDir, binary),
+  test: (installDir, binary, tr) => testCodexVersion(installDir, binary, tr),
 };
 
 /**
@@ -820,12 +908,16 @@ const codexUpdater: AgentUpdater = {
  * the fake API's port (no netns, no proxy: nothing to reach but loopback), the
  * hook socket's folder reachable.
  */
-async function testCodexVersion(installDir: string, binary: string): Promise<CheckResult> {
+async function testCodexVersion(
+  installDir: string,
+  binary: string,
+  tr: Translate,
+): Promise<CheckResult> {
   const hooks = await getAgentHooks();
-  if (!hooks?.posixHookCommand) return { ok: false, detail: 'the hook channel is unavailable' };
+  if (!hooks?.posixHookCommand) return hookChannelUnavailable(tr);
   const hookCommandLine = hooks.posixHookCommand;
   const scope = session.activeScope;
-  if (!scope) return { ok: false, detail: 'the sandbox is not ready yet' };
+  if (!scope) return sandboxNotReady(tr);
   if (process.platform !== 'linux' && process.platform !== 'darwin' && !scope.unconfined) {
     return { ok: false, notRun: true, detail: 'Codex is not available on this system yet' };
   }
@@ -859,6 +951,7 @@ async function testCodexVersion(installDir: string, binary: string): Promise<Che
     return await checkCodex({
       binary,
       cwd: work,
+      tr,
       hookCommand: hookCommandLine,
       instructions: `${instructionsMarker}\n`,
       instructionsMarker,
@@ -968,6 +1061,7 @@ interface CagedCheckOptions {
     env: Record<string, string>,
     apiPort: number,
   ) => Promise<CheckLaunch>;
+  tr: Translate;
 }
 
 /**
@@ -1036,17 +1130,18 @@ interface CagedCheckSpec {
  * throwaway check folder (never the user's own config folder: no login, no
  * sessions touched), with our hooks and two markers its check looks for. Its
  * cage is a start's, with the fake API's port as its only TCP hole
- * (cagedCheckLaunch).
+ * (cagedCheckLaunch). A failure's detail is worded by `tr`.
  */
 async function runCagedAgentCheck(
   installDir: string,
   binary: string,
+  tr: Translate,
   spec: CagedCheckSpec,
 ): Promise<CheckResult> {
   const hooks = await getAgentHooks();
-  if (!hooks) return { ok: false, detail: 'the hook channel is unavailable' };
+  if (!hooks) return hookChannelUnavailable(tr);
   const scope = session.activeScope;
-  if (!scope) return { ok: false, detail: 'the sandbox is not ready yet' };
+  if (!scope) return sandboxNotReady(tr);
   if (!spec.offered(scope)) {
     return { ok: false, notRun: true, detail: `${spec.name} is not available on this system` };
   }
@@ -1059,7 +1154,7 @@ async function runCagedAgentCheck(
   if (process.platform === 'win32' && !scope.unconfined) {
     // The cage's PowerShell / path lookups see the folders above its work and
     // hook folders (as a terminal start: claudeWinAncestorDirs).
-    const g = await winGrantAncestors(INSTALL_DIR, [checkDir, hookDir], CLAUDE_WIN_CAPABILITY);
+    const g = await winGrantAncestors(INSTALL_DIR, [checkDir, hookDir], CLAUDE_WIN_CAPABILITY, tr);
     if (g.status !== 'ok') {
       removeCheckDir(checkDir);
       return g.status === 'needs-admin'
@@ -1098,6 +1193,7 @@ async function runCagedAgentCheck(
         prompts: () => prompts,
         launch: (file, args, e, apiPort) =>
           cagedCheckLaunch(spec, c, installDir, { file, args, env: e, apiPort }),
+        tr,
       },
       c,
     );
@@ -1197,19 +1293,20 @@ const grokUpdater: AgentUpdater = {
   name: 'Grok Build',
   autoUpdatesEnv: 'TWEAKABLE_GROK_UPDATES',
   changedEvent: 'shell:grok-build-changed',
-  fetchChannel: () => checkGrokChannel(grokVersions.dirs().toolsDir),
+  fetchChannel: (tr) => checkGrokChannel(grokVersions.dirs().toolsDir, tr),
   /**
    * A download from xAI, no npm (grok-install.ts): the pinned version is
    * checked against our SHA-256, a channel version first runs in its test.
    */
-  install: (version, onOutput = () => {}) =>
+  install: (version, tr, onOutput = () => {}) =>
     installGrok({
       installDir: grokVersions.dirs(version).installDir,
       plat: currentGrokPlatform()!,
       version,
       onOutput,
+      tr,
     }),
-  test: (installDir, binary) => testGrokVersion(installDir, binary),
+  test: (installDir, binary, tr) => testGrokVersion(installDir, binary, tr),
 };
 
 /**
@@ -1227,8 +1324,8 @@ const GROK_CAGES: AgentCageScopes = {
  * The same cage as a start (GROK_CAGES), all TCP denied but the fake API's
  * port. Wherever the cage exists, or at the Unconfined level.
  */
-function testGrokVersion(installDir: string, binary: string): Promise<CheckResult> {
-  return runCagedAgentCheck(installDir, binary, {
+function testGrokVersion(installDir: string, binary: string, tr: Translate): Promise<CheckResult> {
+  return runCagedAgentCheck(installDir, binary, tr, {
     name: 'Grok Build',
     dirPrefix: 'tweakable-grok-check-',
     offered: (scope) => ['linux', 'darwin', 'win32'].includes(process.platform) || scope.unconfined,
@@ -1311,8 +1408,8 @@ const antigravityUpdater: AgentUpdater = {
   name: 'Antigravity',
   autoUpdatesEnv: 'TWEAKABLE_ANTIGRAVITY_UPDATES',
   changedEvent: 'shell:antigravity-changed',
-  fetchChannel: () =>
-    checkAntigravityChannel(antigravityVersions.dirs().toolsDir, currentAntigravityPlatform()!),
+  fetchChannel: (tr) =>
+    checkAntigravityChannel(antigravityVersions.dirs().toolsDir, currentAntigravityPlatform()!, tr),
   /**
    * A download from Google, no npm (antigravity-install.ts): the pinned
    * version from the core's own pin, a channel version from what the manifest
@@ -1321,7 +1418,7 @@ const antigravityUpdater: AgentUpdater = {
    * and Google's signature (its Developer ID on macOS, its Authenticode
    * signer on Windows); a channel version first runs in its test.
    */
-  install: (version, onOutput = () => {}) => {
+  install: (version, tr, onOutput = () => {}) => {
     const plat = currentAntigravityPlatform()!;
     const dirs = antigravityVersions.dirs(version);
     return installAntigravity({
@@ -1329,10 +1426,11 @@ const antigravityUpdater: AgentUpdater = {
       plat,
       version,
       onOutput,
+      tr,
       download: antigravityChannelDownload(readAntigravityChannel(dirs.toolsDir), version, plat),
     });
   },
-  test: (installDir, binary) => testAntigravityVersion(installDir, binary),
+  test: (installDir, binary, tr) => testAntigravityVersion(installDir, binary, tr),
 };
 
 /**
@@ -1371,8 +1469,12 @@ const ANTIGRAVITY_CAGES: AgentCageScopes = {
  * (antigravityLaunchCommand); Windows: the AppContainer with its home in
  * USERPROFILE + APPDATA. Wherever the cage exists, or at the Unconfined level.
  */
-function testAntigravityVersion(installDir: string, binary: string): Promise<CheckResult> {
-  return runCagedAgentCheck(installDir, binary, {
+function testAntigravityVersion(
+  installDir: string,
+  binary: string,
+  tr: Translate,
+): Promise<CheckResult> {
+  return runCagedAgentCheck(installDir, binary, tr, {
     name: 'Antigravity',
     dirPrefix: 'tweakable-antigravity-check-',
     offered: (scope) => ['linux', 'darwin', 'win32'].includes(process.platform) || scope.unconfined,
@@ -1463,14 +1565,14 @@ const vibeUpdater: AgentUpdater = {
   name: 'Mistral Vibe',
   autoUpdatesEnv: 'TWEAKABLE_VIBE_UPDATES',
   changedEvent: 'shell:vibe-changed',
-  fetchChannel: () => checkVibeChannel(vibeVersions.dirs().toolsDir, currentVibePlatform()!),
+  fetchChannel: (tr) => checkVibeChannel(vibeVersions.dirs().toolsDir, currentVibePlatform()!, tr),
   /**
    * Two downloads from Mistral's GitHub releases, no Python (vibe-install.ts):
    * the pinned version is checked against the core's own SHA-512s, a channel
    * version against the SHA-256s GitHub gave when the core picked it
    * (vibe-updates.ts).
    */
-  install: (version, onOutput) => {
+  install: (version, tr, onOutput) => {
     const plat = currentVibePlatform()!;
     const dirs = vibeVersions.dirs(version);
     return installVibe({
@@ -1478,10 +1580,11 @@ const vibeUpdater: AgentUpdater = {
       plat,
       version,
       onOutput: onOutput ?? (() => {}),
+      tr,
       downloads: vibeChannelDownloads(readVibeChannel(dirs.toolsDir), version, plat),
     });
   },
-  test: (installDir, binary) => testVibeVersion(installDir, binary),
+  test: (installDir, binary, tr) => testVibeVersion(installDir, binary, tr),
 };
 
 /**
@@ -1520,9 +1623,9 @@ const VIBE_CAGES: AgentCageScopes = {
  * may open (vibe-check.ts closedItems). Run where Mistral has a build for
  * this machine (vibe.ts currentVibePlatform).
  */
-function testVibeVersion(installDir: string, binary: string): Promise<CheckResult> {
+function testVibeVersion(installDir: string, binary: string, tr: Translate): Promise<CheckResult> {
   const plat = currentVibePlatform();
-  return runCagedAgentCheck(installDir, binary, {
+  return runCagedAgentCheck(installDir, binary, tr, {
     name: 'Mistral Vibe',
     dirPrefix: 'tweakable-vibe-check-',
     offered: () => plat !== null,
@@ -1977,6 +2080,40 @@ export function openSignInUrl(
   return true;
 }
 
+// ---- Why a terminal start stops --------------------------------------------
+// Thrown by the launches below; main.ts startTerminal shows the text in the
+// panel ("Could not start the terminal: <text>"), in the assistant's language.
+
+/**
+ * The app's containment scope is not set up yet.
+ */
+function scopeNotReady(): Error {
+  return new Error(
+    ContextServer.createBasic().t(
+      'the containment scope is not ready yet',
+      'le périmètre de confinement n’est pas encore prêt',
+      'der Isolierungsbereich ist noch nicht bereit',
+      'el ámbito de aislamiento aún no está listo',
+      '隔離の範囲がまだ準備できていません',
+    ),
+  );
+}
+
+/**
+ * The session's scratch folder for the agent is not made yet.
+ */
+function scratchNotReady(): Error {
+  return new Error(
+    ContextServer.createBasic().t(
+      'the agent scratch folder is not ready yet',
+      'le dossier de travail temporaire de l’agent n’est pas encore prêt',
+      'der temporäre Arbeitsordner des Agenten ist noch nicht bereit',
+      'la carpeta de trabajo temporal del agente aún no está lista',
+      'エージェントの一時作業フォルダーがまだ準備できていません',
+    ),
+  );
+}
+
 /**
  * How to launch Claude Code: INSIDE the cage. Linux: agentLinuxLaunchCommand
  * (file scope = claudeCageScope, all TCP denied but the one hole to its broker,
@@ -2025,7 +2162,7 @@ async function claudeLaunchCommand(
   // app's.
   session.agentEgressHosts = claudeEgressHosts;
   if (process.platform === 'win32' && !scope?.unconfined) {
-    if (!scope) throw new Error('the containment scope is not ready yet');
+    if (!scope) throw scopeNotReady();
     return claudeWinLaunchCommand(scope, bin, args, env, configDir, installDir, extraRead);
   }
   if (process.platform === 'win32') {
@@ -2035,7 +2172,7 @@ async function claudeLaunchCommand(
     return { file: bin, args, env: { ...env, ...hookEnv }, caged: false, inboundSocket: null };
   }
   if (process.platform === 'darwin' && !scope?.unconfined) {
-    if (!scope) throw new Error('the containment scope is not ready yet');
+    if (!scope) throw scopeNotReady();
     return claudeMacLaunchCommand(
       scope,
       bin,
@@ -2051,8 +2188,8 @@ async function claudeLaunchCommand(
   if (process.platform !== 'linux' || scope?.unconfined) {
     return { file: bin, args, env, caged: false, inboundSocket: null };
   }
-  if (!scope) throw new Error('the containment scope is not ready yet');
-  if (!session.runScratchDir) throw new Error('the agent scratch folder is not ready yet');
+  if (!scope) throw scopeNotReady();
+  if (!session.runScratchDir) throw scratchNotReady();
   const scratch = session.runScratchDir;
   return agentLinuxLaunchCommand({
     name: 'Claude Code',
@@ -2106,7 +2243,7 @@ async function agentLinuxLaunchCommand(o: {
   caged: boolean;
   inboundSocket: string | null;
 }> {
-  if (!session.runScratchDir) throw new Error('the agent scratch folder is not ready yet');
+  if (!session.runScratchDir) throw scratchNotReady();
   if (!session.agentBroker) {
     // Also on a unix socket: in the empty-netns mode that is the cage's only
     // way out (the helper's in-namespace forwarder relays 127.0.0.1:<broker
@@ -2190,12 +2327,20 @@ async function codexLaunchCommand(
   forwarderRetry?: boolean;
 }> {
   const scope = session.activeScope;
-  if (!scope) throw new Error('the containment scope is not ready yet');
+  if (!scope) throw scopeNotReady();
   if (scope.unconfined) return { file: bin, args, env, caged: false, inboundSocket: null };
   if (process.platform !== 'linux' && process.platform !== 'darwin') {
-    throw new Error('Codex is not available on this system yet');
+    throw new Error(
+      ContextServer.createBasic().t(
+        'Codex is not available on this system yet',
+        'Codex n’est pas encore disponible sur ce système',
+        'Codex ist auf diesem System noch nicht verfügbar',
+        'Codex aún no está disponible en este sistema',
+        'Codexはこのシステムではまだ使用できません',
+      ),
+    );
   }
-  if (!session.runScratchDir) throw new Error('the agent scratch folder is not ready yet');
+  if (!session.runScratchDir) throw scratchNotReady();
   const scratch = session.runScratchDir;
   session.agentEgressHosts = codexEgressHosts;
   if (process.platform === 'darwin') {
@@ -2310,7 +2455,7 @@ async function cagedAgentLaunch(
   forwarderRetry?: boolean;
 }> {
   const scope = session.activeScope;
-  if (!scope) throw new Error('the containment scope is not ready yet');
+  if (!scope) throw scopeNotReady();
   if (scope.unconfined) {
     // Windows: its hooks still reach the core (the hook server's pipe bridge).
     const hookEnv =
@@ -2318,9 +2463,18 @@ async function cagedAgentLaunch(
     return { file: bin, args, env: { ...env, ...hookEnv }, caged: false, inboundSocket: null };
   }
   if (!spec.platforms.includes(process.platform)) {
-    throw new Error(`${spec.name} is not available on this system`);
+    const name = spec.name;
+    throw new Error(
+      ContextServer.createBasic().t(
+        `${name} is not available on this system`,
+        `${name} n’est pas disponible sur ce système`,
+        `${name} ist auf diesem System nicht verfügbar`,
+        `${name} no está disponible en este sistema`,
+        `${name}はこのシステムでは使用できません`,
+      ),
+    );
   }
-  if (!session.runScratchDir) throw new Error('the agent scratch folder is not ready yet');
+  if (!session.runScratchDir) throw scratchNotReady();
   const scratch = session.runScratchDir;
   session.agentEgressHosts = spec.egressHosts;
   const folders: AgentCageFolders = { installDir, configDir, extraRead };
@@ -2489,7 +2643,7 @@ async function claudeMacLaunchCommand(
   caged: boolean;
   inboundSocket: string | null;
 }> {
-  if (!session.runScratchDir) throw new Error('the agent scratch folder is not ready yet');
+  if (!session.runScratchDir) throw scratchNotReady();
   const scratch = session.runScratchDir;
   const developerDir = macDeveloperDir();
   return agentMacLaunchCommand({
@@ -2532,7 +2686,7 @@ async function agentMacLaunchCommand(o: {
   caged: boolean;
   inboundSocket: string | null;
 }> {
-  if (!session.runScratchDir) throw new Error('the agent scratch folder is not ready yet');
+  if (!session.runScratchDir) throw scratchNotReady();
   if (!session.agentBroker) {
     session.agentBroker = await startEgress({
       scope: { hosts: o.cageScope.hosts, unconfined: false },
@@ -2752,7 +2906,12 @@ export async function claudeAdminStatus(): Promise<{ needed: boolean; folders: s
   if (process.platform !== 'win32' || !session.activeScope || session.activeScope.unconfined) {
     return { needed: false, folders: [] };
   }
-  const r = await winGrantAncestors(INSTALL_DIR, claudeWinAncestorDirs(), CLAUDE_WIN_CAPABILITY);
+  const r = await winGrantAncestors(
+    INSTALL_DIR,
+    claudeWinAncestorDirs(),
+    CLAUDE_WIN_CAPABILITY,
+    ContextServer.createBasic(),
+  );
   return { needed: r.status === 'needs-admin', folders: r.needsAdmin };
 }
 
@@ -2767,6 +2926,9 @@ export async function claudeAdminGrant(): Promise<{
 }> {
   const before = await claudeAdminStatus();
   if (!before.needed) return { ok: true };
+  // The failure the admin card shows ("The permission could not be given:
+  // <text>").
+  const tr = ContextServer.createBasic();
   logShell(
     'info',
     'terminal',
@@ -2777,6 +2939,7 @@ export async function claudeAdminGrant(): Promise<{
     claudeWinAncestorDirs(),
     before.folders,
     CLAUDE_WIN_CAPABILITY,
+    tr,
   );
   if (r.status === 'cancelled') {
     logShell('warn', 'terminal', 'the one-time admin grant was declined');
@@ -2787,7 +2950,19 @@ export async function claudeAdminGrant(): Promise<{
     return { ok: false, error: r.detail };
   }
   const after = await claudeAdminStatus();
-  if (after.needed) return { ok: false, error: `still missing on ${after.folders.join(', ')}` };
+  if (after.needed) {
+    const folders = namesList(after.folders);
+    return {
+      ok: false,
+      error: tr.t(
+        `still missing on ${folders.comma}`,
+        `toujours manquante pour ${folders.comma}`,
+        `fehlt noch für ${folders.comma}`,
+        `el permiso aún falta en ${folders.comma}`,
+        `${folders.ja}にはまだ付与されていません`,
+      ),
+    };
+  }
   logShell('info', 'terminal', 'the one-time admin grant is in place');
   return { ok: true };
 }
@@ -2849,12 +3024,14 @@ async function agentWinLaunchCommand(opts: {
   forwarderRetry: boolean;
 }> {
   const { bin, args, env, cageScope } = opts;
-  if (!session.runScratchDir) throw new Error('the agent scratch folder is not ready yet');
+  if (!session.runScratchDir) throw scratchNotReady();
   fs.mkdirSync(session.runScratchDir, { recursive: true });
+  const tr = ContextServer.createBasic();
   const ancestors = await winGrantAncestors(
     INSTALL_DIR,
     claudeWinAncestorDirs(opts.configDir),
     CLAUDE_WIN_CAPABILITY,
+    tr,
   );
   if (ancestors.status === 'needs-admin') {
     logShell(
@@ -2865,7 +3042,16 @@ async function agentWinLaunchCommand(opts: {
     throw new Error(CLAUDE_NEEDS_ADMIN);
   }
   if (ancestors.status === 'failed') {
-    throw new Error(`could not grant the app folder's parent folders: ${ancestors.detail}`);
+    const detail = ancestors.detail;
+    throw new Error(
+      tr.t(
+        `could not grant the app folder's parent folders: ${detail}`,
+        `impossible d’accorder l’accès aux dossiers parents du dossier de l’application : ${detail}`,
+        `der Zugriff auf die übergeordneten Ordner des App-Ordners konnte nicht gewährt werden: ${detail}`,
+        `no se pudo dar acceso a las carpetas superiores de la carpeta de la app: ${detail}`,
+        `アプリのフォルダーの親フォルダーに権限を付与できませんでした：${detail}`,
+      ),
+    );
   }
   if (!session.agentBroker) {
     session.agentBroker = await startEgress({
@@ -3103,7 +3289,15 @@ function prepareAntigravityStart(start: TerminalStart): string[] {
   // takes its place), and the command tool's server runs on the bundled
   // node, as the hook program does.
   if (!hooks) {
-    throw new Error("Antigravity needs the Assistant's hook channel, which is unavailable");
+    throw new Error(
+      ContextServer.createBasic().t(
+        "Antigravity needs the Assistant's hook channel, which is unavailable",
+        'Antigravity a besoin du canal des hooks de l’Assistant, qui est indisponible',
+        'Antigravity braucht den Hook-Kanal des Assistenten, der nicht verfügbar ist',
+        'Antigravity necesita el canal de hooks del asistente, que no está disponible',
+        'Antigravityにはアシスタントのフックのチャネルが必要ですが、使用できません',
+      ),
+    );
   }
   writeAntigravityHookFile(configDir, hooks.antigravityHookCommand);
   // Commands run in the app folder, with the run scratch as their HOME
@@ -3404,11 +3598,29 @@ export function installTerminalAgent(
   onOutput: (text: string) => void,
 ): Promise<InstallResult> {
   const pkg = a.pkg();
+  // The install card's texts (its log, a failure), in the assistant's
+  // language.
+  const tr = ContextServer.createBasic();
   if (!pkg || !resolveNodeRuntime(INSTALL_DIR)) {
     const where = `${process.platform}-${process.arch}`;
+    const name = a.name;
     return Promise.resolve({
       ok: false,
-      error: `${a.name} is not available for ${where}${a.notYet ? ' yet' : ''}`,
+      error: a.notYet
+        ? tr.t(
+            `${name} is not available for ${where} yet`,
+            `${name} n’est pas encore disponible pour ${where}`,
+            `${name} ist für ${where} noch nicht verfügbar`,
+            `${name} aún no está disponible para ${where}`,
+            `${name}は${where}ではまだ使用できません`,
+          )
+        : tr.t(
+            `${name} is not available for ${where}`,
+            `${name} n’est pas disponible pour ${where}`,
+            `${name} ist für ${where} nicht verfügbar`,
+            `${name} no está disponible para ${where}`,
+            `${name}は${where}では使用できません`,
+          ),
     });
   }
   let run = agentInstalls.get(a.id);
@@ -3416,7 +3628,7 @@ export function installTerminalAgent(
     const version = a.updater.active();
     logShell('info', 'terminal', `installing ${a.name} ${version} (${pkg})`);
     run = installThenNotify(
-      () => a.updater.install(version, onOutput),
+      () => a.updater.install(version, tr, onOutput),
       () => notifyAgentChanged(a.updater),
     ).finally(() => agentInstalls.delete(a.id));
     agentInstalls.set(a.id, run);

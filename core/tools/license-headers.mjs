@@ -10,8 +10,9 @@
 // which one applies, so a new license version touches no source file.
 //
 // Not headed: the vendored Microsoft Detours sources (MIT, native/detours/),
-// eslint.comment-rules.mjs (byte-identical to the starters' copy, and the
-// starters carry no header: they become the user's own app), config and data
+// eslint.comment-rules.mjs + eslint.i18n-rules.mjs (byte-identical to the
+// starters' copies, and the starters carry no header: they become the user's
+// own app), config and data
 // files. The header goes on line 1 (after a shebang, after an HTML doctype),
 // right above a `//====` banner, else followed by a blank line. A UTF-8 byte
 // order mark stays at offset 0, in front of the header: Windows PowerShell 5.1
@@ -60,7 +61,7 @@ const STYLES = {
 /**
  * Paths (relative to the core, `/`-separated) never headed.
  */
-const EXCLUDED = [/^native\/detours\//, /^eslint\.comment-rules\.mjs$/];
+const EXCLUDED = [/^native\/detours\//, /^eslint\.(comment|i18n)-rules\.mjs$/];
 
 /**
  * The header lines of `file`, or null when its kind is not headed.

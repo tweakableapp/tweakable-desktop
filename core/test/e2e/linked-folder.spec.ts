@@ -181,7 +181,7 @@ test('settings: a linked folder gets every Apply, stops on drift, and imports as
     // holds the previous version everywhere else, and that must not revert the
     // copy's newer applied code (a delta, not a mirror).
     await a.getByRole('button', { name: 'Import first' }).click();
-    await expect(pill).toContainText('Imported 1 file change(s)');
+    await expect(pill).toContainText('Imported 1 file change');
     const pendingFiles = await a.evaluate(async () =>
       (await window.shell.getPendingChanges()).files.map((f) => f.path),
     );
@@ -204,7 +204,7 @@ test('settings: a linked folder gets every Apply, stops on drift, and imports as
     fs.appendFileSync(path.join(folder, EDITED), '// pulled from the remote\n');
     await a.getByRole('button', { name: 'Import…' }).click();
     await a.getByRole('button', { name: 'Import', exact: true }).click();
-    await expect(pill).toContainText('Imported 1 file change(s)');
+    await expect(pill).toContainText('Imported 1 file change');
     expect(fs.readFileSync(path.join(stagedAppDir(home), EDITED), 'utf8')).toContain(
       'pulled from the remote',
     );

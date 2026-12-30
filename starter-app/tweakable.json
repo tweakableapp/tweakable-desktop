@@ -3,10 +3,10 @@
   "targetKit": {
     "slug": "tweakable-desktop",
     "majorVersion": "1",
-    "minVersion": "1.7"
+    "minVersion": "1.9"
   },
   "name": "Tweakable starter app",
-  "version": "1.28.14",
+  "version": "1.29.11",
   "icon": "assets/taskbar-icon.png",
   "build": {
     "command": "npm run build"

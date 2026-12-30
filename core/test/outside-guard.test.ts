@@ -30,6 +30,7 @@ import {
   hotWarningText,
   networkGuardNote,
 } from '../shell/src/outside-guard-text.ts';
+import { translator } from '../src/i18n';
 
 const NOTHING: OutsideRead = { text: false, data: false };
 const TEXT: OutsideRead = { text: true, data: false };
@@ -137,8 +138,8 @@ test('a conversation: a screenshot of the app among the attachments', () => {
 
 // ---------- the panel's words ----------
 
-const en: { t: (e: string, f: string) => string } = { t: (e) => e };
-const fr: typeof en = { t: (_e, f) => f };
+const en = translator('en');
+const fr = translator('fr');
 const state = (over: Partial<OutsideGuardState> = {}): OutsideGuardState => ({
   assistant: NOTHING,
   terminal: NOTHING,

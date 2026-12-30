@@ -73,10 +73,10 @@
 
   const statusLabel = (s: ChangedFile['status']) =>
     s === 'added'
-      ? context.t('Added', 'Ajouté')
+      ? context.t('Added', 'Ajouté', 'Hinzugefügt', 'Añadido', '追加')
       : s === 'deleted'
-        ? context.t('Deleted', 'Supprimé')
-        : context.t('Modified', 'Modifié');
+        ? context.t('Deleted', 'Supprimé', 'Gelöscht', 'Eliminado', '削除済み')
+        : context.t('Modified', 'Modifié', 'Geändert', 'Modificado', '変更済み');
 </script>
 
 <div class="a-rv-split">
@@ -103,6 +103,9 @@
         {context.t(
           'Binary file - no text diff to show.',
           'Fichier binaire - aucun diff texte à afficher.',
+          'Binärdatei - kein Text-Diff anzuzeigen.',
+          'Archivo binario - no hay diferencias de texto que mostrar.',
+          'バイナリファイルです。表示できるテキストの差分はありません。',
         )}
       </p>
     {:else if html}
@@ -110,12 +113,15 @@
            diff2html CSS, so `script-src` / `style-src 'self'` both hold. -->
       <div class="a-rv-d2h">{@html html}</div>
     {:else if selectedPath}
-      <p class="a-help">{context.t('Loading diff…', 'Chargement du diff…')}</p>
+      <p class="a-help">{context.t('Loading diff…', 'Chargement du diff…', 'Diff wird geladen…', 'Cargando diff…', '差分を読み込んでいます…')}</p>
     {:else}
       <p class="a-help">
         {context.t(
           'Select a file to see its changes.',
           'Sélectionnez un fichier pour voir ses changements.',
+          'Wähle eine Datei, um ihre Änderungen zu sehen.',
+          'Selecciona un archivo para ver sus cambios.',
+          'ファイルを選択すると、その変更が表示されます。',
         )}
       </p>
     {/if}

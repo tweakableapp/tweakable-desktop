@@ -139,9 +139,13 @@
     const maxBytes = maxMB * 1024 * 1024;
     for (const file of files) {
       if (file.size > maxBytes) {
+        const name = file.name || context.t('file', 'fichier', 'Datei', 'archivo', 'ファイル');
         attachError = context.t(
-          `"${file.name || 'file'}" is too large - the limit is ${maxMB} MB.`,
-          `"${file.name || 'fichier'}" est trop volumineux - la limite est de ${maxMB} Mo.`,
+          `"${name}" is too large - the limit is ${maxMB} MB.`,
+          `« ${name} » est trop volumineux - la limite est de ${maxMB} Mo.`,
+          `„${name}“ ist zu groß - die Grenze liegt bei ${maxMB} MB.`,
+          `“${name}” es demasiado grande - el límite es ${maxMB} MB.`,
+          `「${name}」は大きすぎます。上限は${maxMB}MBです。`,
         );
         continue;
       }
@@ -446,6 +450,9 @@
     aria-label={context.t(
       'Resize the message input (double-click to reset)',
       'Redimensionner la zone de message (double-clic pour réinitialiser)',
+      'Größe des Nachrichtenfelds ändern (Doppelklick zum Zurücksetzen)',
+      'Cambiar el tamaño del campo de mensaje (doble clic para restablecer)',
+      'メッセージ入力欄のサイズを変更（ダブルクリックでリセット）',
     )}
   ></div>
   {#if attachError}
@@ -460,7 +467,7 @@
             <button
               type="button"
               class="a-attach-x"
-              aria-label={context.t('Remove attachment', 'Retirer la pièce jointe')}
+              aria-label={context.t('Remove attachment', 'Retirer la pièce jointe', 'Anhang entfernen', 'Quitar archivo adjunto', '添付ファイルを削除')}
               onclick={() => removeAttachment(i)}>×</button>
           </div>
         {:else}
@@ -478,7 +485,7 @@
             <button
               type="button"
               class="a-attach-x"
-              aria-label={context.t('Remove attachment', 'Retirer la pièce jointe')}
+              aria-label={context.t('Remove attachment', 'Retirer la pièce jointe', 'Anhang entfernen', 'Quitar archivo adjunto', '添付ファイルを削除')}
               onclick={() => removeAttachment(i)}>×</button>
           </div>
         {/if}
@@ -492,7 +499,7 @@
   <div class="a-compose-row" style={composeH != null ? `height:${composeH}px` : ''}>
     <textarea
       class="a-input a-grow a-composebox"
-      placeholder={context.t('Message the assistant', "Écrire à l'assistant")}
+      placeholder={context.t('Message the assistant', "Écrire à l'assistant", 'Nachricht an den Assistenten', 'Escribe un mensaje al asistente', 'アシスタントへのメッセージ')}
       rows="1"
       spellcheck="false"
       bind:this={composerEl}
@@ -513,8 +520,20 @@
       <button
         class="a-btn a-attach-btn"
         type="button"
-        aria-label={context.t('Attach a file (image, icon, data, ...)', 'Joindre un fichier (image, icône, données, ...)')}
-        title={context.t('Attach a file (image, icon, data, ...)', 'Joindre un fichier (image, icône, données, ...)')}
+        aria-label={context.t(
+          'Attach a file (image, icon, data, ...)',
+          'Joindre un fichier (image, icône, données, ...)',
+          'Datei anhängen (Bild, Symbol, Daten, ...)',
+          'Adjuntar un archivo (imagen, icono, datos, ...)',
+          'ファイルを添付（画像、アイコン、データなど）',
+        )}
+        title={context.t(
+          'Attach a file (image, icon, data, ...)',
+          'Joindre un fichier (image, icône, données, ...)',
+          'Datei anhängen (Bild, Symbol, Daten, ...)',
+          'Adjuntar un archivo (imagen, icono, datos, ...)',
+          'ファイルを添付（画像、アイコン、データなど）',
+        )}
         onclick={() => fileInput?.click()}
         disabled={busy}>
         <svg viewBox="0 0 24 24" aria-hidden="true" class="a-attach-icon">
@@ -525,10 +544,19 @@
       <button
         class="a-btn a-attach-btn"
         type="button"
-        aria-label={context.t('Send a screenshot of the app', "Envoyer une capture d'écran de l'application")}
+        aria-label={context.t(
+          'Send a screenshot of the app',
+          "Envoyer une capture d'écran de l'application",
+          'Einen Screenshot der App senden',
+          'Enviar una captura de pantalla de la app',
+          'アプリのスクリーンショットを送信',
+        )}
         title={context.t(
           'Send a screenshot of the app (you see it first)',
           "Envoyer une capture d'écran de l'application (vous la voyez d'abord)",
+          'Einen Screenshot der App senden (du siehst ihn zuerst)',
+          'Enviar una captura de pantalla de la app (la ves primero)',
+          'アプリのスクリーンショットを送信（送信前に確認できます）',
         )}
         onclick={onscreenshot}
         disabled={busy}>
@@ -538,10 +566,10 @@
         </svg>
       </button>
       {#if busy}
-        <button class="a-btn" type="button" onclick={onstop}>{context.t('Stop', 'Arrêter')}</button>
+        <button class="a-btn" type="button" onclick={onstop}>{context.t('Stop', 'Arrêter', 'Stoppen', 'Detener', '停止')}</button>
       {:else}
         <button class="a-btn" type="submit" disabled={!input.trim() && attachments.length === 0}
-          >{context.t('Send', 'Envoyer')}</button>
+          >{context.t('Send', 'Envoyer', 'Senden', 'Enviar', '送信')}</button>
       {/if}
     </div>
   </div>

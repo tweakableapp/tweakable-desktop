@@ -36,6 +36,7 @@
 
 import { isSha256Hex } from './agent-download';
 import { CHANNEL_FILE, readChannelFile, soakedRelease, writeChannelFile } from './agent-updates';
+import type { Translate } from './i18n';
 import {
   VIBE_PIN,
   VIBE_VERSION,
@@ -292,9 +293,11 @@ export function writeVibeChannel(toolsDir: string, record: VibeChannelRecord): v
 }
 
 /**
- * Mistral's releases as GitHub's API lists them (newest first).
+ * Mistral's releases as GitHub's API lists them (newest first); a failure
+ * throws a text for Settings > AI, worded by `tr`.
  */
 export async function fetchVibeReleases(
+  tr: Translate,
   fetchImpl: typeof fetch = fetch,
   timeoutMs = 30_000,
 ): Promise<unknown[]> {
@@ -305,10 +308,28 @@ export async function fetchVibeReleases(
       'x-github-api-version': '2022-11-28',
     },
   });
-  if (!res.ok) throw new Error(`GitHub's release list answered ${res.status}`);
+  if (!res.ok) {
+    throw new Error(
+      tr.t(
+        `GitHub's release list answered ${res.status}`,
+        `la liste des versions de GitHub a répondu ${res.status}`,
+        `GitHubs Release-Liste hat mit ${res.status} geantwortet`,
+        `la lista de versiones de GitHub respondió ${res.status}`,
+        `GitHubのリリース一覧が${res.status}を返しました`,
+      ),
+    );
+  }
   const text = await res.text();
   if (text.length > VIBE_RELEASES_MAX_CHARS) {
-    throw new Error("GitHub's release list is far longer than one");
+    throw new Error(
+      tr.t(
+        "GitHub's release list is abnormally long",
+        'la liste des versions de GitHub est anormalement longue',
+        'GitHubs Release-Liste ist ungewöhnlich lang',
+        'la lista de versiones de GitHub es anormalmente larga',
+        'GitHubのリリース一覧が異常に長いです',
+      ),
+    );
   }
   let list: unknown;
   try {
@@ -316,22 +337,33 @@ export async function fetchVibeReleases(
   } catch {
     list = null;
   }
-  if (!Array.isArray(list)) throw new Error("GitHub's release list is not a list of releases");
+  if (!Array.isArray(list)) {
+    throw new Error(
+      tr.t(
+        "GitHub's release list is not a list of releases",
+        'la liste des versions de GitHub n’est pas une liste de versions',
+        'GitHubs Release-Liste ist keine Liste von Releases',
+        'la lista de versiones de GitHub no es una lista de versiones',
+        'GitHubのリリース一覧がリリースの一覧になっていません',
+      ),
+    );
+  }
   return list;
 }
 
 /**
  * One channel check (the update run holds the update lock): read the release
  * list, record the channel's release for `plat`, return the channel's
- * version.
+ * version (a failure: a text worded by `tr`).
  */
 export async function checkVibeChannel(
   toolsDir: string,
   plat: VibePlatform,
+  tr: Translate,
   fetchImpl: typeof fetch = fetch,
   now: number = Date.now(),
 ): Promise<string> {
-  const list = await fetchVibeReleases(fetchImpl);
+  const list = await fetchVibeReleases(tr, fetchImpl);
   const record: VibeChannelRecord = {
     build: plat.build,
     soaked: vibeChannelPick(list, plat.build, now),

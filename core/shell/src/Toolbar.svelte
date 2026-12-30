@@ -55,13 +55,16 @@
   <button
     class="a-tool-action"
     type="button"
-    aria-label={context.t('New conversation', 'Nouvelle conversation')}
+    aria-label={context.t('New conversation', 'Nouvelle conversation', 'Neue Unterhaltung', 'Nueva conversación', '新しい会話')}
     title={ai.terminalMode
       ? context.t(
           `Start a new ${ai.terminalAgentName} session`,
           `Démarrer une nouvelle session ${ai.terminalAgentName}`,
+          `Neue ${ai.terminalAgentName}-Sitzung starten`,
+          `Iniciar una nueva sesión de ${ai.terminalAgentName}`,
+          `新しい${ai.terminalAgentName}セッションを開始`,
         )
-      : context.t('New conversation', 'Nouvelle conversation')}
+      : context.t('New conversation', 'Nouvelle conversation', 'Neue Unterhaltung', 'Nueva conversación', '新しい会話')}
     disabled={ai.terminalMode && applyState.terminalBusy}
     onclick={onnewchat}>
     <svg
@@ -75,18 +78,21 @@
       <path d="M12 20h9" />
       <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
     </svg>
-    <span>{context.t('New chat', 'Nouvelle discussion')}</span>
+    <span>{context.t('New chat', 'Nouvelle discussion', 'Neuer Chat', 'Nuevo chat', '新しいチャット')}</span>
   </button>
   <button
     class="a-tool-action"
     type="button"
-    aria-label={context.t('Conversation history', 'Historique des conversations')}
+    aria-label={context.t('Conversation history', 'Historique des conversations', 'Unterhaltungsverlauf', 'Historial de conversaciones', '会話の履歴')}
     title={ai.terminalMode
       ? context.t(
           `Resume a past ${ai.terminalAgentName} session (${ai.terminalAgentName} lists them)`,
           `Reprendre une session ${ai.terminalAgentName} précédente (${ai.terminalAgentName} les liste)`,
+          `Eine frühere ${ai.terminalAgentName}-Sitzung fortsetzen (${ai.terminalAgentName} listet sie auf)`,
+          `Reanudar una sesión anterior de ${ai.terminalAgentName} (${ai.terminalAgentName} las muestra)`,
+          `過去の${ai.terminalAgentName}セッションを再開（${ai.terminalAgentName}が一覧を表示）`,
         )
-      : context.t('Conversation history', 'Historique des conversations')}
+      : context.t('Conversation history', 'Historique des conversations', 'Unterhaltungsverlauf', 'Historial de conversaciones', '会話の履歴')}
     disabled={ai.terminalMode && applyState.terminalBusy}
     onclick={onhistory}>
     <svg
@@ -100,7 +106,7 @@
       <circle cx="12" cy="12" r="9" />
       <path d="M12 7v5l3 2" />
     </svg>
-    <span class="a-label-wide">{context.t('History', 'Historique')}</span>
+    <span class="a-label-wide">{context.t('History', 'Historique', 'Verlauf', 'Historial', '履歴')}</span>
   </button>
   <!-- Terminal mode only (the chat's "Git: …" link can't show there): open the
        Git dialog to commit the linked Git folder or import its changes. Its
@@ -111,10 +117,19 @@
     <button
       class="a-tool-action"
       type="button"
-      aria-label={context.t('Send a screenshot of the app', "Envoyer une capture d'écran de l'application")}
+      aria-label={context.t(
+        'Send a screenshot of the app',
+        "Envoyer une capture d'écran de l'application",
+        'Einen Screenshot der App senden',
+        'Enviar una captura de pantalla de la app',
+        'アプリのスクリーンショットを送信',
+      )}
       title={context.t(
         `Send ${ai.terminalAgentName} a screenshot of the app (you see it first)`,
         `Envoyer à ${ai.terminalAgentName} une capture d'écran de l'application (vous la voyez d'abord)`,
+        `${ai.terminalAgentName} einen Screenshot der App senden (du siehst ihn zuerst)`,
+        `Enviar a ${ai.terminalAgentName} una captura de pantalla de la app (la ves primero)`,
+        `${ai.terminalAgentName}にアプリのスクリーンショットを送信（送信前に確認できます）`,
       )}
       onclick={onscreenshot}>
       <svg
@@ -128,7 +143,7 @@
         <path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z" />
         <circle cx="12" cy="13.5" r="3.5" />
       </svg>
-      <span class="a-label-wide">{context.t('Screenshot', 'Capture')}</span>
+      <span class="a-label-wide">{context.t('Screenshot', 'Capture', 'Screenshot', 'Captura', 'スクリーンショット')}</span>
     </button>
   {/if}
   {#if ai.terminalMode && gitBarNote}
@@ -141,15 +156,24 @@
         ? context.t(
             'Your linked Git folder has changes to commit, and changes this app doesn’t have yet - commit and push, or import them',
             'Votre dossier Git lié a des changements à valider, et des changements que cette application n’a pas encore - validez et poussez, ou importez-les',
+            'Dein verknüpfter Git-Ordner hat Änderungen zum Committen und Änderungen, die diese App noch nicht hat - committe und pushe oder importiere sie',
+            'Tu carpeta Git vinculada tiene cambios para hacer commit y cambios que esta app aún no tiene - haz commit y push, o impórtalos',
+            'リンクされたGitフォルダーに、コミットする変更と、このアプリにまだない変更があります：コミットしてプッシュするか、インポートしてください',
           )
         : gitBarOffer.commit
           ? context.t(
               'Your linked Git folder has changes to commit - commit them and push them',
               'Votre dossier Git lié a des changements à valider - validez-les et poussez-les',
+              'Dein verknüpfter Git-Ordner hat Änderungen zum Committen - committe und pushe sie',
+              'Tu carpeta Git vinculada tiene cambios para hacer commit - haz commit y push de ellos',
+              'リンクされたGitフォルダーにコミットする変更があります：コミットしてプッシュしてください',
             )
           : context.t(
               'Your linked Git folder has changes this app doesn’t have yet - import them',
               'Votre dossier Git lié a des changements que cette application n’a pas encore - importez-les',
+              'Dein verknüpfter Git-Ordner hat Änderungen, die diese App noch nicht hat - importiere sie',
+              'Tu carpeta Git vinculada tiene cambios que esta app aún no tiene - impórtalos',
+              'リンクされたGitフォルダーに、このアプリにまだない変更があります：インポートしてください',
             )}
       onclick={ongit}>
       {@render gitLogo()}
@@ -160,10 +184,13 @@
     <button
       class="a-tool-action a-push-right"
       type="button"
-      aria-label={context.t('App developer tools', "Outils de développement de l'application")}
+      aria-label={context.t('App developer tools', "Outils de développement de l'application", 'App-Entwicklertools', 'Herramientas de desarrollo de la app', 'アプリの開発者ツール')}
       title={context.t(
         'Open the developer tools for the app you are building',
         "Ouvrir les outils de développement de l'application que vous construisez",
+        'Entwicklertools für die App öffnen, die du baust',
+        'Abrir las herramientas de desarrollo de la app que estás creando',
+        '作成中のアプリの開発者ツールを開く',
       )}
       onclick={() => window.shell.toggleAppDevTools()}>
       <svg
@@ -178,7 +205,7 @@
         <polyline points="8 6 2 12 8 18" />
         <line x1="14.5" y1="5" x2="9.5" y2="19" />
       </svg>
-      <span>{context.t('Dev Tools', 'Outils dev')}</span>
+      <span>{context.t('Dev Tools', 'Outils dev', 'Entwicklertools', 'Desarrollo', '開発者ツール')}</span>
     </button>
   {/if}
   <button
@@ -188,26 +215,38 @@
     type="button"
     disabled={applyState.pending && (agentBusy || applyState.applying)}
     aria-label={applyState.pending
-      ? context.t('Review pending changes', 'Examiner les changements en attente')
-      : context.t('Restart app', "Redémarrer l'application")}
+      ? context.t('Review pending changes', 'Examiner les changements en attente', 'Ausstehende Änderungen prüfen', 'Revisar cambios pendientes', '保留中の変更を確認')
+      : context.t('Restart app', "Redémarrer l'application", 'App neu starten', 'Reiniciar la app', 'アプリを再起動')}
     title={applyState.pending
       ? applyState.applying
         ? context.t(
             'Applying changes - the app is refreshing...',
             "Application des changements - l'application se recharge...",
+            'Änderungen werden übernommen - die App wird neu geladen...',
+            'Aplicando cambios - la app se está recargando...',
+            '変更を適用しています（アプリを再読み込み中...）',
           )
         : agentBusy
           ? context.t(
               'The assistant is still working - you can review the changes once it finishes',
               "L'assistant travaille encore - vous pourrez examiner les changements une fois terminé",
+              'Der Assistent arbeitet noch - du kannst die Änderungen prüfen, sobald er fertig ist',
+              'El asistente sigue trabajando - podrás revisar los cambios cuando termine',
+              'アシスタントはまだ作業中です：終了したら変更を確認できます',
             )
           : context.t(
               'The assistant changed the app - review the pending changes, then apply or discard them',
               "L'assistant a modifié l'application - examinez les changements en attente, puis appliquez-les ou annulez-les",
+              'Der Assistent hat die App geändert - prüfe die ausstehenden Änderungen und übernimm oder verwirf sie dann',
+              'El asistente cambió la app - revisa los cambios pendientes y luego aplícalos o descártalos',
+              'アシスタントがアプリを変更しました：保留中の変更を確認し、適用または破棄してください',
             )
       : context.t(
           'Fully restart the app (close and reopen it) to be sure it is up to date',
           "Redémarrer complètement l'application (la fermer et la rouvrir) pour être sûr qu'elle est à jour",
+          'App vollständig neu starten (schließen und wieder öffnen), um sicherzugehen, dass sie aktuell ist',
+          'Reinicia la app por completo (ciérrala y vuelve a abrirla) para asegurarte de que está actualizada',
+          '最新の状態にするには、アプリを完全に再起動してください（閉じてから開き直す）',
         )}
     onclick={onpending}>
     {#if applyState.pending}
@@ -238,14 +277,20 @@
     <span>
       {#if applyState.pending}
         {#if applyState.applying}
-          {context.t('Applying...', 'Application...')}
+          {context.t('Applying...', 'Application...', 'Wird übernommen...', 'Aplicando...', '適用中...')}
         {:else}
-          {context.t('Review changes', 'Examiner')}{applyState.count >= 1
-            ? ` (${applyState.count})`
+          {context.t('Review changes', 'Examiner', 'Prüfen', 'Revisar cambios', '変更を確認')}{applyState.count >= 1
+            ? context.t(
+                ` (${applyState.count})`,
+                ` (${applyState.count})`,
+                ` (${applyState.count})`,
+                ` (${applyState.count})`,
+                `（${applyState.count}）`,
+              )
             : ''}
         {/if}
       {:else}
-        {context.t('Restart app', "Redémarrer l'app")}
+        {context.t('Restart app', "Redémarrer l'app", 'App neu starten', 'Reiniciar la app', 'アプリを再起動')}
       {/if}
     </span>
     {#if applyState.pending}
@@ -254,8 +299,8 @@
            "Applying..." during the rebuild. -->
       <span class="a-label-narrow"
         >{applyState.applying
-          ? context.t('Applying...', 'Application...')
-          : context.t('Review', 'Examiner')}</span>
+          ? context.t('Applying...', 'Application...', 'Wird übernommen...', 'Aplicando...', '適用中...')
+          : context.t('Review', 'Examiner', 'Prüfen', 'Revisar', '確認')}</span>
     {/if}
   </button>
 </div>

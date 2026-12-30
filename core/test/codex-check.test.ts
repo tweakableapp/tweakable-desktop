@@ -34,6 +34,9 @@ import {
 } from '../src/codex-check.ts';
 import { CODEX_OFF_FEATURES, codexLaunchArgs } from '../src/codex.ts';
 import { hookCommand, startHookServer } from '../src/agent-hooks.ts';
+import { translator } from '../src/i18n.ts';
+
+const en = translator('en');
 
 const unix = process.platform !== 'win32';
 const HOOK_PROGRAM = path.join(import.meta.dirname, '..', 'src', 'claude-hook.ts');
@@ -96,26 +99,38 @@ test('parseCodexFeatures: name, stage (one or two words) and value; other lines 
 
 test('judgeOffFeatures: every switch must be listed, not removed, and off', () => {
   const ok = { code: 0, output: FEATURES_OUTPUT };
-  assert.deepEqual(judgeOffFeatures(ok), { ok: true, detail: 'every feature we turn off is off' });
+  assert.deepEqual(judgeOffFeatures(ok, en), {
+    ok: true,
+    detail: 'every feature we turn off is off',
+  });
   // What 0.166.0 did to features.worktrees=false: still listed, but removed.
-  const removed = judgeOffFeatures(ok, [...CODEX_OFF_FEATURES, 'worktrees']);
+  const removed = judgeOffFeatures(ok, en, [...CODEX_OFF_FEATURES, 'worktrees']);
   assert.equal(removed.ok, false);
   assert.match(removed.detail, /worktrees is removed/);
   // Renamed or dropped: no longer listed.
-  const missing = judgeOffFeatures({ code: 0, output: FEATURES_OUTPUT.replace(/^apps .*$/m, '') });
+  const missing = judgeOffFeatures(
+    { code: 0, output: FEATURES_OUTPUT.replace(/^apps .*$/m, '') },
+    en,
+  );
   assert.equal(missing.ok, false);
   assert.match(missing.detail, /apps is no longer listed/);
   // Our override no longer reaches it.
-  const on = judgeOffFeatures({
-    code: 0,
-    output: FEATURES_OUTPUT.replace(/^(plugins\s+stable\s+)false$/m, '$1true'),
-  });
+  const on = judgeOffFeatures(
+    {
+      code: 0,
+      output: FEATURES_OUTPUT.replace(/^(plugins\s+stable\s+)false$/m, '$1true'),
+    },
+    en,
+  );
   assert.equal(on.ok, false);
   assert.match(on.detail, /plugins stays on/);
   // A failed run, or an output that is no list at all.
-  assert.match(judgeOffFeatures({ code: 2, output: 'error: unknown command' }).detail, /code 2/);
   assert.match(
-    judgeOffFeatures({ code: 0, output: 'Usage: codex [OPTIONS]' }).detail,
+    judgeOffFeatures({ code: 2, output: 'error: unknown command' }, en).detail,
+    /code 2/,
+  );
+  assert.match(
+    judgeOffFeatures({ code: 0, output: 'Usage: codex [OPTIONS]' }, en).detail,
     /printed no feature/,
   );
 });
@@ -234,6 +249,7 @@ for (const variant of [
       fs.mkdirSync(work);
       const launches: string[][] = [];
       const result = await checkCodex({
+        tr: en,
         binary: variant === 'real' ? realBinary : fake,
         cwd: work,
         hookCommand: hookCommand(node, HOOK_PROGRAM),
@@ -287,6 +303,7 @@ for (const variant of [
 
 test('checkCodex: a sandbox that cannot be prepared, and a program that fails, both fail the check', async () => {
   const base = {
+    tr: en,
     binary: 'unused',
     cwd: os.tmpdir(),
     hookCommand: '/hook',

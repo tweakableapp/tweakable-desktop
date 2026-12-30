@@ -41,6 +41,7 @@ import {
   xmlEscape,
 } from './launcher-sync';
 import { desktopEntryKey } from './desktop-entry';
+import { LANGS, translate } from './i18n';
 
 /**
  * The app -> Core marker (one stdout line).
@@ -192,12 +193,24 @@ export function linuxStartAtLoginDesktop(
 ): string {
   const exec = launcherExec.replace(/\s+%[a-zA-Z]/g, '').trim();
   const name = desktopEntryValue(appName);
+  // The Comment in every language at once (Comment[de]=...): the desktop picks
+  // the one of its locale, so no runtime language is needed.
+  const comments = LANGS.map((l) => {
+    const text = translate(
+      l.code,
+      `Start ${name} in the background at login`,
+      `Démarre ${name} en arrière-plan à l'ouverture de session`,
+      `Startet ${name} bei der Anmeldung im Hintergrund`,
+      `Inicia ${name} en segundo plano al iniciar sesión`,
+      `ログイン時に${name}をバックグラウンドで起動します`,
+    );
+    return l.code === 'en' ? `Comment=${text}` : `Comment[${l.code}]=${text}`;
+  });
   return [
     '[Desktop Entry]',
     'Type=Application',
     `Name=${name}`,
-    `Comment=Start ${name} in the background at login`,
-    `Comment[fr]=Démarre ${name} en arrière-plan à l'ouverture de session`,
+    ...comments,
     `Exec=${exec} ${BACKGROUND_LAUNCH_FLAG}`,
     // Copied as is from the launcher's own Icon line.
     ...(icon ? [`Icon=${icon}`] : []),

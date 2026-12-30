@@ -83,8 +83,8 @@
 </script>
 
 <Modal
-  label={context.t('Conversation history', 'Historique des conversations')}
-  title={context.t('Conversation history', 'Historique des conversations')}
+  label={context.t('Conversation history', 'Historique des conversations', 'Unterhaltungsverlauf', 'Historial de conversaciones', '会話の履歴')}
+  title={context.t('Conversation history', 'Historique des conversations', 'Unterhaltungsverlauf', 'Historial de conversaciones', '会話の履歴')}
   {onclose}>
   <div class="a-set-body a-hist-body">
     {#if conversations === null}
@@ -94,6 +94,9 @@
         {context.t(
           'No conversations yet. Your chats are saved here automatically.',
           'Aucune conversation pour le moment. Vos discussions sont enregistrées ici automatiquement.',
+          'Noch keine Unterhaltungen. Deine Chats werden hier automatisch gespeichert.',
+          'Aún no hay conversaciones. Tus chats se guardan aquí automáticamente.',
+          'まだ会話がありません。チャットはここに自動的に保存されます。',
         )}
       </p>
     {:else}
@@ -103,7 +106,7 @@
             {#if renamingId === c.id}
               <InlineRename
                 value={c.title}
-                label={context.t('Conversation name', 'Nom de la conversation')}
+                label={context.t('Conversation name', 'Nom de la conversation', 'Name der Unterhaltung', 'Nombre de la conversación', '会話の名前')}
                 oncommit={(title) => rename(c.id, title)}
                 oncancel={() => (renamingId = null)} />
             {:else}
@@ -116,29 +119,29 @@
                 <span class="a-hist-date">{timeAgo(context, c.updatedAt, true)}</span>
               </button>
               {#if confirmDeleteId === c.id}
-                <span class="a-hist-confirm">{context.t('Delete?', 'Supprimer ?')}</span>
+                <span class="a-hist-confirm">{context.t('Delete?', 'Supprimer ?', 'Löschen?', '¿Eliminar?', '削除しますか？')}</span>
                 <button
                   class="a-btn a-btn-danger"
                   type="button"
-                  onclick={() => remove(c.id)}>{context.t('Yes', 'Oui')}</button>
+                  onclick={() => remove(c.id)}>{context.t('Yes', 'Oui', 'Ja', 'Sí', 'はい')}</button>
                 <button
                   class="a-btn a-btn-ghost"
                   type="button"
-                  onclick={() => (confirmDeleteId = null)}>{context.t('No', 'Non')}</button>
+                  onclick={() => (confirmDeleteId = null)}>{context.t('No', 'Non', 'Nein', 'No', 'いいえ')}</button>
               {:else}
                 <button
                   class="a-row-act"
                   type="button"
-                  aria-label={context.t('Rename', 'Renommer')}
-                  title={context.t('Rename', 'Renommer')}
+                  aria-label={context.t('Rename', 'Renommer', 'Umbenennen', 'Cambiar nombre', '名前を変更')}
+                  title={context.t('Rename', 'Renommer', 'Umbenennen', 'Cambiar nombre', '名前を変更')}
                   onclick={() => (renamingId = c.id)}>
                   {@render pencilIcon()}
                 </button>
                 <button
                   class="a-row-act"
                   type="button"
-                  aria-label={context.t('Delete', 'Supprimer')}
-                  title={context.t('Delete', 'Supprimer')}
+                  aria-label={context.t('Delete', 'Supprimer', 'Löschen', 'Eliminar', '削除')}
+                  title={context.t('Delete', 'Supprimer', 'Löschen', 'Eliminar', '削除')}
                   onclick={() => (confirmDeleteId = c.id)}>
                   <svg viewBox="0 0 24 24" aria-hidden="true">
                     <path d="M3 6h18" />
@@ -154,13 +157,13 @@
       <div class="a-hist-footer">
         {#if confirmDeleteAll}
           <span class="a-hist-confirm"
-            >{context.t('Delete ALL conversations?', 'Supprimer TOUTES les conversations ?')}</span>
+            >{context.t('Delete ALL conversations?', 'Supprimer TOUTES les conversations ?', 'ALLE Unterhaltungen löschen?', '¿Eliminar TODAS las conversaciones?', 'すべての会話を削除しますか？')}</span>
           <button
             class="a-btn a-btn-ghost"
             type="button"
-            onclick={() => (confirmDeleteAll = false)}>{context.t('Cancel', 'Annuler')}</button>
+            onclick={() => (confirmDeleteAll = false)}>{context.t('Cancel', 'Annuler', 'Abbrechen', 'Cancelar', 'キャンセル')}</button>
           <button class="a-btn a-btn-danger" type="button" onclick={removeAll}
-            >{context.t('Delete all', 'Tout supprimer')}</button>
+            >{context.t('Delete all', 'Tout supprimer', 'Alle löschen', 'Eliminar todo', 'すべて削除')}</button>
         {:else}
           <button
             class="a-hist-clear"
@@ -171,7 +174,7 @@
               <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
               <path d="M6 6l1 14a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-14" />
             </svg>
-            <span>{context.t('Delete all', 'Tout supprimer')}</span>
+            <span>{context.t('Delete all', 'Tout supprimer', 'Alle löschen', 'Eliminar todo', 'すべて削除')}</span>
           </button>
         {/if}
       </div>

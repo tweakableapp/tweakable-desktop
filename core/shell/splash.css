@@ -224,4 +224,10 @@ body {
   margin: 0;
   font-size: 13px;
   color: var(--muted);
+  /* lines of even length: no word alone on the last one (Japanese wrapped
+     "す。" by itself) */
+  text-wrap: balance;
+  /* Japanese breaks between phrases, never inside a word like 少し (needs the
+     page's lang, set by splash.js; no effect in the other languages) */
+  word-break: auto-phrase;
 }

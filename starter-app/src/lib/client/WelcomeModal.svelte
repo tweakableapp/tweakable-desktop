@@ -10,6 +10,7 @@
 
   import { onMount } from 'svelte';
   import { getAppContext } from '$lib/common/context.svelte';
+  import { labelParts } from '$lib/common/i18n';
   import AssistantMark from './AssistantMark.svelte';
   import { DOCS_PATH, QUICK_START_PATH, openInBrowser, tweakableSiteUrl } from './tweakableSite';
 
@@ -38,6 +39,22 @@
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
   });
+
+  /**
+   * The help line under the steps, cut where its two links go (each language
+   * puts them where its word order needs them).
+   */
+  const helpParts = $derived(
+    labelParts(
+      context.t(
+        'Need a hand? Read the {quickStart} or the {docs} on tweakable.app.',
+        "Besoin d'aide ? Lisez le {quickStart} ou la {docs} sur tweakable.app.",
+        'Brauchst du Hilfe? Lies den {quickStart} oder die {docs} auf tweakable.app.',
+        '¿Necesitas ayuda? Consulta el {quickStart} o la {docs} en tweakable.app.',
+        'お困りですか？tweakable.appの{quickStart}または{docs}をお読みください。',
+      ),
+    ),
+  );
 </script>
 
 <div class="scrim">
@@ -49,12 +66,21 @@
     tabindex="-1"
   >
     <h2 id="welcome-title">
-      {context.t('Welcome to your new app', 'Bienvenue dans votre nouvelle application')}
+      {context.t(
+        'Welcome to your new app',
+        'Bienvenue dans votre nouvelle application',
+        'Willkommen in deiner neuen App',
+        'Te damos la bienvenida a tu nueva app',
+        '新しいアプリへようこそ',
+      )}
     </h2>
     <p class="lead">
       {context.t(
         'This app is a starting point, and it is yours to reshape. No settings to hunt for: just say what you want.',
         "Cette application est un point de départ, et c'est à vous de la façonner. Pas de réglages à chercher : dites simplement ce que vous voulez.",
+        'Diese App ist ein Ausgangspunkt, und du kannst sie ganz nach deinen Wünschen umgestalten. Keine Einstellungen, nach denen du suchen musst: Sag einfach, was du willst.',
+        'Esta app es un punto de partida, y puedes transformarla a tu gusto. No hay ajustes que buscar: solo di lo que quieres.',
+        'このアプリは出発点で、自由に作り変えられます。設定を探し回る必要はありません：望むことを伝えるだけです。',
       )}
     </p>
 
@@ -65,6 +91,9 @@
           {context.t(
             'Click the Assistant button at the top of the window.',
             'Cliquez sur le bouton Assistant en haut de la fenêtre.',
+            'Klicke oben im Fenster auf die Schaltfläche „Assistent“.',
+            'Haz clic en el botón Asistente en la parte superior de la ventana.',
+            'ウィンドウ上部のアシスタントボタンをクリックしてください。',
           )}
         </span>
       </li>
@@ -74,6 +103,9 @@
           {context.t(
             'Connect an AI: the first time, the Assistant asks you to pick an AI provider and add its key, or to sign in with your subscription.',
             "Connectez une IA : la première fois, l'Assistant vous demande de choisir un fournisseur d'IA et d'ajouter sa clé, ou de vous connecter avec votre abonnement.",
+            'Verbinde eine KI: Beim ersten Mal bittet dich der Assistent, einen KI-Anbieter zu wählen und dessen Schlüssel hinzuzufügen oder dich mit deinem Abo anzumelden.',
+            'Conecta una IA: la primera vez, el asistente te pide que elijas un proveedor de IA y añadas su clave, o que inicies sesión con tu suscripción.',
+            'AIを接続します：初回は、アシスタントがAIプロバイダーを選んでキーを追加するか、サブスクリプションでサインインするよう求めます。',
           )}
         </span>
       </li>
@@ -83,6 +115,9 @@
           {context.t(
             'Describe to the Assistant the change you want in your own words: a new feature, a new look, or a whole new purpose.',
             "Décrivez à l'Assistant le changement que vous voulez, dans vos mots : une nouvelle fonction, une nouvelle apparence, ou un tout autre usage.",
+            'Beschreibe dem Assistenten die gewünschte Änderung mit deinen eigenen Worten: eine neue Funktion, ein neues Aussehen oder einen ganz neuen Zweck.',
+            'Describe al asistente el cambio que quieres con tus propias palabras: una nueva función, un nuevo aspecto o un propósito totalmente nuevo.',
+            '望む変更をアシスタントに自分の言葉で説明してください：新しい機能、新しい見た目、またはまったく新しい用途。',
           )}
         </span>
       </li>
@@ -92,34 +127,67 @@
           {context.t(
             'Every change is kept in the history, so you can always go back to an earlier version.',
             "Chaque changement est conservé dans l'historique : vous pouvez toujours revenir à une version précédente.",
+            'Jede Änderung bleibt im Verlauf, sodass du jederzeit zu einer früheren Version zurückkehren kannst.',
+            'Cada cambio se guarda en el historial, así que siempre puedes volver a una versión anterior.',
+            'すべての変更が履歴に保存されるため、いつでも以前のバージョンに戻せます。',
           )}
         </span>
       </li>
     </ol>
 
     <p class="more">
-      {context.t('Need a hand? Read the', "Besoin d'aide ? Lisez le")}
-      <a
-        class="ui-link"
-        rel="external"
-        href={quickStartUrl}
-        onclick={(e) => openInBrowser(e, quickStartUrl)}
-        >{context.t('Quick Start', 'Démarrage rapide')}</a
-      >
-      {context.t('or the', 'ou la')}
-      <a class="ui-link" rel="external" href={docsUrl} onclick={(e) => openInBrowser(e, docsUrl)}
-        >{context.t('documentation', 'documentation')}</a
-      >
-      {context.t('on tweakable.app.', 'sur tweakable.app.')}
+      {#each helpParts as part, i (i)}
+        {#if part.slot === 'quickStart'}
+          <a
+            class="ui-link"
+            rel="external"
+            href={quickStartUrl}
+            onclick={(e) => openInBrowser(e, quickStartUrl)}
+            >{context.t(
+              'Quick Start',
+              'Démarrage rapide',
+              'Schnellstart',
+              'Inicio rápido',
+              'クイックスタート',
+            )}</a
+          >
+        {:else if part.slot === 'docs'}
+          <a
+            class="ui-link"
+            rel="external"
+            href={docsUrl}
+            onclick={(e) => openInBrowser(e, docsUrl)}
+            >{context.t(
+              'documentation',
+              'documentation',
+              'Dokumentation',
+              'documentación',
+              'ドキュメント',
+            )}</a
+          >
+        {:else}{part.text}{/if}
+      {/each}
     </p>
 
     <div class="actions">
       <button class="ui-btn" type="button" onclick={onClose}>
-        {context.t('Explore first', "Explorer d'abord")}
+        {context.t(
+          'Explore first',
+          "Explorer d'abord",
+          'Erst erkunden',
+          'Explorar primero',
+          'まず試してみる',
+        )}
       </button>
       <button class="ui-btn assistant" type="button" bind:this={primary} onclick={openAssistant}>
         <span class="btn-mark" aria-hidden="true"><AssistantMark /></span>
-        {context.t('Open the Assistant', "Ouvrir l'Assistant")}
+        {context.t(
+          'Open the Assistant',
+          "Ouvrir l'Assistant",
+          'Assistent öffnen',
+          'Abrir el asistente',
+          'アシスタントを開く',
+        )}
       </button>
     </div>
   </div>

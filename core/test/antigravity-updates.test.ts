@@ -40,6 +40,9 @@ import {
   antigravityPlatform,
   type AntigravityManifest,
 } from '../src/antigravity.ts';
+import { translator } from '../src/i18n.ts';
+
+const en = translator('en');
 
 const DAY = 24 * 60 * 60 * 1000;
 const T0 = Date.parse('2026-12-01T00:00:00Z');
@@ -238,19 +241,19 @@ function answering(status: number, body: string, asked: string[] = []): typeof f
 
 test("fetchAntigravityManifest: this build's manifest, a well-formed release or an error", async () => {
   const asked: string[] = [];
-  const got = await fetchAntigravityManifest(MUSL, answering(200, JSON.stringify(R26), asked));
+  const got = await fetchAntigravityManifest(MUSL, en, answering(200, JSON.stringify(R26), asked));
   assert.deepEqual(got, R26);
   assert.deepEqual(asked, [antigravityManifestUrl(MUSL)]);
   assert.match(asked[0], /\/manifests\/linux_amd64_musl\.json$/);
   await assert.rejects(
-    fetchAntigravityManifest(GLIBC, answering(404, '')),
+    fetchAntigravityManifest(GLIBC, en, answering(404, '')),
     /release manifest answered 404/,
   );
   const elsewhere = { ...R26, url: 'https://example.com/cli_linux_x64.tar.gz' };
   const padded = JSON.stringify({ ...R26, pad: 'x'.repeat(ANTIGRAVITY_MANIFEST_MAX_CHARS) });
   for (const body of ['<html>', '{}', JSON.stringify(elsewhere), padded]) {
     await assert.rejects(
-      fetchAntigravityManifest(GLIBC, answering(200, body)),
+      fetchAntigravityManifest(GLIBC, en, answering(200, body)),
       /does not name a release/,
     );
   }
@@ -260,20 +263,20 @@ test('checkAntigravityChannel: reads the manifest, records it, answers the soake
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'antigravity-channel-'));
   const says = (r: AntigravityManifest) => answering(200, JSON.stringify(r));
   try {
-    assert.equal(await checkAntigravityChannel(dir, GLIBC, says(R26), T0), ANTIGRAVITY_VERSION);
+    assert.equal(await checkAntigravityChannel(dir, GLIBC, en, says(R26), T0), ANTIGRAVITY_VERSION);
     assert.deepEqual(readAntigravityChannel(dir).seen, R26);
-    assert.equal(await checkAntigravityChannel(dir, GLIBC, says(R26), T0 + 8 * DAY), '1.5.26');
-    await assert.rejects(checkAntigravityChannel(dir, GLIBC, answering(500, ''), T0 + 9 * DAY));
+    assert.equal(await checkAntigravityChannel(dir, GLIBC, en, says(R26), T0 + 8 * DAY), '1.5.26');
+    await assert.rejects(checkAntigravityChannel(dir, GLIBC, en, answering(500, ''), T0 + 9 * DAY));
     assert.deepEqual(readAntigravityChannel(dir).soaked, R26, 'a failed read changes nothing');
 
     // The next release is out: 1.5.26 stays the target, installable from the
     // record alone.
-    assert.equal(await checkAntigravityChannel(dir, GLIBC, says(R27), T0 + 10 * DAY), '1.5.26');
+    assert.equal(await checkAntigravityChannel(dir, GLIBC, en, says(R27), T0 + 10 * DAY), '1.5.26');
     assert.deepEqual(antigravityChannelDownload(readAntigravityChannel(dir), '1.5.26', GLIBC), {
       url: R26.url,
       sha512: R26.sha512,
     });
-    assert.equal(await checkAntigravityChannel(dir, GLIBC, says(R27), T0 + 17 * DAY), '1.5.27');
+    assert.equal(await checkAntigravityChannel(dir, GLIBC, en, says(R27), T0 + 17 * DAY), '1.5.27');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

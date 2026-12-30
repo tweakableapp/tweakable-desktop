@@ -21,6 +21,7 @@ import { nodeInvocation, type NodeRuntime } from './node-runtime';
 import { scrubSecretEnv } from './env-scrub';
 import { errorText } from './error-text';
 import { copyFileAtomic } from './atomic-file';
+import { translator, type Translate } from './i18n';
 import type { ContainmentScope } from './containment';
 import { windowsPowerShellPath, type HelperNetOpts } from './sandbox';
 
@@ -65,12 +66,28 @@ export function installAgentPackage(opts: {
    */
   missing: string;
   onOutput: (text: string) => void;
+  /**
+   * Words a failure (the panel's install card shows it); default: English.
+   */
+  tr?: Translate;
 }): Promise<InstallResult> {
   const { installDir, runtime, onOutput } = opts;
+  const tr = opts.tr ?? translator('en');
   const already = opts.findBinary(installDir);
   if (already) return Promise.resolve({ ok: true, binary: already });
   const npm = nodeInvocation(runtime, 'npm');
-  if (!npm) return Promise.resolve({ ok: false, error: 'the bundled npm is unavailable' });
+  if (!npm) {
+    return Promise.resolve({
+      ok: false,
+      error: tr.t(
+        'the bundled npm is unavailable',
+        'le npm intégré est indisponible',
+        'das mitgelieferte npm ist nicht verfügbar',
+        'el npm incluido no está disponible',
+        '同梱のnpmを使用できません',
+      ),
+    });
+  }
   const staging = `${installDir}.partial-${process.pid}`;
   const cacheDir = path.join(staging, NPM_CACHE_DIR);
   fs.rmSync(staging, { recursive: true, force: true });
@@ -102,13 +119,38 @@ export function installAgentPackage(opts: {
     child.on('close', (code) => {
       if (code !== 0) {
         const why = npmErrorSummary(tail);
-        return finish({ ok: false, error: `npm exited with code ${code}${why ? `: ${why}` : ''}` });
+        const error = why
+          ? tr.t(
+              `npm exited with code ${code}: ${why}`,
+              `npm s’est terminé avec le code ${code} : ${why}`,
+              `npm wurde mit Code ${code} beendet: ${why}`,
+              `npm terminó con el código ${code}: ${why}`,
+              `npmが終了コード${code}で終了しました：${why}`,
+            )
+          : tr.t(
+              `npm exited with code ${code}`,
+              `npm s’est terminé avec le code ${code}`,
+              `npm wurde mit Code ${code} beendet`,
+              `npm terminó con el código ${code}`,
+              `npmが終了コード${code}で終了しました`,
+            );
+        return finish({ ok: false, error });
       }
       if (!opts.findBinary(staging)) {
-        return finish({ ok: false, error: `npm did not install ${opts.missing}` });
+        const missing = opts.missing;
+        return finish({
+          ok: false,
+          error: tr.t(
+            `npm did not install ${missing}`,
+            `npm n’a pas installé ${missing}`,
+            `npm hat ${missing} nicht installiert`,
+            `npm no instaló ${missing}`,
+            `npmが${missing}をインストールしませんでした`,
+          ),
+        });
       }
       fs.rmSync(cacheDir, { recursive: true, force: true });
-      resolve(commitStagedInstall(staging, installDir, opts.findBinary, opts.missing));
+      resolve(commitStagedInstall(staging, installDir, opts.findBinary, opts.missing, tr));
     });
   });
 }
@@ -118,13 +160,14 @@ export function installAgentPackage(opts: {
  * Several cores share the tools folder: when another one installed the same
  * version meanwhile, its install is kept and ours dropped - also when it
  * lands, or is already running (Windows refuses to remove it), between our
- * look and our move.
+ * look and our move. A failure is worded by `tr` (the install card shows it).
  */
 export function commitStagedInstall(
   staging: string,
   installDir: string,
   findBinary: (dir: string) => string | null,
   missing: string,
+  tr: Translate,
 ): InstallResult {
   const installed = (): InstallResult | null => {
     const binary = findBinary(installDir);
@@ -140,14 +183,32 @@ export function commitStagedInstall(
     fs.renameSync(staging, installDir);
   } catch (err) {
     fs.rmSync(staging, { recursive: true, force: true });
+    const why = errorText(err);
     return (
       installed() ?? {
         ok: false,
-        error: `could not move the install into place: ${errorText(err)}`,
+        error: tr.t(
+          `could not move the install into place: ${why}`,
+          `impossible de mettre l’installation en place : ${why}`,
+          `die Installation konnte nicht an ihren Platz verschoben werden: ${why}`,
+          `no se pudo mover la instalación a su lugar: ${why}`,
+          `インストールを所定の場所に移動できませんでした：${why}`,
+        ),
       }
     );
   }
-  return installed() ?? { ok: false, error: `${missing} went missing` };
+  return (
+    installed() ?? {
+      ok: false,
+      error: tr.t(
+        `${missing} went missing`,
+        `${missing} a disparu`,
+        `${missing} ist verschwunden`,
+        `${missing} desapareció`,
+        `${missing}が見つからなくなりました`,
+      ),
+    }
+  );
 }
 
 const NPM_CACHE_DIR = '.npm-cache';
@@ -432,12 +493,13 @@ const CODESIGN = '/usr/bin/codesign';
 
 /**
  * macOS: is `file` signed by `vendor`'s team (codesign, well under a second)?
- * Null = it is, else why not.
+ * Null = it is, else why not (worded by `tr`).
  */
 export function checkMacSigner(
   file: string,
   teamId: string,
   vendor: string,
+  tr: Translate,
 ): Promise<string | null> {
   return new Promise((resolve) => {
     execFile(CODESIGN, macSignerArgs(file, teamId), { timeout: 60_000 }, (err, _out, stderr) => {
@@ -446,7 +508,15 @@ export function checkMacSigner(
         .trim()
         .split('\n')
         .pop();
-      resolve(`it is not signed by ${vendor} (Developer ID ${teamId}): ${said}`);
+      resolve(
+        tr.t(
+          `it is not signed by ${vendor} (Developer ID ${teamId}): ${said}`,
+          `le fichier n’est pas signé par ${vendor} (Developer ID ${teamId}) : ${said}`,
+          `die Datei ist nicht von ${vendor} signiert (Developer ID ${teamId}): ${said}`,
+          `no está firmado por ${vendor} (Developer ID ${teamId}): ${said}`,
+          `${vendor}による署名がありません（Developer ID ${teamId}）：${said}`,
+        ),
+      );
     });
   });
 }
@@ -502,15 +572,30 @@ export function parseDistinguishedName(dn: string): Map<string, string[]> {
 
 /**
  * Judge WIN_SIGNATURE_SCRIPT's output (pure, for the tests): null = a valid
- * signature by `signer` (its CN and O), else why not, naming `vendor`.
+ * signature by `signer` (its CN and O), else why not, naming `vendor`
+ * (worded by `tr`).
  */
-export function judgeWinSignature(output: string, signer: string, vendor: string): string | null {
+export function judgeWinSignature(
+  output: string,
+  signer: string,
+  vendor: string,
+  tr: Translate,
+): string | null {
   const [status = '', subject = ''] = output
     .replace(/^\uFEFF/, '')
     .trim()
     .split(/\r?\n/);
   if (status.trim() !== 'Valid') {
-    return `its signature is not valid (${status.trim() || 'no answer'})`;
+    const said =
+      status.trim() ||
+      tr.t('no answer', 'aucune réponse', 'keine Antwort', 'sin respuesta', '応答なし');
+    return tr.t(
+      `its signature is not valid (${said})`,
+      `la signature du fichier n’est pas valide (${said})`,
+      `die Signatur der Datei ist ungültig (${said})`,
+      `su firma no es válida (${said})`,
+      `署名が有効ではありません（${said}）`,
+    );
   }
   const dn = parseDistinguishedName(subject.trim());
   const only = (key: string) => {
@@ -518,16 +603,25 @@ export function judgeWinSignature(output: string, signer: string, vendor: string
     return v?.length === 1 ? v[0] : null;
   };
   if (only('CN') !== signer || only('O') !== signer) {
-    return `it is not signed by ${vendor} (${signer}): ${subject.trim() || 'no signer'}`;
+    const said =
+      subject.trim() ||
+      tr.t('no signer', 'aucun signataire', 'kein Signierer', 'sin firmante', '署名者なし');
+    return tr.t(
+      `it is not signed by ${vendor} (${signer}): ${said}`,
+      `le fichier n’est pas signé par ${vendor} (${signer}) : ${said}`,
+      `die Datei ist nicht von ${vendor} signiert (${signer}): ${said}`,
+      `no está firmado por ${vendor} (${signer}): ${said}`,
+      `${vendor}による署名がありません（${signer}）：${said}`,
+    );
   }
   return null;
 }
 
 /**
  * A code signature check of a downloaded binary: null when it passed, else
- * why not.
+ * why not (worded by `tr`: the install card shows it).
  */
-export type SignerCheck = (file: string) => Promise<string | null>;
+export type SignerCheck = (file: string, tr: Translate) => Promise<string | null>;
 
 /**
  * The signature check a download for `buildFor` gets by default: the system's
@@ -546,12 +640,13 @@ export function defaultSignerCheck(
 /**
  * Windows: is `file` signed by `signer` (Get-AuthenticodeSignature through
  * the system's Windows PowerShell, ~1 s; a 268 MB file a little more)? Null
- * = it is, else why not.
+ * = it is, else why not (worded by `tr`).
  */
 export function checkWinSigner(
   file: string,
   signer: string,
   vendor: string,
+  tr: Translate,
 ): Promise<string | null> {
   const powershell = windowsPowerShellPath();
   const encoded = Buffer.from(WIN_SIGNATURE_SCRIPT, 'utf16le').toString('base64');
@@ -565,8 +660,19 @@ export function checkWinSigner(
         env: { ...process.env, TWEAKABLE_SIGNED_FILE: file },
       },
       (err, stdout) => {
-        if (err) return resolve(`its signature could not be read: ${errorText(err)}`);
-        resolve(judgeWinSignature(String(stdout), signer, vendor));
+        if (err) {
+          const why = errorText(err);
+          return resolve(
+            tr.t(
+              `its signature could not be read: ${why}`,
+              `la signature du fichier n’a pas pu être lue : ${why}`,
+              `die Signatur der Datei konnte nicht gelesen werden: ${why}`,
+              `no se pudo leer su firma: ${why}`,
+              `署名を読み取れませんでした：${why}`,
+            ),
+          );
+        }
+        resolve(judgeWinSignature(String(stdout), signer, vendor, tr));
       },
     );
   });

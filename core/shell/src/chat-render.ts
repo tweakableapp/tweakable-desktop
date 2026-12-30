@@ -106,6 +106,9 @@ export function displayError(context: Translate, err: Error): string {
     return context.t(
       'The request failed. Please try again.',
       'La requête a échoué. Veuillez réessayer.',
+      'Die Anfrage ist fehlgeschlagen. Bitte versuche es erneut.',
+      'La solicitud falló. Inténtalo de nuevo.',
+      'リクエストに失敗しました。もう一度お試しください。',
     );
   }
   return m;
@@ -135,17 +138,107 @@ export function runLine(input: Record<string, unknown>): string {
   return [cmd, ...args].join(' ').trim();
 }
 
-function toolVerbs(context: Translate): Record<string, string> {
-  return {
-    list_files: context.t('Listing files', 'Liste des fichiers'),
-    read_file: context.t('Reading', 'Lecture'),
-    search: context.t('Searching', 'Recherche'),
-    write_file: context.t('Writing', 'Écriture'),
-    edit_file: context.t('Editing', 'Modification'),
-    delete_file: context.t('Deleting', 'Suppression'),
-    read_app_log: context.t("Reading the app's log", "Lecture du journal de l'application"),
-    app_repro: context.t('Trying a copy of the app', "Essai d'une copie de l'application"),
-  };
+/**
+ * A tool chip's text: the tool's verb alone, or with its `target` (what it
+ * works on: a path, a search pattern, an action) inside the label, each
+ * language with its own separator (a French space before the colon, a Japanese
+ * full-width colon with no space).
+ */
+function toolText(context: Translate, name: string, target: string): string {
+  switch (name) {
+    case 'list_files':
+      return target
+        ? context.t(
+            `Listing files ${target}`,
+            `Liste des fichiers ${target}`,
+            `Listet Dateien auf: ${target}`,
+            `Lista archivos: ${target}`,
+            `ファイルを一覧表示しています：${target}`,
+          )
+        : context.t(
+            'Listing files',
+            'Liste des fichiers',
+            'Listet Dateien auf',
+            'Lista archivos',
+            'ファイルを一覧表示しています',
+          );
+    case 'read_file':
+      return target
+        ? context.t(
+            `Reading ${target}`,
+            `Lecture ${target}`,
+            `Liest ${target}`,
+            `Lee ${target}`,
+            `読んでいます：${target}`,
+          )
+        : context.t('Reading', 'Lecture', 'Liest', 'Lee', '読んでいます');
+    case 'search':
+      return target
+        ? context.t(
+            `Searching: ${target}`,
+            `Recherche : ${target}`,
+            `Sucht: ${target}`,
+            `Busca: ${target}`,
+            `検索しています：${target}`,
+          )
+        : context.t('Searching', 'Recherche', 'Sucht', 'Busca', '検索しています');
+    case 'write_file':
+      return target
+        ? context.t(
+            `Writing ${target}`,
+            `Écriture ${target}`,
+            `Schreibt ${target}`,
+            `Escribe ${target}`,
+            `書き込んでいます：${target}`,
+          )
+        : context.t('Writing', 'Écriture', 'Schreibt', 'Escribe', '書き込んでいます');
+    case 'edit_file':
+      return target
+        ? context.t(
+            `Editing ${target}`,
+            `Modification ${target}`,
+            `Bearbeitet ${target}`,
+            `Edita ${target}`,
+            `編集しています：${target}`,
+          )
+        : context.t('Editing', 'Modification', 'Bearbeitet', 'Edita', '編集しています');
+    case 'delete_file':
+      return target
+        ? context.t(
+            `Deleting ${target}`,
+            `Suppression ${target}`,
+            `Löscht ${target}`,
+            `Elimina ${target}`,
+            `削除しています：${target}`,
+          )
+        : context.t('Deleting', 'Suppression', 'Löscht', 'Elimina', '削除しています');
+    case 'read_app_log':
+      return context.t(
+        "Reading the app's log",
+        "Lecture du journal de l'application",
+        'Liest das Protokoll der App',
+        'Lee el registro de la app',
+        'アプリのログを読んでいます',
+      );
+    case 'app_repro':
+      return target
+        ? context.t(
+            `Trying a copy of the app: ${target}`,
+            `Essai d'une copie de l'application : ${target}`,
+            `Probiert eine Kopie der App aus: ${target}`,
+            `Prueba una copia de la app: ${target}`,
+            `アプリのコピーで試しています：${target}`,
+          )
+        : context.t(
+            'Trying a copy of the app',
+            "Essai d'une copie de l'application",
+            'Probiert eine Kopie der App aus',
+            'Prueba una copia de la app',
+            'アプリのコピーで試しています',
+          );
+    default:
+      return name;
+  }
 }
 
 export function toolLabel(
@@ -155,26 +248,29 @@ export function toolLabel(
 ): string {
   if (name === 'run') {
     const line = runLine(input);
-    return line ? `${context.t('Run', 'Exécuter')}: ${line}` : context.t('Run', 'Exécuter');
+    return line
+      ? context.t(
+          `Run: ${line}`,
+          `Exécuter : ${line}`,
+          `Führt aus: ${line}`,
+          `Ejecuta: ${line}`,
+          `実行：${line}`,
+        )
+      : context.t('Run', 'Exécuter', 'Ausführen', 'Ejecutar', '実行');
   }
-  const verb = toolVerbs(context)[name] ?? name;
   // search shows its pattern (e.g. `Searching: Globe`), which is far more
-  // telling than a path.
+  // telling than a path; app_repro has no path, its action (start,
+  // screenshot, click...) says what it does.
   if (name === 'search') {
-    const pattern = typeof input.pattern === 'string' ? input.pattern : '';
-    return pattern ? `${verb}: ${pattern}` : verb;
+    return toolText(context, name, typeof input.pattern === 'string' ? input.pattern : '');
   }
-  // app_repro has no path; its action (start, screenshot, click...) says what
-  // it does.
   if (name === 'app_repro') {
-    const action = typeof input.action === 'string' ? input.action : '';
-    return action ? `${verb}: ${action}` : verb;
+    return toolText(context, name, typeof input.action === 'string' ? input.action : '');
   }
   const rawPath = typeof input.path === 'string' ? input.path : '';
   // "." is the app root - reads cleaner as just the verb than "Listing files
   // .".
-  const path = rawPath && rawPath !== '.' ? rawPath : '';
-  return path ? `${verb} ${path}` : verb;
+  return toolText(context, name, rawPath && rawPath !== '.' ? rawPath : '');
 }
 
 /**
@@ -186,17 +282,83 @@ export function toolLabel(
  */
 function plainToolLabels(context: Translate): Record<string, string> {
   return {
-    list_files: context.t('Looking at the app', "Examen de l'application"),
-    read_file: context.t('Looking at the app', "Examen de l'application"),
-    search: context.t('Looking at the app', "Examen de l'application"),
-    write_file: context.t('Making a change', 'Modification en cours'),
-    edit_file: context.t('Making a change', 'Modification en cours'),
-    delete_file: context.t('Removing a part of the app', "Suppression d'un élément"),
-    run: context.t('Working behind the scenes', 'Travail en coulisses'),
-    web_fetch: context.t('Reading a web page', "Lecture d'une page web"),
-    save_upload: context.t('Adding your file to the app', "Ajout de votre fichier à l'application"),
-    read_app_log: context.t('Looking at the app', "Examen de l'application"),
-    app_repro: context.t('Trying the app in a copy', "Essai de l'application dans une copie"),
+    list_files: context.t(
+      'Looking at the app',
+      "Examen de l'application",
+      'Sieht sich die App an',
+      'Mira la app',
+      'アプリを見ています',
+    ),
+    read_file: context.t(
+      'Looking at the app',
+      "Examen de l'application",
+      'Sieht sich die App an',
+      'Mira la app',
+      'アプリを見ています',
+    ),
+    search: context.t(
+      'Looking at the app',
+      "Examen de l'application",
+      'Sieht sich die App an',
+      'Mira la app',
+      'アプリを見ています',
+    ),
+    write_file: context.t(
+      'Making a change',
+      'Modification en cours',
+      'Nimmt eine Änderung vor',
+      'Hace un cambio',
+      '変更を加えています',
+    ),
+    edit_file: context.t(
+      'Making a change',
+      'Modification en cours',
+      'Nimmt eine Änderung vor',
+      'Hace un cambio',
+      '変更を加えています',
+    ),
+    delete_file: context.t(
+      'Removing a part of the app',
+      "Suppression d'un élément",
+      'Entfernt einen Teil der App',
+      'Elimina una parte de la app',
+      'アプリの一部を削除しています',
+    ),
+    run: context.t(
+      'Working behind the scenes',
+      'Travail en coulisses',
+      'Arbeitet im Hintergrund',
+      'Trabaja en segundo plano',
+      'バックグラウンドで作業しています',
+    ),
+    web_fetch: context.t(
+      'Reading a web page',
+      "Lecture d'une page web",
+      'Liest eine Webseite',
+      'Lee una página web',
+      'Webページを読んでいます',
+    ),
+    save_upload: context.t(
+      'Adding your file to the app',
+      "Ajout de votre fichier à l'application",
+      'Fügt deine Datei der App hinzu',
+      'Añade tu archivo a la app',
+      'ファイルをアプリに追加しています',
+    ),
+    read_app_log: context.t(
+      'Looking at the app',
+      "Examen de l'application",
+      'Sieht sich die App an',
+      'Mira la app',
+      'アプリを見ています',
+    ),
+    app_repro: context.t(
+      'Trying the app in a copy',
+      "Essai de l'application dans une copie",
+      'Probiert die App in einer Kopie aus',
+      'Prueba la app en una copia',
+      'コピーでアプリを試しています',
+    ),
   };
 }
 
@@ -208,7 +370,9 @@ export function plainToolItems(context: Translate, items: RenderItem[]): RenderI
       out.push(item);
       continue;
     }
-    const label = labels[item.name] ?? context.t('Working', 'Travail en cours');
+    const label =
+      labels[item.name] ??
+      context.t('Working', 'Travail en cours', 'Arbeitet', 'Trabaja', '作業中');
     const prev = out[out.length - 1];
     if (prev?.kind === 'tool' && prev.label === label) {
       out[out.length - 1] = { ...prev, state: item.state };
@@ -238,7 +402,15 @@ export function partsOf(
       } else {
         items.push({
           kind: 'file',
-          name: fp.filename || context.t('attached file', 'fichier joint'),
+          name:
+            fp.filename ||
+            context.t(
+              'attached file',
+              'fichier joint',
+              'angehängte Datei',
+              'archivo adjunto',
+              '添付ファイル',
+            ),
         });
       }
     } else if (isToolPart(p.type)) {
@@ -276,27 +448,76 @@ export function partsOf(
 }
 
 /**
+ * A conversation log notice's line (a message whose metadata has an
+ * `appEvent`), as the conversation shows it and its copy writes it.
+ */
+export function appEventText(context: Translate, meta: AppEventMeta): string {
+  switch (meta.appEvent) {
+    case 'discarded':
+      return context.t(
+        'You discarded the pending changes',
+        'Vous avez annulé les changements en attente',
+        'Du hast die ausstehenden Änderungen verworfen',
+        'Descartaste los cambios pendientes',
+        '保留中の変更を破棄しました',
+      );
+    case 'restored':
+      return meta.title
+        ? context.t(
+            `You restored an earlier version: ${meta.title}`,
+            `Vous avez restauré une version antérieure : ${meta.title}`,
+            `Du hast eine frühere Version wiederhergestellt: ${meta.title}`,
+            `Restauraste una versión anterior: ${meta.title}`,
+            `以前のバージョンを復元しました：${meta.title}`,
+          )
+        : context.t(
+            'You restored an earlier version',
+            'Vous avez restauré une version antérieure',
+            'Du hast eine frühere Version wiederhergestellt',
+            'Restauraste una versión anterior',
+            '以前のバージョンを復元しました',
+          );
+    case 'stopped':
+      return context.t(
+        'You stopped the assistant',
+        "Vous avez arrêté l'assistant",
+        'Du hast den Assistenten gestoppt',
+        'Detuviste al asistente',
+        'アシスタントを停止しました',
+      );
+    default:
+      return appliedEventText(context, meta.restarted);
+  }
+}
+
+/**
  * The "applied" notice, saying so when the app had to RESTART to take the
  * change (a new name / icon is read once at startup; main-process code too) -
  * so a window closing and reopening is never a surprise.
  */
-export function appliedEventText(
-  context: Translate,
-  restarted: 'identity' | 'code' | undefined,
-): string {
+function appliedEventText(context: Translate, restarted: 'identity' | 'code' | undefined): string {
   if (restarted === 'identity')
     return context.t(
       'You applied the pending changes - the app restarted to show its new name or icon',
       "Vous avez appliqué les changements en attente - l'application a redémarré pour afficher son nouveau nom ou sa nouvelle icône",
+      'Du hast die ausstehenden Änderungen übernommen - die App wurde neu gestartet, um ihren neuen Namen oder ihr neues Symbol anzuzeigen',
+      'Aplicaste los cambios pendientes - la app se reinició para mostrar su nuevo nombre o icono',
+      '保留中の変更を適用しました（新しい名前またはアイコンを表示するためにアプリが再起動しました）',
     );
   if (restarted === 'code')
     return context.t(
       'You applied the pending changes - the app restarted to load them',
       "Vous avez appliqué les changements en attente - l'application a redémarré pour les charger",
+      'Du hast die ausstehenden Änderungen übernommen - die App wurde neu gestartet, um sie zu laden',
+      'Aplicaste los cambios pendientes - la app se reinició para cargarlos',
+      '保留中の変更を適用しました（読み込むためにアプリが再起動しました）',
     );
   return context.t(
     'You applied the pending changes',
     'Vous avez appliqué les changements en attente',
+    'Du hast die ausstehenden Änderungen übernommen',
+    'Aplicaste los cambios pendientes',
+    '保留中の変更を適用しました',
   );
 }
 
@@ -316,35 +537,32 @@ export function conversationToText(
   const blocks: string[] = [];
   for (const message of messages) {
     const meta = message.metadata as AppEventMeta | undefined;
-    const appEvent = meta?.appEvent;
     // A notice copies as its on-screen line only, never as the "[System] ..."
     // text the assistant reads.
-    if (appEvent) {
-      blocks.push(
-        appEvent === 'stopped'
-          ? context.t('You stopped the assistant', "Vous avez arrêté l'assistant")
-          : appEvent === 'restored'
-            ? context.t(
-                'You restored an earlier version',
-                'Vous avez restauré une version antérieure',
-              ) + (meta?.title ? `: ${meta.title}` : '')
-            : appEvent === 'discarded'
-              ? context.t(
-                  'You discarded the pending changes',
-                  'Vous avez annulé les changements en attente',
-                )
-              : appliedEventText(context, meta?.restarted),
-      );
+    if (meta?.appEvent) {
+      blocks.push(appEventText(context, meta));
       continue;
     }
     const role =
-      message.role === 'user' ? context.t('You', 'Vous') : context.t('Assistant', 'Assistant');
+      message.role === 'user'
+        ? context.t('You:', 'Vous :', 'Du:', 'Tú:', 'あなた：')
+        : context.t('Assistant:', 'Assistant :', 'Assistent:', 'Asistente:', 'アシスタント：');
     const lines: string[] = [];
     for (const item of partsOf(context, message, techLevel)) {
       if (item.kind === 'text') {
         if (item.text.trim()) lines.push(item.text.trim());
       } else if (item.kind === 'image') {
-        lines.push(`[${context.t('image', 'image')}${item.name ? `: ${item.name}` : ''}]`);
+        lines.push(
+          item.name
+            ? context.t(
+                `[image: ${item.name}]`,
+                `[image : ${item.name}]`,
+                `[Bild: ${item.name}]`,
+                `[imagen: ${item.name}]`,
+                `[画像：${item.name}]`,
+              )
+            : context.t('[image]', '[image]', '[Bild]', '[imagen]', '[画像]'),
+        );
       } else if (item.kind === 'file') {
         lines.push(`[${item.name}]`);
       } else if (item.kind === 'tool') {
@@ -352,7 +570,7 @@ export function conversationToText(
       }
     }
     if (lines.length === 0) continue;
-    blocks.push(`${role}:\n${lines.join('\n')}`);
+    blocks.push(`${role}\n${lines.join('\n')}`);
   }
   return blocks.join('\n\n');
 }

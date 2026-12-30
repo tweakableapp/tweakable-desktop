@@ -650,6 +650,22 @@ test(
   },
 );
 
+test('install.sh: in the user language', { skip: NO_BASH }, async (t) => {
+  const dir = tmp(t);
+  const bundle = await extracted(dir, inputs(dir));
+  const refused = runInstall(dir, bundle, [], { LANG: 'de_DE.UTF-8' });
+  assert.equal(refused.status, 1);
+  assert.match(refused.out, /Tweakable hat sie nicht geprüft/);
+  assert.match(refused.out, /„bash install\.sh --yes“/);
+
+  const ja = runInstall(dir, bundle, ['--yes', '--no-launch'], { LANG: 'ja_JP.UTF-8' });
+  assert.equal(ja.status, 0, ja.out);
+  assert.match(ja.out, /^Tweakable Desktop 1\.3\.2をインストールしています\.\.\. 完了しました。$/m);
+  assert.match(ja.out, /「Worm Farm」をTweakable Desktopと一緒にインストールしました。/);
+  // The Kit's checks keep their mark, whatever the language.
+  assert.match(ja.out, /^ {2}! /m);
+});
+
 test('install.sh: an older Kit is updated, a newer one is kept', { skip: NO_BASH }, async (t) => {
   const dir = tmp(t);
   const old = await extracted(dir, inputs(dir, { kitVersion: '1.3.2' }));

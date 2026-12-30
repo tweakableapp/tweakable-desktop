@@ -115,8 +115,11 @@ test('buildLinuxMimePackage: one low-weight type per unknown extension; none = n
   assert.match(xml, /^<\?xml version="1\.0" encoding="UTF-8"\?>\n<mime-info xmlns=/);
   assert.match(
     xml,
-    /<mime-type type="application\/x-tweakable-ext-mine">\n {4}<comment>\.mine file<\/comment>\n {4}<glob pattern="\*\.mine" weight="10"\/>/,
+    /<mime-type type="application\/x-tweakable-ext-mine">\n {4}<comment>\.mine file<\/comment>\n( {4}<comment xml:lang="\w+">[^<]+<\/comment>\n)+ {4}<glob pattern="\*\.mine" weight="10"\/>/,
   );
+  // The type's name in each language (the file manager picks its locale's).
+  assert.match(xml, /\n {4}<comment xml:lang="fr">Fichier \.mine<\/comment>\n/);
+  assert.match(xml, /\n {4}<comment xml:lang="ja">\.mineファイル<\/comment>\n/);
   assert.match(xml, /type="application\/x-tweakable-ext-c\+\+"/);
 });
 

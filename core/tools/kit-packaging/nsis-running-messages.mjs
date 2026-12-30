@@ -11,6 +11,10 @@
 // These three messages are defined again (the later LangString wins) with the
 // Kit's name + its major only - what the shortcuts carry, right in the
 // installer and the uninstaller alike, in every language the installer has.
+//
+// Also what the installer's own messages share (nsis-kit-messages.mjs,
+// nsis-pickup-messages.mjs): the quoting, the languages, their LangString
+// lines.
 //==============================================================================
 
 import fs from 'node:fs';
@@ -26,7 +30,7 @@ export const RUNNING_MESSAGE_IDS = ['appRunning', 'appCannotBeClosed', 'appClosi
 /**
  * NSIS's warning for a LangString defined twice, disabled around ours.
  */
-const LANGSTRING_SET_TWICE = 6030;
+export const LANGSTRING_SET_TWICE = 6030;
 
 /**
  * `text` as the inside of an NSIS "..." string: `$` doubled, `"` and line
@@ -57,6 +61,31 @@ export function runningMessageLangStrings({ messages, langs, lcid, toLangWithReg
       const text = String(byLang.get(lang) ?? byKey.en);
       const quoted = text.split('${PRODUCT_NAME}').map(nsisQuoted).join(nsisQuoted(name));
       lines.push(`LangString ${id} ${lcid[lang]} "${quoted}"`);
+    }
+  }
+  return lines;
+}
+
+/**
+ * The installer languages (`xx_YY`) our own messages have a text of their own
+ * for (the others show the English).
+ */
+const OWN_TEXT = { fr_FR: 'fr', de_DE: 'de', es_ES: 'es', ja_JP: 'ja' };
+
+/**
+ * The LangString lines of our own `messages` ({ id: { en, fr, de, es, ja } })
+ * for every language in `langs` (as `xx_YY`): French for fr_FR, German for
+ * de_DE, Spanish for es_ES, Japanese for ja_JP, English for the others (as
+ * electron-builder does for its own). `quote` = a text as the inside of its
+ * NSIS "..." string.
+ */
+export function ownMessageLangStrings({ messages, langs, lcid, quote }) {
+  const lines = [];
+  for (const [id, text] of Object.entries(messages)) {
+    for (const lang of langs) {
+      if (lcid[lang] === undefined) throw new Error(`no Windows LANGID for ${lang}`);
+      const own = text[OWN_TEXT[lang]] ?? text.en;
+      lines.push(`LangString ${id} ${lcid[lang]} "${quote(own)}"`);
     }
   }
   return lines;

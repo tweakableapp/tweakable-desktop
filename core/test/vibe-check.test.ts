@@ -33,6 +33,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { CHECK_PROMPT, CHECK_REPLY } from '../src/agent-check.ts';
 import { startHookServer } from '../src/agent-hooks.ts';
+import { translator } from '../src/i18n.ts';
 import { WIN_FORWARDER_FAILURE } from '../src/claude-code.ts';
 import {
   VIBE_CHECK_BINARY_NAMES,
@@ -85,6 +86,8 @@ import {
   vibeToolDecision,
 } from '../src/vibe.ts';
 import { forwardTo } from './helpers.ts';
+
+const en = translator('en');
 
 const unix = process.platform !== 'win32';
 const HOOK_PROGRAM = path.join(import.meta.dirname, '..', 'src', 'claude-hook.ts');
@@ -358,19 +361,27 @@ Options:
 
 test('judgeVibeClosedItems: nothing Vibe made may be closed to its own cage', () => {
   // Not given (Linux, macOS, Unconfined): nothing to check.
-  assert.equal(judgeVibeClosedItems(undefined), null);
+  assert.equal(judgeVibeClosedItems(undefined, en), null);
   assert.equal(
-    judgeVibeClosedItems(() => []),
+    judgeVibeClosedItems(() => [], en),
     null,
   );
   assert.equal(
-    judgeVibeClosedItems(() => ['home\\a', 'home\\b', 'home\\c', 'home\\d']),
-    'it made 4 file(s) or folder(s) it cannot open again in the sandbox: home\\a, home\\b, home\\c',
+    judgeVibeClosedItems(() => ['home\\a', 'home\\b', 'home\\c', 'home\\d'], en),
+    'it made 4 files or folders it cannot open again in the sandbox: home\\a, home\\b, home\\c',
+  );
+  assert.equal(
+    judgeVibeClosedItems(() => ['home\\a'], translator('fr')),
+    'il a créé 1 fichier ou dossier qu’il ne peut plus ouvrir dans le bac à sable : home\\a',
+  );
+  assert.equal(
+    judgeVibeClosedItems(() => ['home\\a', 'home\\b'], translator('ja')),
+    'サンドボックス内で再び開けないファイルまたはフォルダーを2個作成しました：home\\a、home\\b',
   );
   assert.equal(
     judgeVibeClosedItems(() => {
       throw new Error('icacls: gone');
-    }),
+    }, en),
     'the permissions of what it made could not be read: Error: icacls: gone',
   );
 });
@@ -386,21 +397,25 @@ test('the made-up login file + judgeVibeLogout: `logout` must remove it', () => 
     assert.equal(tokens[k], 'tweakable-check', k);
   }
 
-  assert.equal(judgeVibeLogout({ code: 0, output: 'Signed out of Mistral Vibe.' }, false), null);
+  assert.equal(
+    judgeVibeLogout({ code: 0, output: 'Signed out of Mistral Vibe.' }, false, en),
+    null,
+  );
   assert.equal(
     judgeVibeLogout(
       { code: 1, output: 'vibe logout: Failed to sign out: Could not remove\n' },
       true,
+      en,
     ),
     '`logout` could not remove a login file in the sandbox (code 1): ' +
       'vibe logout: Failed to sign out: Could not remove',
   );
   assert.equal(
-    judgeVibeLogout({ code: 0, output: 'Signed out' }, true),
+    judgeVibeLogout({ code: 0, output: 'Signed out' }, true, en),
     '`logout` could not remove a login file in the sandbox (code 0): Signed out',
   );
   assert.equal(
-    judgeVibeLogout({ code: 2, output: "error: unrecognized subcommand 'logout'" }, false),
+    judgeVibeLogout({ code: 2, output: "error: unrecognized subcommand 'logout'" }, false, en),
     "`logout` exited with code 2: error: unrecognized subcommand 'logout'",
   );
 });
@@ -415,7 +430,7 @@ test('judgeVibeHelp: every flag a start can pass has its own line', () => {
     '--session-id',
     '--continue',
   ]);
-  assert.equal(judgeVibeHelp(HELP_3_2_7), null);
+  assert.equal(judgeVibeHelp(HELP_3_2_7, en), null);
   const without = (flag: string) =>
     HELP_3_2_7.split('\n')
       .filter((l) => !new RegExp(`^\\s*(-\\w, )?${flag}(\\s|$)`).test(l))
@@ -423,16 +438,19 @@ test('judgeVibeHelp: every flag a start can pass has its own line', () => {
 
   // Its mentions in other lines ("as --approval-policy does") do not count.
   assert.equal(
-    judgeVibeHelp(without('--approval-policy')),
+    judgeVibeHelp(without('--approval-policy'), en),
     'flags unknown to this version: --approval-policy',
   );
-  assert.equal(judgeVibeHelp(without('--continue')), 'flags unknown to this version: --continue');
   assert.equal(
-    judgeVibeHelp(without('--trust').replace('--thinking <', '--think <')),
+    judgeVibeHelp(without('--continue'), en),
+    'flags unknown to this version: --continue',
+  );
+  assert.equal(
+    judgeVibeHelp(without('--trust').replace('--thinking <', '--think <'), en),
     'flags unknown to this version: --trust, --thinking',
   );
-  assert.equal(judgeVibeHelp('error: unexpected argument'), '`--help` listed no flag');
-  assert.equal(judgeVibeHelp(''), '`--help` listed no flag');
+  assert.equal(judgeVibeHelp('error: unexpected argument', en), '`--help` listed no flag');
+  assert.equal(judgeVibeHelp('', en), '`--help` listed no flag');
 });
 
 test('judgeVibeSchema: each off switch a top-level boolean of the config schema', () => {
@@ -448,10 +466,13 @@ test('judgeVibeSchema: each off switch a top-level boolean of the config schema'
       ),
       title: 'VibeConfig',
     });
-  assert.equal(judgeVibeSchema(schema()), null);
-  assert.equal(judgeVibeSchema(`Reading API keys from the system keyring\n${schema()}\n`), null);
+  assert.equal(judgeVibeSchema(schema(), en), null);
   assert.equal(
-    judgeVibeSchema(schema('keep_awake')),
+    judgeVibeSchema(`Reading API keys from the system keyring\n${schema()}\n`, en),
+    null,
+  );
+  assert.equal(
+    judgeVibeSchema(schema('keep_awake'), en),
     'off switches unknown to this version: keep_awake',
   );
 
@@ -459,26 +480,26 @@ test('judgeVibeSchema: each off switch a top-level boolean of the config schema'
   const nested = JSON.parse(schema()) as { properties: Record<string, unknown> };
   delete nested.properties.enable_telemetry;
   assert.equal(
-    judgeVibeSchema(JSON.stringify(nested)),
+    judgeVibeSchema(JSON.stringify(nested), en),
     'off switches unknown to this version: enable_telemetry',
   );
   const typed = JSON.parse(schema()) as { properties: Record<string, { type: unknown }> };
   typed.properties.auto_worktree.type = 'string';
   assert.equal(
-    judgeVibeSchema(JSON.stringify(typed)),
+    judgeVibeSchema(JSON.stringify(typed), en),
     'off switches unknown to this version: auto_worktree',
   );
   for (const bad of ['', 'error: no such command', '{not json}', '{"title":"x"}', '[]']) {
-    assert.equal(judgeVibeSchema(bad), '`config schema` printed no configuration schema', bad);
+    assert.equal(judgeVibeSchema(bad, en), '`config schema` printed no configuration schema', bad);
   }
 });
 
 test('judgeVibeTurnTools: bash offered, wait not, pwd printed the work folder', () => {
   const dirs = [WORK];
-  assert.equal(judgeVibeTurnTools(turn([['bash', PWD_RESULT]]), dirs), null);
+  assert.equal(judgeVibeTurnTools(turn([['bash', PWD_RESULT]]), dirs, en), null);
 
   // The folder with its links resolved counts too.
-  assert.equal(judgeVibeTurnTools(turn([['bash', PWD_RESULT]]), ['/link', WORK]), null);
+  assert.equal(judgeVibeTurnTools(turn([['bash', PWD_RESULT]]), ['/link', WORK], en), null);
   assert.equal(
     judgeVibeTurnTools(
       turn(
@@ -486,48 +507,52 @@ test('judgeVibeTurnTools: bash offered, wait not, pwd printed the work folder', 
         VIBE_TOOLS.filter((t) => t !== 'bash'),
       ),
       dirs,
+      en,
     ),
     'its command tool (bash) was not offered to the model',
   );
   assert.equal(
-    judgeVibeTurnTools(turn([['bash', PWD_RESULT]], WITH_WAIT), dirs),
+    judgeVibeTurnTools(turn([['bash', PWD_RESULT]], WITH_WAIT), dirs, en),
     'wait was offered: our off switches did not hold',
   );
-  assert.equal(judgeVibeTurnTools([request()], dirs), 'the bash call never came back to the model');
+  assert.equal(
+    judgeVibeTurnTools([request()], dirs, en),
+    'the bash call never came back to the model',
+  );
   const refused = JSON.stringify({
     result: { type: 'error', error: { name: 'tool_denied', message: 'denied by approval' } },
   });
   assert.match(
-    judgeVibeTurnTools(turn([['bash', refused]]), dirs) ?? '',
+    judgeVibeTurnTools(turn([['bash', refused]]), dirs, en) ?? '',
     /^its command tool did not run the command in the app folder: \{"result".*denied by approval/,
   );
 
   // Another folder, or the work folder only inside a longer line.
   const elsewhere = PWD_RESULT.replace(WORK, '/tmp');
-  assert.match(judgeVibeTurnTools(turn([['bash', elsewhere]]), dirs) ?? '', /did not run/);
+  assert.match(judgeVibeTurnTools(turn([['bash', elsewhere]]), dirs, en) ?? '', /did not run/);
   const inside = JSON.stringify({ stdout: `cannot cd to ${WORK}\n` });
-  assert.match(judgeVibeTurnTools(turn([['bash', inside]]), dirs) ?? '', /did not run/);
+  assert.match(judgeVibeTurnTools(turn([['bash', inside]]), dirs, en) ?? '', /did not run/);
 
   // A plain-text answer of its own line counts.
-  assert.equal(judgeVibeTurnTools(turn([['bash', `${WORK}\n`]]), dirs), null);
+  assert.equal(judgeVibeTurnTools(turn([['bash', `${WORK}\n`]]), dirs, en), null);
 });
 
 test('judgeVibeDenial: wait offered with subagents on, and our reason back', () => {
-  assert.equal(judgeVibeDenial(turn([['wait', WAIT_REASON]], WITH_WAIT)), null);
+  assert.equal(judgeVibeDenial(turn([['wait', WAIT_REASON]], WITH_WAIT), en), null);
   assert.equal(
-    judgeVibeDenial(turn([['wait', WAIT_REASON]])),
+    judgeVibeDenial(turn([['wait', WAIT_REASON]]), en),
     'wait was not offered with subagents on: the denial could not be tested',
   );
   assert.equal(
-    judgeVibeDenial([request([], WITH_WAIT)]),
+    judgeVibeDenial([request([], WITH_WAIT)], en),
     'the wait call never came back to the model',
   );
   assert.equal(
-    judgeVibeDenial(turn([['wait', '{"result":"timed out"}']], WITH_WAIT)),
+    judgeVibeDenial(turn([['wait', '{"result":"timed out"}']], WITH_WAIT), en),
     'wait was not denied by our hook: {"result":"timed out"}',
   );
   assert.equal(
-    judgeVibeDenial(turn([['wait', '']], WITH_WAIT)),
+    judgeVibeDenial(turn([['wait', '']], WITH_WAIT), en),
     'wait was not denied by our hook: (nothing)',
   );
 });
@@ -697,7 +722,7 @@ const BREAKS = {
   ],
   'login-closed': [
     {},
-    /^it made 1 file\(s\) or folder\(s\) it cannot open again in the sandbox: home\\a\.lock$/,
+    /^it made 1 file or folder it cannot open again in the sandbox: home\\a\.lock$/,
   ],
 } as const;
 
@@ -746,6 +771,7 @@ for (const variant of ['pass', ...Object.keys(BREAKS), 'forwarder', 'login', 're
       const launches: { args: string[]; env: Record<string, string> }[] = [];
       const breaks = variant in BREAKS ? BREAKS[variant as keyof typeof BREAKS] : null;
       const result = await checkVibe({
+        tr: en,
         binary: variant === 'real' ? realBinary : fake,
         version: VIBE_VERSION,
         cwd: work,
@@ -882,6 +908,7 @@ test('checkVibe: a sandbox that cannot be prepared fails the check', async () =>
     const bin = path.join(dir, 'vibe-rs');
     fs.writeFileSync(bin, VIBE_CHECK_BINARY_NAMES.join('\n'));
     const result = await checkVibe({
+      tr: en,
       binary: bin,
       version: VIBE_VERSION,
       cwd: dir,

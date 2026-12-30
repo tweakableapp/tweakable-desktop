@@ -8,9 +8,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { versionLabel } from '../shell/src/history-text.ts';
+import { translator } from '../src/i18n';
 
-const en = { t: (enLabel: string) => enLabel };
-const fr = { t: (_enLabel: string, frLabel: string) => frLabel };
+const en = translator('en');
+const fr = translator('fr');
 
 test('versionLabel: the custom name first, then "Original version" for the base, else the title', () => {
   const v = { name: '', base: false, title: 'Add a dark theme' };

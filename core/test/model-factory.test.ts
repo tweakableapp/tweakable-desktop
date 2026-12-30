@@ -43,7 +43,14 @@ import {
   xaiSupportsReasoningEffort,
   ProviderNotAvailableError,
   PROVIDER_PRESETS,
+  aiProRequiredReason,
 } from '../src/model-factory.ts';
+import { translator } from '../src/i18n.ts';
+
+/**
+ * The English texts these tests check.
+ */
+const en = translator('en');
 
 /**
  * The Anthropic model id from the stored aiModel (no provider stored =
@@ -153,7 +160,7 @@ test('PROVIDER_PRESETS encodes Ollama local (no key), Ollama Cloud + OpenRouter 
 });
 
 test('createModel builds the Anthropic model and defaults effort to high', async () => {
-  const built = await createModel({
+  const built = await createModel(en, {
     provider: 'anthropic',
     model: 'claude-opus-5',
     baseURL: 'https://api.anthropic.com/v1',
@@ -164,7 +171,7 @@ test('createModel builds the Anthropic model and defaults effort to high', async
 });
 
 test('createModel passes the requested effort through for Anthropic', async () => {
-  const built = await createModel({
+  const built = await createModel(en, {
     provider: 'anthropic',
     model: 'claude-opus-5',
     effort: 'low',
@@ -177,7 +184,7 @@ test('createModel passes the requested effort through for Anthropic', async () =
 test("createModel: Codex's ultra effort (one shared setting) reaches Anthropic as max", async () => {
   assert.equal(effortUpToMax('ultra'), 'max');
   assert.equal(effortUpToMax('xhigh'), 'xhigh');
-  const built = await createModel({
+  const built = await createModel(en, {
     provider: 'anthropic',
     model: 'claude-opus-5',
     effort: 'ultra',
@@ -203,7 +210,7 @@ test('createModel builds each openai-compatible provider with no providerOptions
     'opencode',
     'openai-compatible',
   ]) {
-    const built = await createModel({
+    const built = await createModel(en, {
       provider,
       model: 'some-model',
       baseURL: 'http://localhost:11434/v1',
@@ -223,7 +230,7 @@ test('createModel builds native DeepSeek and Mistral with no effort knob', async
     ['deepseek', 'https://api.deepseek.com/v1', 'deepseek-reasoner'],
     ['mistral', 'https://api.mistral.ai/v1', 'mistral-large-latest'],
   ] as const) {
-    const built = await createModel({
+    const built = await createModel(en, {
       provider,
       model,
       effort: 'max',
@@ -236,7 +243,7 @@ test('createModel builds native DeepSeek and Mistral with no effort knob', async
 });
 
 test('createModel builds native OpenAI and maps effort to reasoningEffort', async () => {
-  const built = await createModel({
+  const built = await createModel(en, {
     provider: 'openai',
     model: 'gpt-5.1',
     effort: 'high',
@@ -257,7 +264,7 @@ test('mapEffortToOpenAI collapses the extra-high tiers onto OpenAI-supported hig
 });
 
 test('createModel builds native Gemini with a thinkingLevel on a Gemini 3 model', async () => {
-  const built = await createModel({
+  const built = await createModel(en, {
     provider: 'google',
     model: 'gemini-3-pro-preview',
     effort: 'high',
@@ -274,7 +281,7 @@ test('createModel omits thinkingLevel for a Gemini model that does not support i
   // gemini-2.5 uses a numeric thinkingBudget, not thinkingLevel - sending the
   // level would 400, so the factory sends no google providerOptions and lets
   // the model run at its default thinking.
-  const built = await createModel({
+  const built = await createModel(en, {
     provider: 'google',
     model: 'gemini-2.5-pro',
     effort: 'high',
@@ -316,7 +323,7 @@ test('geminiSupportsThinkingLevel flags only the Gemini 3 line', () => {
 });
 
 test('createModel builds native Grok with a reasoningEffort on grok-3-mini', async () => {
-  const built = await createModel({
+  const built = await createModel(en, {
     provider: 'xai',
     model: 'grok-3-mini',
     effort: 'high',
@@ -330,7 +337,7 @@ test('createModel builds native Grok with a reasoningEffort on grok-3-mini', asy
 test('createModel omits reasoningEffort for a Grok model that does not support it', async () => {
   // grok-4 reasons always-on and rejects reasoning_effort, so the factory sends
   // no xai providerOptions.
-  const built = await createModel({
+  const built = await createModel(en, {
     provider: 'xai',
     model: 'grok-4',
     effort: 'high',
@@ -368,7 +375,7 @@ test('xaiSupportsReasoningEffort flags only the grok-3-mini line', () => {
 
 test('createModel still rejects a provider it does not build', async () => {
   await assert.rejects(
-    () => createModel({ provider: 'cohere', model: 'command-r', baseURL: '' }),
+    () => createModel(en, { provider: 'cohere', model: 'command-r', baseURL: '' }),
     (err: unknown) => {
       assert.ok(err instanceof ProviderNotAvailableError);
       assert.equal((err as ProviderNotAvailableError).provider, 'cohere');
@@ -486,12 +493,12 @@ test('evaluateAiReadiness (Anthropic): the Claude Code terminal turns the built-
   // Never ready, whatever key exists: in this mode our assistant makes no model
   // call at all.
   for (const hasKey of [false, true]) {
-    const r = evaluateAiReadiness({ ...base, billing: 'claude-code', hasKey });
+    const r = evaluateAiReadiness(en, { ...base, billing: 'claude-code', hasKey });
     assert.equal(r.ready, false);
     assert.equal(r.code, 'agent-cli');
     assert.match(r.reason, /Claude Code/);
   }
-  assert.match(readinessSettingsMessage('agent-cli'), /coding agent runs in the terminal/);
+  assert.match(readinessSettingsMessage(en, 'agent-cli'), /coding agent runs in the terminal/);
   assert.equal(isAiBilling('claude-code'), true);
   assert.equal(isAiBilling('codex'), true);
   assert.equal(isAiBilling('grok-build'), true);
@@ -523,7 +530,7 @@ test('effectiveBilling: as stored, key when unset or unknown; a terminal only wi
 
 test('Vibe billing: the Mistral provider runs Mistral Vibe in the terminal, its API key untouched', () => {
   for (const hasKey of [false, true]) {
-    const r = evaluateAiReadiness({
+    const r = evaluateAiReadiness(en, {
       provider: 'mistral',
       billing: 'vibe',
       model: '',
@@ -534,7 +541,7 @@ test('Vibe billing: the Mistral provider runs Mistral Vibe in the terminal, its 
     assert.equal(r.code, 'agent-cli');
     assert.match(r.reason, /\*\*Mistral Vibe\*\* in its terminal/);
   }
-  const keyed = evaluateAiReadiness({
+  const keyed = evaluateAiReadiness(en, {
     provider: 'mistral',
     billing: 'key',
     model: 'mistral-large-latest',
@@ -546,7 +553,7 @@ test('Vibe billing: the Mistral provider runs Mistral Vibe in the terminal, its 
 
 test('Antigravity billing: the Google provider runs Antigravity in the terminal, other providers ignore it', () => {
   for (const hasKey of [false, true]) {
-    const r = evaluateAiReadiness({
+    const r = evaluateAiReadiness(en, {
       provider: 'google',
       billing: 'antigravity',
       model: '',
@@ -558,7 +565,7 @@ test('Antigravity billing: the Google provider runs Antigravity in the terminal,
     assert.match(r.reason, /\*\*Antigravity\*\* in its terminal/);
   }
   // The Gemini API key is untouched by it.
-  const keyed = evaluateAiReadiness({
+  const keyed = evaluateAiReadiness(en, {
     provider: 'google',
     billing: 'key',
     model: 'gemini-2.5-pro',
@@ -566,7 +573,7 @@ test('Antigravity billing: the Google provider runs Antigravity in the terminal,
     endpoint: resolveEndpoint('google'),
   });
   assert.equal(keyed.ready, true);
-  const elsewhere = evaluateAiReadiness({
+  const elsewhere = evaluateAiReadiness(en, {
     provider: 'openai',
     billing: effectiveBilling('antigravity', 'openai'),
     model: 'gpt-5',
@@ -578,7 +585,7 @@ test('Antigravity billing: the Google provider runs Antigravity in the terminal,
 
 test('Grok Build billing: the xAI provider runs Grok Build in the terminal, other providers ignore it', () => {
   for (const hasKey of [false, true]) {
-    const r = evaluateAiReadiness({
+    const r = evaluateAiReadiness(en, {
       provider: 'xai',
       billing: 'grok-build',
       model: '',
@@ -589,7 +596,7 @@ test('Grok Build billing: the xAI provider runs Grok Build in the terminal, othe
     assert.equal(r.code, 'agent-cli');
     assert.match(r.reason, /Grok Build/);
   }
-  const keyed = evaluateAiReadiness({
+  const keyed = evaluateAiReadiness(en, {
     provider: 'xai',
     billing: 'key',
     model: 'grok-4',
@@ -601,12 +608,12 @@ test('Grok Build billing: the xAI provider runs Grok Build in the terminal, othe
 
 test('evaluateAiReadiness (Anthropic): key billing needs a saved key', () => {
   const base = { provider: 'anthropic', model: 'claude-opus-5', endpoint: null };
-  assert.equal(evaluateAiReadiness({ ...base, billing: 'key', hasKey: false }).ready, false);
+  assert.equal(evaluateAiReadiness(en, { ...base, billing: 'key', hasKey: false }).ready, false);
   assert.match(
-    evaluateAiReadiness({ ...base, billing: 'key', hasKey: false }).reason,
+    evaluateAiReadiness(en, { ...base, billing: 'key', hasKey: false }).reason,
     /No API key saved/i,
   );
-  assert.deepEqual(evaluateAiReadiness({ ...base, billing: 'key', hasKey: true }), {
+  assert.deepEqual(evaluateAiReadiness(en, { ...base, billing: 'key', hasKey: true }), {
     ready: true,
     reason: '',
     code: 'ok',
@@ -617,7 +624,7 @@ test('evaluateAiReadiness (openai-compatible): endpoint, then key-if-required, t
   // No endpoint yet: the custom provider needs a base URL; any other unbuilt
   // provider is "not available".
   assert.match(
-    evaluateAiReadiness({
+    evaluateAiReadiness(en, {
       provider: 'openai-compatible',
       billing: 'key',
       model: 'x',
@@ -627,7 +634,7 @@ test('evaluateAiReadiness (openai-compatible): endpoint, then key-if-required, t
     /No server URL set/i,
   );
   assert.match(
-    evaluateAiReadiness({
+    evaluateAiReadiness(en, {
       provider: 'mistral',
       billing: 'key',
       model: 'x',
@@ -641,7 +648,7 @@ test('evaluateAiReadiness (openai-compatible): endpoint, then key-if-required, t
   // key + model -> ready.
   const cloud = { baseURL: 'https://ollama.com/v1', keyRequired: true };
   assert.match(
-    evaluateAiReadiness({
+    evaluateAiReadiness(en, {
       provider: 'ollama-cloud',
       billing: 'key',
       model: 'gpt-oss',
@@ -651,7 +658,7 @@ test('evaluateAiReadiness (openai-compatible): endpoint, then key-if-required, t
     /add an API key for this provider/i,
   );
   assert.deepEqual(
-    evaluateAiReadiness({
+    evaluateAiReadiness(en, {
       provider: 'ollama-cloud',
       billing: 'key',
       model: 'gpt-oss',
@@ -665,7 +672,7 @@ test('evaluateAiReadiness (openai-compatible): endpoint, then key-if-required, t
   // before.
   const local = { baseURL: 'http://localhost:11434/v1', keyRequired: false };
   assert.match(
-    evaluateAiReadiness({
+    evaluateAiReadiness(en, {
       provider: 'ollama',
       billing: 'key',
       model: '',
@@ -675,7 +682,7 @@ test('evaluateAiReadiness (openai-compatible): endpoint, then key-if-required, t
     /No model selected/i,
   );
   assert.deepEqual(
-    evaluateAiReadiness({
+    evaluateAiReadiness(en, {
       provider: 'ollama',
       billing: 'key',
       model: 'llama3',
@@ -690,7 +697,7 @@ test('evaluateAiReadiness tags each not-ready state with a machine code', () => 
   const cloud = { baseURL: 'https://ollama.com/v1', keyRequired: true };
   const base = { billing: 'key' } as const;
   assert.equal(
-    evaluateAiReadiness({
+    evaluateAiReadiness(en, {
       ...base,
       provider: 'anthropic',
       model: 'x',
@@ -700,7 +707,7 @@ test('evaluateAiReadiness tags each not-ready state with a machine code', () => 
     'no-key',
   );
   assert.equal(
-    evaluateAiReadiness({
+    evaluateAiReadiness(en, {
       ...base,
       provider: 'openai-compatible',
       model: 'x',
@@ -710,18 +717,33 @@ test('evaluateAiReadiness tags each not-ready state with a machine code', () => 
     'no-url',
   );
   assert.equal(
-    evaluateAiReadiness({ ...base, provider: 'mistral', model: 'x', hasKey: false, endpoint: null })
-      .code,
+    evaluateAiReadiness(en, {
+      ...base,
+      provider: 'mistral',
+      model: 'x',
+      hasKey: false,
+      endpoint: null,
+    }).code,
     'provider-unavailable',
   );
   assert.equal(
-    evaluateAiReadiness({ ...base, provider: 'openai', model: 'x', hasKey: false, endpoint: cloud })
-      .code,
+    evaluateAiReadiness(en, {
+      ...base,
+      provider: 'openai',
+      model: 'x',
+      hasKey: false,
+      endpoint: cloud,
+    }).code,
     'no-key',
   );
   assert.equal(
-    evaluateAiReadiness({ ...base, provider: 'ollama', model: '', hasKey: true, endpoint: cloud })
-      .code,
+    evaluateAiReadiness(en, {
+      ...base,
+      provider: 'ollama',
+      model: '',
+      hasKey: true,
+      endpoint: cloud,
+    }).code,
     'no-model',
   );
 });
@@ -730,13 +752,13 @@ test('readinessSettingsMessage phrases each code for the Settings > AI page (no 
   // The whole point: shown INSIDE Settings > AI, so it must not tell the user
   // to open Settings > AI.
   for (const code of ['no-key', 'no-model', 'no-url', 'provider-unavailable'] as const) {
-    const msg = readinessSettingsMessage(code);
+    const msg = readinessSettingsMessage(en, code);
     assert.ok(msg.length > 0, `${code} has a message`);
     assert.doesNotMatch(msg, /open .*settings/i, `${code} does not say "open Settings"`);
   }
-  assert.equal(readinessSettingsMessage('ok'), '', 'ready -> no message');
-  assert.match(readinessSettingsMessage('no-key'), /key/i);
-  assert.match(readinessSettingsMessage('no-model'), /model/i);
+  assert.equal(readinessSettingsMessage(en, 'ok'), '', 'ready -> no message');
+  assert.match(readinessSettingsMessage(en, 'no-key'), /key/i);
+  assert.match(readinessSettingsMessage(en, 'no-model'), /model/i);
 });
 
 test('isProviderId accepts only the providers createModel builds', () => {
@@ -996,7 +1018,7 @@ test('Codex billing: the OpenAI provider runs Codex in the terminal, other provi
   // With OpenAI: never ready, whatever key exists - our assistant makes no
   // model call in this mode.
   for (const hasKey of [false, true]) {
-    const r = evaluateAiReadiness({
+    const r = evaluateAiReadiness(en, {
       provider: 'openai',
       billing: 'codex',
       model: '',
@@ -1008,7 +1030,7 @@ test('Codex billing: the OpenAI provider runs Codex in the terminal, other provi
     assert.match(r.reason, /Codex/);
   }
   // OpenAI with key billing: the normal key + model checks.
-  const keyed = evaluateAiReadiness({
+  const keyed = evaluateAiReadiness(en, {
     provider: 'openai',
     billing: 'key',
     model: 'gpt-x',
@@ -1083,6 +1105,7 @@ test('probeModel: a model that never answers fails after the time limit, with a 
     });
   const started = Date.now();
   const res = await probeModel(
+    en,
     {
       provider: 'google',
       model: GEMINI_DEFAULT_MODEL,
@@ -1101,10 +1124,11 @@ test('probeErrorText: a refused key and a timeout read as actions; anything else
   const timeout = Object.assign(new Error('The operation was aborted due to timeout'), {
     name: 'TimeoutError',
   });
-  assert.match(probeErrorText(timeout, 60_000), /did not answer within 60 seconds/);
+  assert.match(probeErrorText(en, timeout, 60_000), /did not answer within 60 seconds/);
   // The AI SDK's RetryError keeps the real error in lastError.
   assert.match(
     probeErrorText(
+      en,
       { name: 'AI_RetryError', message: 'Failed after 3 attempts', lastError: timeout },
       60_000,
     ),
@@ -1112,16 +1136,16 @@ test('probeErrorText: a refused key and a timeout read as actions; anything else
   );
   const unauthorized = Object.assign(new Error('invalid x-api-key'), { statusCode: 401 });
   assert.match(
-    probeErrorText(unauthorized, 60_000),
+    probeErrorText(en, unauthorized, 60_000),
     /^The AI service refused this key\..*\(invalid x-api-key\)$/,
   );
   // Google answers a bad key with a 400 and its own words.
   const googleBadKey = Object.assign(new Error('API key not valid. Please pass a valid API key.'), {
     statusCode: 400,
   });
-  assert.match(probeErrorText(googleBadKey, 60_000), /refused this key/);
+  assert.match(probeErrorText(en, googleBadKey, 60_000), /refused this key/);
   assert.equal(
-    probeErrorText(new Error('You exceeded your current quota'), 60_000),
+    probeErrorText(en, new Error('You exceeded your current quota'), 60_000),
     'You exceeded your current quota',
   );
 });
@@ -1218,18 +1242,40 @@ test('newestClaudeOfFamily: the first id of the family in a newest-first list', 
 test('unknownModelText: a 404 about the model reads as a sentence; other errors are left alone', () => {
   const notFound = Object.assign(new Error('model: opus'), { statusCode: 404 });
   assert.equal(
-    unknownModelText(notFound),
+    unknownModelText(en, notFound),
     'The AI service does not know the model "opus". Pick another model in Settings > AI. (model: opus)',
   );
   // Wrapped (the AI SDK's RetryError keeps the real error in lastError).
   assert.match(
-    unknownModelText(Object.assign(new Error('retry'), { lastError: notFound })) ?? '',
+    unknownModelText(en, Object.assign(new Error('retry'), { lastError: notFound })) ?? '',
     /does not know the model "opus"/,
   );
   assert.equal(
-    unknownModelText(Object.assign(new Error('model: opus'), { statusCode: 400 })),
+    unknownModelText(en, Object.assign(new Error('model: opus'), { statusCode: 400 })),
     null,
   );
-  assert.equal(unknownModelText(Object.assign(new Error('not found'), { statusCode: 404 })), null);
-  assert.match(probeErrorText(notFound, 60_000), /does not know the model "opus"/);
+  assert.equal(
+    unknownModelText(en, Object.assign(new Error('not found'), { statusCode: 404 })),
+    null,
+  );
+  assert.match(probeErrorText(en, notFound, 60_000), /does not know the model "opus"/);
+});
+
+test('the readiness reasons and the probe texts follow the language (the chat bolds the Settings path)', () => {
+  const ja = translator('ja');
+  const r = evaluateAiReadiness(ja, {
+    provider: 'anthropic',
+    billing: 'key',
+    model: 'claude-opus-5',
+    hasKey: false,
+    endpoint: null,
+  });
+  assert.match(r.reason, /\*\*設定\*\* > \*\*AI\*\*/);
+  assert.match(aiProRequiredReason(translator('fr')), /\*\*Paramètres\*\* > \*\*IA\*\*/);
+  assert.match(readinessSettingsMessage(translator('es'), 'no-model'), /“Modelo”/);
+  const notFound = Object.assign(new Error('model: opus'), { statusCode: 404 });
+  assert.equal(
+    unknownModelText(translator('de'), notFound),
+    'Der KI-Dienst kennt das Modell „opus“ nicht. Wähle unter Einstellungen > KI ein anderes Modell. (model: opus)',
+  );
 });

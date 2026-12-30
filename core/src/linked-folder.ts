@@ -37,6 +37,7 @@ import { DATA_DUMP_META_FILE } from './data-dump';
 import { errorText } from './error-text';
 import { pruneEmptyParents } from './tree-copy';
 import type { ContextServer } from './context-server';
+import type { Translate } from './i18n';
 
 /**
  * Version-control METADATA the Core never writes, deletes or reads in a linked
@@ -430,10 +431,18 @@ const SAFE_MODES = new Set(['100644', '100755']);
 /**
  * Resolve a tracked path inside the folder, refusing anything that escapes it.
  */
-function insideAbs(root: string, rel: string): string {
+function insideAbs(context: Translate, root: string, rel: string): string {
   const abs = path.resolve(root, rel);
   if (abs === root || !abs.startsWith(root + path.sep)) {
-    throw new Error(`refusing "${rel}": the path escapes the linked folder`);
+    throw new Error(
+      context.t(
+        `refusing "${rel}": the path escapes the linked folder`,
+        `refus de « ${rel} » : le chemin sort du dossier lié`,
+        `„${rel}“ abgelehnt: Der Pfad führt aus dem verknüpften Ordner heraus`,
+        `se rechaza “${rel}”: la ruta sale de la carpeta vinculada`,
+        `「${rel}」を拒否しました：パスがリンクされたフォルダーの外を指しています`,
+      ),
+    );
   }
   return abs;
 }
@@ -442,13 +451,20 @@ function insideAbs(root: string, rel: string): string {
  * Create `abs`'s parent dirs and make sure the real parent is still inside the
  * folder (a symlinked subfolder must not redirect a write outside it).
  */
-function ensureParentInside(root: string, realRoot: string, abs: string): void {
+function ensureParentInside(context: Translate, root: string, realRoot: string, abs: string): void {
   const parent = path.dirname(abs);
   fs.mkdirSync(parent, { recursive: true });
   const realParent = fs.realpathSync.native(parent);
   if (realParent !== realRoot && !realParent.startsWith(realRoot + path.sep)) {
+    const rel = path.relative(root, abs);
     throw new Error(
-      `refusing "${path.relative(root, abs)}": its folder leads outside the linked folder`,
+      context.t(
+        `refusing "${rel}": its folder leads outside the linked folder`,
+        `refus de « ${rel} » : son dossier mène hors du dossier lié`,
+        `„${rel}“ abgelehnt: Der übergeordnete Ordner führt aus dem verknüpften Ordner heraus`,
+        `se rechaza “${rel}”: su carpeta lleva fuera de la carpeta vinculada`,
+        `「${rel}」を拒否しました：そのフォルダーがリンクされたフォルダーの外につながっています`,
+      ),
     );
   }
 }
@@ -493,6 +509,7 @@ export type ExportResult =
  * had (the app changed it back).
  */
 export async function exportToFolder(opts: {
+  context: Translate;
   repo: RepoRef;
   fromOid: string | null;
   toOid: string;
@@ -502,9 +519,19 @@ export async function exportToFolder(opts: {
   caseInsensitive?: boolean;
   importedOids?: readonly string[];
 }): Promise<ExportResult> {
-  const { repo, fromOid, toOid, force = false, full = false, caseInsensitive = false } = opts;
+  const { context, repo, fromOid, toOid } = opts;
+  const { force = false, full = false, caseInsensitive = false } = opts;
   const root = path.resolve(opts.folder);
-  if (!fs.statSync(root).isDirectory()) throw new Error('the linked folder is not a folder');
+  if (!fs.statSync(root).isDirectory())
+    throw new Error(
+      context.t(
+        'the linked folder is not a folder',
+        "le dossier lié n'est pas un dossier",
+        'der verknüpfte Ordner ist kein Ordner',
+        'la carpeta vinculada no es una carpeta',
+        'リンクされたフォルダーがフォルダーではありません',
+      ),
+    );
   const realRoot = fs.realpathSync.native(root);
   const next = await treeFiles(repo, toOid);
   const prev = fromOid ? await treeFiles(repo, fromOid) : new Map<string, TreeFile>();
@@ -549,7 +576,7 @@ export async function exportToFolder(opts: {
     // Incremental: not changed since the last export, nor since an import.
     const unchanged = known.every((tree) => sameIn(tree, rel, file));
     if (unchanged && !full && !renamedFrom) continue;
-    const abs = insideAbs(root, rel);
+    const abs = insideAbs(context, root, rel);
     const content = await readBlob(repo, file.oid);
     const current = readOrNull(abs);
     // Already the new content (an import being applied back, or a re-run) -
@@ -577,7 +604,7 @@ export async function exportToFolder(opts: {
       continue;
     if (nextLower.has(rel.toLowerCase())) continue; // renamed only by case: moved by its write
 
-    const abs = insideAbs(root, rel);
+    const abs = insideAbs(context, root, rel);
     const current = readOrNull(abs);
     if (current === null) continue; // already gone
     if (!(await knownInFolder(repo, known, rel, current))) conflicts.push(rel);
@@ -601,10 +628,19 @@ export async function exportToFolder(opts: {
     const mate = caseInsensitive && w.current !== null ? caseMateOnDisk(root, w.rel) : null;
     if (mate) {
       try {
-        fs.renameSync(insideAbs(root, mate), w.abs);
+        fs.renameSync(insideAbs(context, root, mate), w.abs);
       } catch (err) {
-        const why = errorText(err);
-        throw new Error(`could not rename "${mate}" in the linked folder: ${why}`, { cause: err });
+        const why = errorText(err, context);
+        throw new Error(
+          context.t(
+            `could not rename "${mate}" in the linked folder: ${why}`,
+            `impossible de renommer « ${mate} » dans le dossier lié : ${why}`,
+            `„${mate}“ konnte im verknüpften Ordner nicht umbenannt werden: ${why}`,
+            `no se pudo cambiar el nombre de “${mate}” en la carpeta vinculada: ${why}`,
+            `リンクされたフォルダー内の「${mate}」の名前を変更できませんでした：${why}`,
+          ),
+          { cause: err },
+        );
       }
       if (sameContent(w.current!, w.content)) {
         applyMode(w.abs, w.file.mode);
@@ -620,11 +656,20 @@ export async function exportToFolder(opts: {
       continue;
     }
     try {
-      ensureParentInside(root, realRoot, w.abs);
+      ensureParentInside(context, root, realRoot, w.abs);
       fs.writeFileSync(w.abs, w.content);
     } catch (err) {
-      const why = errorText(err);
-      throw new Error(`could not write "${w.rel}" in the linked folder: ${why}`, { cause: err });
+      const why = errorText(err, context);
+      throw new Error(
+        context.t(
+          `could not write "${w.rel}" in the linked folder: ${why}`,
+          `impossible d'écrire « ${w.rel} » dans le dossier lié : ${why}`,
+          `„${w.rel}“ konnte nicht in den verknüpften Ordner geschrieben werden: ${why}`,
+          `no se pudo escribir “${w.rel}” en la carpeta vinculada: ${why}`,
+          `リンクされたフォルダーに「${w.rel}」を書き込めませんでした：${why}`,
+        ),
+        { cause: err },
+      );
     }
     applyMode(w.abs, w.file.mode);
     written.push(w.rel);
@@ -637,8 +682,17 @@ export async function exportToFolder(opts: {
     try {
       fs.rmSync(d.abs, { force: true });
     } catch (err) {
-      const why = errorText(err);
-      throw new Error(`could not delete "${d.rel}" in the linked folder: ${why}`, { cause: err });
+      const why = errorText(err, context);
+      throw new Error(
+        context.t(
+          `could not delete "${d.rel}" in the linked folder: ${why}`,
+          `impossible de supprimer « ${d.rel} » dans le dossier lié : ${why}`,
+          `„${d.rel}“ konnte im verknüpften Ordner nicht gelöscht werden: ${why}`,
+          `no se pudo eliminar “${d.rel}” en la carpeta vinculada: ${why}`,
+          `リンクされたフォルダー内の「${d.rel}」を削除できませんでした：${why}`,
+        ),
+        { cause: err },
+      );
     }
     pruneEmptyParents(root, d.abs);
     deleted.push(d.rel);
@@ -949,13 +1003,23 @@ export function commitMessageFromTitles(context: ContextServer, titles: string[]
   const lines = [...counts].map(([t, n]) => (n > 1 ? `${t} (×${n})` : t));
   const MAX = 30;
   const shown = lines.slice(-MAX);
-  const head = context.t(`${clean.length} changes`, `${clean.length} modifications`);
+  const older = lines.length - MAX;
+  const head = context.t(
+    `${clean.length} changes`,
+    `${clean.length} modifications`,
+    `${clean.length} Änderungen`,
+    `${clean.length} cambios`,
+    `${clean.length}件の変更`,
+  );
   const more =
-    lines.length > MAX
+    older > 0
       ? [
           context.t(
-            `- (and ${lines.length - MAX} older)`,
-            `- (et ${lines.length - MAX} plus anciennes)`,
+            `- (and ${older} older)`,
+            `- (et ${older} plus anciennes)`,
+            `- (und ${older} ältere)`,
+            `- (y ${older} más antiguos)`,
+            `- （ほかに古い変更${older}件）`,
           ),
         ]
       : [];
@@ -973,9 +1037,34 @@ export function commitMessageFromTitles(context: ContextServer, titles: string[]
 export function commitMessageFromFiles(context: ContextServer, paths: readonly string[]): string {
   const code = paths.filter((p) => !isDataDumpPath(p));
   const data = code.length < paths.length;
-  if (code.length === 0) return data ? context.t('Update the data', 'Mise à jour des données') : '';
+  if (code.length === 0)
+    return data
+      ? context.t(
+          'Update the data',
+          'Mise à jour des données',
+          'Daten aktualisieren',
+          'Actualizar los datos',
+          'データを更新',
+        )
+      : '';
   const what =
-    code.length === 1 ? code[0] : context.t(`${code.length} files`, `${code.length} fichiers`);
-  const andData = data ? context.t(' and the data', ' et des données') : '';
-  return context.t(`Update ${what}${andData}`, `Mise à jour de ${what}${andData}`);
+    code.length === 1
+      ? code[0]
+      : context.t(
+          `${code.length} files`,
+          `${code.length} fichiers`,
+          `${code.length} Dateien`,
+          `${code.length} archivos`,
+          `${code.length}件のファイル`,
+        );
+  const andData = data
+    ? context.t(' and the data', ' et des données', ' und die Daten', ' y los datos', 'とデータ')
+    : '';
+  return context.t(
+    `Update ${what}${andData}`,
+    `Mise à jour de ${what}${andData}`,
+    `${what}${andData} aktualisieren`,
+    `Actualizar ${what}${andData}`,
+    `${what}${andData}を更新`,
+  );
 }

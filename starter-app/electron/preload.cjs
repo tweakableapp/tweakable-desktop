@@ -119,10 +119,10 @@ contextBridge.exposeInMainWorld('tweakable', {
   // About: what the app can say about itself (manifest + its own runtime
   // versions).
   info: () => ipcRenderer.invoke('app:info'),
-  // The app's language ('en' | 'fr'), for the native strings the main process
-  // draws (tray menu, application menu, recovery dialog). Call it at load and
-  // whenever the language changes.
-  setLang: (lang) => ipcRenderer.send('app:lang', lang === 'fr' ? 'fr' : 'en'),
+  // The app's language ('en', 'fr', 'de', 'es', 'ja'), for the native strings
+  // the main process draws (tray menu, application menu, recovery dialog). Call
+  // it at load and whenever the language changes.
+  setLang: (lang) => ipcRenderer.send('app:lang', String(lang)),
   // Open an http(s) page in the user's browser (never inside the app window):
   // resolves to false if it could not be.
   openUrl: (url) => ipcRenderer.invoke('shell:open-url', url),

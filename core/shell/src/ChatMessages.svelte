@@ -45,7 +45,7 @@
   import { getAssistantContext } from './context.svelte';
   import { GLYPH_PATH, gitLogo } from './icons.svelte';
   import {
-    appliedEventText,
+    appEventText,
     conversationToText,
     displayError,
     isToolPart,
@@ -166,7 +166,13 @@
   const copiedToasts = createToaster();
 
   function copyConversation() {
-    void copyToClipboard(conversationToText(context, chat.messages, techLevel), context.t('Conversation copied', 'Conversation copiée'));
+    void copyToClipboard(conversationToText(context, chat.messages, techLevel), context.t(
+      'Conversation copied',
+      'Conversation copiée',
+      'Unterhaltung kopiert',
+      'Conversación copiada',
+      '会話をコピーしました',
+    ));
   }
 
   /**
@@ -178,7 +184,7 @@
     if (lastExchangeStart < 0) return closeConvMenu();
     void copyToClipboard(
       conversationToText(context, chat.messages.slice(lastExchangeStart), techLevel),
-      context.t('Last exchange copied', 'Dernier échange copié'),
+      context.t('Last exchange copied', 'Dernier échange copié', 'Letzter Austausch kopiert', 'Último intercambio copiado', '最後のやり取りをコピーしました'),
     );
   }
 
@@ -412,10 +418,10 @@
         <circle cx="12" cy="7" r="5" fill="currentColor" />
         <path d="M2.5 23a9.5 9.5 0 0 1 19 0z" fill="currentColor" />
       </svg>
-      {context.t('You', 'Vous')}
+      {context.t('You', 'Vous', 'Du', 'Tú', 'あなた')}
     {:else}
       {@render tweakableGlyph('a-role-icon')}
-      {context.t('Assistant', 'Assistant')}
+      {context.t('Assistant', 'Assistant', 'Assistent', 'Asistente', 'アシスタント')}
     {/if}
   </span>
 {/snippet}
@@ -431,12 +437,15 @@
       {context.t(
         'Ask the assistant to help reshape this app. The panel stays open while the app restarts.',
         "Demandez à l'assistant de vous aider à remodeler cette application. Le panneau reste ouvert pendant le redémarrage de l'application.",
+        'Bitte den Assistenten um Hilfe beim Umgestalten dieser App. Der Bereich bleibt offen, während die App neu startet.',
+        'Pide al asistente que te ayude a transformar esta app. El panel sigue abierto mientras la app se reinicia.',
+        'このアプリの作り変えをアシスタントに手伝ってもらいましょう。アプリが再起動しても、パネルは開いたままです。',
       )}
     </p>
   {/if}
   {#each chat.messages as message (message.id)}
-    {@const eventMeta = message.metadata as AppEventMeta | undefined}
-    {@const appEvent = eventMeta?.appEvent}
+    {@const eventMeta = (message.metadata ?? {}) as AppEventMeta}
+    {@const appEvent = eventMeta.appEvent}
     {#if appEvent}
       <!-- Apply/Discard/Restore/Stopped notice: an in-conversation log entry
            (the assistant reads it next turn) rendered as a neutral centered
@@ -453,19 +462,7 @@
             <path d="M20 6 9 17l-5-5" />
           {/if}
         </svg>
-        <span>
-          {#if appEvent === 'discarded'}
-            {context.t('You discarded the pending changes', 'Vous avez annulé les changements en attente')}
-          {:else if appEvent === 'restored'}
-            {context.t('You restored an earlier version', 'Vous avez restauré une version antérieure')}{eventMeta?.title
-              ? `: ${eventMeta.title}`
-              : ''}
-          {:else if appEvent === 'stopped'}
-            {context.t('You stopped the assistant', "Vous avez arrêté l'assistant")}
-          {:else}
-            {appliedEventText(context, eventMeta?.restarted)}
-          {/if}
-        </span>
+        <span>{appEventText(context, eventMeta)}</span>
       </div>
     {:else}
       <div class="a-msg a-msg-{message.role}">
@@ -485,10 +482,10 @@
           <button
             type="button"
             class="a-msg-file a-msg-image-chip"
-            title={context.t('Click to preview', 'Cliquer pour prévisualiser')}
+            title={context.t('Click to preview', 'Cliquer pour prévisualiser', 'Klicken für Vorschau', 'Haz clic para previsualizar', 'クリックしてプレビュー')}
             onclick={() => openImagePreview(item.url, item.name)}>
             <img class="a-msg-thumb" src={item.url} alt="" />
-            <span class="a-file-name">{item.name || context.t('image', 'image')}</span>
+            <span class="a-file-name">{item.name || context.t('image', 'image', 'Bild', 'imagen', '画像')}</span>
           </button>
         {:else if item.kind === 'file'}
           <div class="a-msg-file" title={item.name}>
@@ -551,7 +548,7 @@
         <div
           class="a-tool"
           role="status"
-          aria-label={context.t('Assistant is thinking', "L'assistant réfléchit")}>
+          aria-label={context.t('Assistant is thinking', "L'assistant réfléchit", 'Assistent denkt nach', 'El asistente está pensando', 'アシスタントが考えています')}>
           <!-- The Tweakable assistant mark (same glyph as the titlebar), slowly
                pulsing, instead of a spinning glyph - a calmer, on-brand "the
                assistant is working" sign. currentColor comes from .a-tool-icon
@@ -562,10 +559,13 @@
               {context.t(
                 `Usage limit reached, the AI service asks to wait - continuing in ${rateWaitSeconds}s`,
                 `Limite d'utilisation atteinte, le service d'IA demande d'attendre - reprise dans ${rateWaitSeconds} s`,
+                `Nutzungslimit erreicht, der KI-Dienst bittet um Geduld - weiter in ${rateWaitSeconds} s`,
+                `Se alcanzó el límite de uso, el servicio de IA pide esperar - se reanuda en ${rateWaitSeconds}s`,
+                `使用量の上限に達しました。AIサービスから待機を求められています：${rateWaitSeconds}秒後に続行します`,
               )}
             </span>
           {:else}
-            <span class="a-tool-label">{context.t('Thinking…', 'Réflexion…')}</span>
+            <span class="a-tool-label">{context.t('Thinking…', 'Réflexion…', 'Denkt nach…', 'Pensando…', '考えています…')}</span>
           {/if}
         </div>
       </div>
@@ -587,7 +587,7 @@
             stroke-linecap="round"
             stroke-linejoin="round" />
         </svg>
-        {context.t('Done', 'Terminé')}
+        {context.t('Done', 'Terminé', 'Fertig', 'Listo', '完了')}
       </span>
     </div>
   {/if}
@@ -603,22 +603,25 @@
     <div class="a-check-row">
       {#if checkPill.state === 'offer'}
         <button class="a-check-link" type="button" onclick={onruncheck}>
-          {context.t('Run type check', 'Vérifier les types')}
+          {context.t('Run type check', 'Vérifier les types', 'Typprüfung ausführen', 'Comprobar tipos', '型チェックを実行')}
         </button>
       {:else if checkPill.state === 'running'}
         <span class="a-check-note" role="status">
           <span class="a-check-spin a-spin">↻</span>
-          {context.t('Checking types…', 'Vérification des types…')}
+          {context.t('Checking types…', 'Vérification des types…', 'Typen werden geprüft…', 'Comprobando tipos…', '型をチェックしています…')}
         </span>
       {:else if checkPill.state === 'ok'}
         <span class="a-check-note a-check-ok" role="status">
-          {context.t('Types OK', 'Types OK')}
+          {context.t('Types OK', 'Types OK', 'Typen OK', 'Tipos OK', '型チェックOK')}
         </span>
       {:else if checkPill.state === 'none'}
         <span class="a-check-note" role="status">
           {context.t(
             'Nothing to type-check (this app declares no check script).',
             'Rien à vérifier (cette application ne déclare pas de script de vérification).',
+            'Keine Typprüfung möglich (diese App definiert kein Check-Skript).',
+            'No hay nada que comprobar en los tipos (esta app no declara ningún script check).',
+            '型チェックするものはありません（このアプリはcheckスクリプトを宣言していません）。',
           )}
         </span>
       {:else if checkPill.state === 'error'}
@@ -626,6 +629,9 @@
           {context.t(
             'Could not run the type check - ask the assistant why.',
             'Impossible de lancer la vérification des types - demandez à l’assistant pourquoi.',
+            'Die Typprüfung konnte nicht ausgeführt werden - frag den Assistenten nach dem Grund.',
+            'No se pudo ejecutar la comprobación de tipos - pregunta al asistente por qué.',
+            '型チェックを実行できませんでした。理由をアシスタントに尋ねてください。',
           )}
         </span>
       {/if}
@@ -645,8 +651,11 @@
             ? context.t(
                 'Git: bring your folder’s changes into the app…',
                 'Git : apporter les changements de votre dossier dans l’application…',
+                'Git: Änderungen deines Ordners in die App holen…',
+                'Git: traer los cambios de tu carpeta a la app…',
+                'Git：フォルダーの変更をアプリに取り込む…',
               )
-            : context.t('Git: commit and push…', 'Git : valider et pousser…')}
+            : context.t('Git: commit and push…', 'Git : valider et pousser…', 'Git: committen und pushen…', 'Git: hacer commit y push…', 'Git：コミットしてプッシュ…')}
         </button>
       {:else}
         <span class="a-check-note a-check-ok" role="status">{gitOffer.text}</span>
@@ -660,18 +669,24 @@
          wrapped error the core could not unpack) reaching the user.
          Non-technical level: a raw provider/API error is folded under a plain
          sentence; our own guidance (it points at **Settings**) is already
-         written for the user, so it shows as is. -->
+         written for the user, so it shows as is. It names the section in the
+         assistant's language (**Paramètres**, **設定**), so the test does too.
+    -->
     {@const errText = displayError(context, chat.error)}
-    {#if techLevel === 'beginner' && !errText.includes('**Settings**')}
+    {@const settingsMark = `**${context.t('Settings', 'Paramètres', 'Einstellungen', 'Ajustes', '設定')}**`}
+    {#if techLevel === 'beginner' && !errText.includes(settingsMark)}
       <div class="a-error a-error-plain">
         <p>
           {context.t(
             'Something went wrong while the assistant was working. Please try again in a moment.',
             "Un problème est survenu pendant que l'assistant travaillait. Veuillez réessayer dans un instant.",
+            'Während der Assistent arbeitete, ist etwas schiefgelaufen. Versuche es gleich noch einmal.',
+            'Algo salió mal mientras el asistente trabajaba. Vuelve a intentarlo en un momento.',
+            'アシスタントの作業中に問題が発生しました。しばらくしてからもう一度お試しください。',
           )}
         </p>
         <details>
-          <summary>{context.t('Details', 'Détails')}</summary>
+          <summary>{context.t('Details', 'Détails', 'Details', 'Detalles', '詳細')}</summary>
           <p>{@html renderMarkdown(errText)}</p>
         </details>
       </div>
@@ -697,7 +712,7 @@
         <rect x="9" y="9" width="13" height="13" rx="2" />
         <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
       </svg>
-      <span>{context.t('Copy conversation', 'Copier la conversation')}</span>
+      <span>{context.t('Copy conversation', 'Copier la conversation', 'Unterhaltung kopieren', 'Copiar conversación', '会話をコピー')}</span>
     </button>
     {#if lastExchangeStart >= 0}
       <button type="button" class="a-ctx-item" role="menuitem" onclick={copyLastExchange}>
@@ -711,7 +726,7 @@
           aria-hidden="true">
           <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
         </svg>
-        <span>{context.t('Copy last exchange only', 'Copier le dernier échange seulement')}</span>
+        <span>{context.t('Copy last exchange only', 'Copier le dernier échange seulement', 'Nur den letzten Austausch kopieren', 'Copiar solo el último intercambio', '最後のやり取りのみコピー')}</span>
       </button>
     {/if}
   </div>
@@ -725,7 +740,7 @@
   <button
     type="button"
     class="a-img-overlay"
-    aria-label={context.t('Close preview', 'Fermer la prévisualisation')}
+    aria-label={context.t('Close preview', 'Fermer la prévisualisation', 'Vorschau schließen', 'Cerrar vista previa', 'プレビューを閉じる')}
     onclick={closeImagePreview}>
     <img class="a-img-overlay-img" src={imagePreview.url} alt={imagePreview.name} />
   </button>

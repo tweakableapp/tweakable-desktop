@@ -16,7 +16,8 @@
 // the caller's limits. Strict on purpose: an archive packed another way is
 // refused, not guessed at.
 //
-// Electron-free.
+// Electron-free and pure of settings: a refusal's text is worded by the
+// caller's `Translate` (the install card shows it).
 //==============================================================================
 
 import fs from 'node:fs';
@@ -24,6 +25,8 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { megabytes, shownName } from './agent-download';
+import type { Translate } from './i18n';
 
 const EOCD_SIG = 0x06054b50;
 const CENTRAL_SIG = 0x02014b50;
@@ -73,6 +76,32 @@ export interface ZipMember {
 }
 
 /**
+ * "not a zip archive" (also vibe-install.ts's check of a download).
+ */
+export function notAZipArchive(tr: Translate): string {
+  return tr.t(
+    'not a zip archive',
+    'ce n’est pas une archive zip',
+    'kein ZIP-Archiv',
+    'no es un archivo zip',
+    'zipアーカイブではありません',
+  );
+}
+
+/**
+ * "a damaged central directory".
+ */
+function damagedDirectory(tr: Translate): string {
+  return tr.t(
+    'a damaged central directory',
+    'un répertoire central endommagé',
+    'ein beschädigtes zentrales Verzeichnis',
+    'un directorio central dañado',
+    '中央ディレクトリが破損しています',
+  );
+}
+
+/**
  * Whether a member name is safe to unpack below a folder (pure).
  */
 export function isSafeZipName(name: string): boolean {
@@ -85,13 +114,14 @@ export function isSafeZipName(name: string): boolean {
 /**
  * Read the central directory of the zip file `file`: its members, or a throw
  * saying why the archive is refused (not a zip, ZIP64, several disks, an
- * encrypted or unsupported member, an unsafe or repeated name).
+ * encrypted or unsupported member, an unsafe or repeated name), worded by
+ * `tr`.
  */
-export function readZipMembers(file: string, maxMembers: number): ZipMember[] {
+export function readZipMembers(file: string, maxMembers: number, tr: Translate): ZipMember[] {
   const fd = fs.openSync(file, 'r');
   try {
     const size = fs.fstatSync(fd).size;
-    if (size < EOCD_MIN) throw new Error('not a zip archive');
+    if (size < EOCD_MIN) throw new Error(notAZipArchive(tr));
     const tailLen = Math.min(size, EOCD_SEARCH);
     const tail = Buffer.alloc(tailLen);
     fs.readSync(fd, tail, 0, tailLen, size - tailLen);
@@ -105,7 +135,17 @@ export function readZipMembers(file: string, maxMembers: number): ZipMember[] {
         break;
       }
     }
-    if (at < 0) throw new Error('not a zip archive (no end record)');
+    if (at < 0) {
+      throw new Error(
+        tr.t(
+          'not a zip archive (no end record)',
+          'ce n’est pas une archive zip (pas d’enregistrement de fin)',
+          'kein ZIP-Archiv (kein Endeintrag)',
+          'no es un archivo zip (sin registro final)',
+          'zipアーカイブではありません（終端レコードがありません）',
+        ),
+      );
+    }
     const disk = tail.readUInt16LE(at + 4);
     const cdDisk = tail.readUInt16LE(at + 6);
     const countHere = tail.readUInt16LE(at + 8);
@@ -113,13 +153,49 @@ export function readZipMembers(file: string, maxMembers: number): ZipMember[] {
     const cdSize = tail.readUInt32LE(at + 12);
     const cdOffset = tail.readUInt32LE(at + 16);
     if (count === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
-      throw new Error('a ZIP64 archive (not supported)');
+      throw new Error(
+        tr.t(
+          'a ZIP64 archive (not supported)',
+          'une archive ZIP64 (non prise en charge)',
+          'ein ZIP64-Archiv (nicht unterstützt)',
+          'un archivo ZIP64 (no compatible)',
+          'ZIP64アーカイブです（非対応）',
+        ),
+      );
     }
     if (disk !== 0 || cdDisk !== 0 || countHere !== count) {
-      throw new Error('a zip archive on several disks');
+      throw new Error(
+        tr.t(
+          'a zip archive on several disks',
+          'une archive zip sur plusieurs disques',
+          'ein ZIP-Archiv auf mehreren Datenträgern',
+          'un archivo zip en varios discos',
+          '複数のディスクにまたがるzipアーカイブです',
+        ),
+      );
     }
-    if (count > maxMembers) throw new Error(`more than ${maxMembers} members`);
-    if (cdOffset + cdSize > size - tailLen + at) throw new Error('a damaged zip archive');
+    if (count > maxMembers) {
+      throw new Error(
+        tr.t(
+          `more than ${maxMembers} members`,
+          `plus de ${maxMembers} éléments`,
+          `mehr als ${maxMembers} Einträge`,
+          `más de ${maxMembers} elementos`,
+          `項目が${maxMembers}個を超えています`,
+        ),
+      );
+    }
+    if (cdOffset + cdSize > size - tailLen + at) {
+      throw new Error(
+        tr.t(
+          'a damaged zip archive',
+          'une archive zip endommagée',
+          'ein beschädigtes ZIP-Archiv',
+          'un archivo zip dañado',
+          '破損したzipアーカイブです',
+        ),
+      );
+    }
     const cd = Buffer.alloc(cdSize);
     fs.readSync(fd, cd, 0, cdSize, cdOffset);
     const members: ZipMember[] = [];
@@ -127,7 +203,7 @@ export function readZipMembers(file: string, maxMembers: number): ZipMember[] {
     let p = 0;
     for (let n = 0; n < count; n++) {
       if (p + 46 > cd.length || cd.readUInt32LE(p) !== CENTRAL_SIG) {
-        throw new Error('a damaged central directory');
+        throw new Error(damagedDirectory(tr));
       }
       const madeBy = cd.readUInt8(p + 5);
       const flags = cd.readUInt16LE(p + 8);
@@ -143,10 +219,29 @@ export function readZipMembers(file: string, maxMembers: number): ZipMember[] {
       const offset = cd.readUInt32LE(p + 42);
       const name = cd.toString('utf8', p + 46, p + 46 + nameLen);
       p += 46 + nameLen + extraLen + commentLen;
-      if (p > cd.length) throw new Error('a damaged central directory');
-      if (flags & 0x1) throw new Error(`${JSON.stringify(name)} is encrypted`);
+      if (p > cd.length) throw new Error(damagedDirectory(tr));
+      const n = shownName(name);
+      if (flags & 0x1) {
+        throw new Error(
+          tr.t(
+            `"${n}" is encrypted`,
+            `« ${n} » est chiffré`,
+            `„${n}“ ist verschlüsselt`,
+            `“${n}” está cifrado`,
+            `「${n}」は暗号化されています`,
+          ),
+        );
+      }
       if (method !== 0 && method !== 8) {
-        throw new Error(`${JSON.stringify(name)} uses compression method ${method}`);
+        throw new Error(
+          tr.t(
+            `"${n}" uses compression method ${method}`,
+            `« ${n} » utilise la méthode de compression ${method}`,
+            `„${n}“ verwendet die Komprimierungsmethode ${method}`,
+            `“${n}” usa el método de compresión ${method}`,
+            `「${n}」は圧縮方式${method}を使っています`,
+          ),
+        );
       }
       if (
         memberDisk !== 0 ||
@@ -154,24 +249,70 @@ export function readZipMembers(file: string, maxMembers: number): ZipMember[] {
         memberSize === 0xffffffff ||
         offset === 0xffffffff
       ) {
-        throw new Error(`${JSON.stringify(name)} needs ZIP64 (not supported)`);
+        throw new Error(
+          tr.t(
+            `"${n}" needs ZIP64 (not supported)`,
+            `« ${n} » nécessite ZIP64 (non pris en charge)`,
+            `„${n}“ benötigt ZIP64 (nicht unterstützt)`,
+            `“${n}” requiere ZIP64 (no compatible)`,
+            `「${n}」にはZIP64が必要です（非対応）`,
+          ),
+        );
       }
-      if (!isSafeZipName(name)) throw new Error(`an unsafe member name ${JSON.stringify(name)}`);
+      if (!isSafeZipName(name)) {
+        throw new Error(
+          tr.t(
+            `an unsafe member name "${n}"`,
+            `un nom d’élément dangereux : « ${n} »`,
+            `ein unsicherer Eintragsname: „${n}“`,
+            `un nombre de elemento inseguro: “${n}”`,
+            `安全でない項目名「${n}」`,
+          ),
+        );
+      }
       const key = name.replace(/\/$/, '');
-      if (seen.has(key)) throw new Error(`${JSON.stringify(name)} is in the archive twice`);
+      if (seen.has(key)) {
+        throw new Error(
+          tr.t(
+            `"${n}" is in the archive twice`,
+            `« ${n} » figure deux fois dans l’archive`,
+            `„${n}“ ist zweimal im Archiv`,
+            `“${n}” está dos veces en el archivo zip`,
+            `「${n}」がアーカイブに2回含まれています`,
+          ),
+        );
+      }
       seen.add(key);
       const unix = madeBy === SYSTEM_UNIX ? external >>> 16 : 0;
       const type = unix & S_IFMT;
       let kind: ZipMember['kind'];
       if (name.endsWith('/')) {
-        if (type && type !== S_IFDIR) throw new Error(`${JSON.stringify(name)} is not a folder`);
+        if (type && type !== S_IFDIR) {
+          throw new Error(
+            tr.t(
+              `"${n}" is not a folder`,
+              `« ${n} » n’est pas un dossier`,
+              `„${n}“ ist kein Ordner`,
+              `“${n}” no es una carpeta`,
+              `「${n}」はフォルダーではありません`,
+            ),
+          );
+        }
         kind = 'dir';
       } else if (type === S_IFLNK) {
         kind = 'link';
       } else if (type === 0 || type === S_IFREG) {
         kind = 'file';
       } else {
-        throw new Error(`${JSON.stringify(name)} is a special file`);
+        throw new Error(
+          tr.t(
+            `"${n}" is a special file`,
+            `« ${n} » est un fichier spécial`,
+            `„${n}“ ist eine Spezialdatei`,
+            `“${n}” es un archivo especial`,
+            `「${n}」は特殊ファイルです`,
+          ),
+        );
       }
       members.push({
         name,
@@ -194,10 +335,19 @@ export function readZipMembers(file: string, maxMembers: number): ZipMember[] {
  * Where one member's data starts: after its local header (whose name and
  * extra field lengths may differ from the central directory's).
  */
-function dataStart(fd: number, m: ZipMember): number {
+function dataStart(fd: number, m: ZipMember, tr: Translate): number {
   const h = Buffer.alloc(30);
   if (fs.readSync(fd, h, 0, 30, m.offset) !== 30 || h.readUInt32LE(0) !== LOCAL_SIG) {
-    throw new Error(`${JSON.stringify(m.name)} has no local header`);
+    const n = shownName(m.name);
+    throw new Error(
+      tr.t(
+        `"${n}" has no local header`,
+        `« ${n} » n’a pas d’en-tête local`,
+        `„${n}“ hat keinen lokalen Header`,
+        `“${n}” no tiene encabezado local`,
+        `「${n}」にローカルヘッダーがありません`,
+      ),
+    );
   }
   return m.offset + 30 + h.readUInt16LE(26) + h.readUInt16LE(28);
 }
@@ -206,24 +356,56 @@ function dataStart(fd: number, m: ZipMember): number {
  * A member's bytes, checked: its size and CRC-32 must be the central
  * directory's.
  */
-function checker(m: ZipMember): Transform {
+function checker(m: ZipMember, tr: Translate): Transform {
   let size = 0;
   let crc = 0;
+  const n = shownName(m.name);
   return new Transform({
     transform(chunk: Buffer, _enc, cb) {
       size += chunk.length;
       if (size > m.size) {
-        cb(new Error(`${JSON.stringify(m.name)} is larger than its stated size`));
+        cb(
+          new Error(
+            tr.t(
+              `"${n}" is larger than its stated size`,
+              `« ${n} » dépasse sa taille indiquée`,
+              `„${n}“ ist größer als seine angegebene Größe`,
+              `“${n}” es más grande que su tamaño indicado`,
+              `「${n}」が記載のサイズを超えています`,
+            ),
+          ),
+        );
         return;
       }
       crc = zlib.crc32(chunk, crc);
       cb(null, chunk);
     },
     flush(cb) {
-      if (size !== m.size) cb(new Error(`${JSON.stringify(m.name)} is shorter than stated`));
-      else if (crc >>> 0 !== m.crc32 >>> 0)
-        cb(new Error(`${JSON.stringify(m.name)} fails its CRC`));
-      else cb();
+      if (size !== m.size) {
+        cb(
+          new Error(
+            tr.t(
+              `"${n}" is shorter than stated`,
+              `« ${n} » est plus court qu’indiqué`,
+              `„${n}“ ist kürzer als angegeben`,
+              `“${n}” es más corto de lo indicado`,
+              `「${n}」が記載のサイズに足りません`,
+            ),
+          ),
+        );
+      } else if (crc >>> 0 !== m.crc32 >>> 0) {
+        cb(
+          new Error(
+            tr.t(
+              `"${n}" fails its CRC`,
+              `« ${n} » ne passe pas le contrôle CRC`,
+              `„${n}“ besteht seine CRC-Prüfung nicht`,
+              `“${n}” no supera su comprobación CRC`,
+              `「${n}」のCRCが一致しません`,
+            ),
+          ),
+        );
+      } else cb();
     },
   });
 }
@@ -236,30 +418,50 @@ async function unpackMember(
   fd: number,
   m: ZipMember,
   outFile: string,
+  tr: Translate,
 ): Promise<void> {
-  const start = dataStart(fd, m);
+  const start = dataStart(fd, m, tr);
   const out = fs.createWriteStream(outFile, { flags: 'wx' });
   if (m.compressedSize === 0) {
     // An empty member (a stream of zero bytes cannot be ranged).
-    await pipeline(async function* () {}, checker(m), out);
+    await pipeline(async function* () {}, checker(m, tr), out);
     return;
   }
   const input = fs.createReadStream(file, { start, end: start + m.compressedSize - 1 });
   await (m.method === 8
-    ? pipeline(input, zlib.createInflateRaw(), checker(m), out)
-    : pipeline(input, checker(m), out));
+    ? pipeline(input, zlib.createInflateRaw(), checker(m, tr), out)
+    : pipeline(input, checker(m, tr), out));
 }
 
 /**
  * Read a link member's target (its data, at most 1 KiB).
  */
-function linkTarget(fd: number, m: ZipMember): string {
-  if (m.size > 1024 || m.compressedSize > 4096) throw new Error(`${m.name}: a too long link`);
+function linkTarget(fd: number, m: ZipMember, tr: Translate): string {
+  const n = shownName(m.name);
+  if (m.size > 1024 || m.compressedSize > 4096) {
+    throw new Error(
+      tr.t(
+        `"${n}": a too long link`,
+        `« ${n} » : un lien trop long`,
+        `„${n}“: ein zu langer Link`,
+        `“${n}”: un enlace demasiado largo`,
+        `「${n}」：リンクが長すぎます`,
+      ),
+    );
+  }
   const raw = Buffer.alloc(m.compressedSize);
-  fs.readSync(fd, raw, 0, m.compressedSize, dataStart(fd, m));
+  fs.readSync(fd, raw, 0, m.compressedSize, dataStart(fd, m, tr));
   const data = m.method === 8 ? zlib.inflateRawSync(raw) : raw;
   if (data.length !== m.size || zlib.crc32(data) >>> 0 !== m.crc32 >>> 0) {
-    throw new Error(`${JSON.stringify(m.name)}: a damaged link`);
+    throw new Error(
+      tr.t(
+        `"${n}": a damaged link`,
+        `« ${n} » : un lien endommagé`,
+        `„${n}“: ein beschädigter Link`,
+        `“${n}”: un enlace dañado`,
+        `「${n}」：リンクが破損しています`,
+      ),
+    );
   }
   return data.toString('utf8');
 }
@@ -317,6 +519,10 @@ export interface ZipUnpackOptions {
    * The most bytes the kept members may add up to, unpacked.
    */
   maxBytes: number;
+  /**
+   * Words a refusal (the install card shows it).
+   */
+  tr: Translate;
 }
 
 /**
@@ -330,20 +536,50 @@ export async function unpackZip(
   destDir: string,
   opts: ZipUnpackOptions,
 ): Promise<{ files: number; bytes: number; links: number }> {
-  const members = readZipMembers(file, opts.maxMembers);
+  const { tr } = opts;
+  const members = readZipMembers(file, opts.maxMembers, tr);
   const pick = opts.pick ?? ((m: ZipMember) => m.name.replace(/\/$/, ''));
   const kept: { m: ZipMember; rel: string }[] = [];
   let total = 0;
   for (const m of members) {
     const rel = pick(m);
     if (rel === null) continue;
-    if (!isSafeZipName(rel)) throw new Error(`an unsafe place ${JSON.stringify(rel)}`);
+    if (!isSafeZipName(rel)) {
+      const place = shownName(rel);
+      throw new Error(
+        tr.t(
+          `an unsafe place "${place}"`,
+          `un emplacement dangereux : « ${place} »`,
+          `ein unsicherer Ort: „${place}“`,
+          `una ubicación insegura: “${place}”`,
+          `安全でない場所「${place}」`,
+        ),
+      );
+    }
     if (m.kind === 'link' && !opts.allowLinks) {
-      throw new Error(`${JSON.stringify(m.name)} is a link`);
+      const n = shownName(m.name);
+      throw new Error(
+        tr.t(
+          `"${n}" is a link`,
+          `« ${n} » est un lien`,
+          `„${n}“ ist ein Link`,
+          `“${n}” es un enlace`,
+          `「${n}」はリンクです`,
+        ),
+      );
     }
     total += m.size;
     if (total > opts.maxBytes) {
-      throw new Error(`more than ${Math.round(opts.maxBytes / 1048576)} MB unpacked`);
+      const mb = megabytes(opts.maxBytes);
+      throw new Error(
+        tr.t(
+          `more than ${mb} MB unpacked`,
+          `plus de ${mb} Mo une fois décompressé`,
+          `mehr als ${mb} MB entpackt`,
+          `más de ${mb} MB descomprimidos`,
+          `展開後のサイズが${mb} MBを超えています`,
+        ),
+      );
     }
     kept.push({ m, rel });
   }
@@ -357,19 +593,37 @@ export async function unpackZip(
     // system would write it wherever the link points).
     const targets = new Map<string, string>();
     for (const { m, rel } of kept) {
-      if (m.kind === 'link') targets.set(rel, linkTarget(fd, m));
+      if (m.kind === 'link') targets.set(rel, linkTarget(fd, m, tr));
     }
     for (const [rel, target] of targets) {
       const resolved = resolveInsideZip(rel, targets);
       if (!resolved || resolved.length === 0) {
-        throw new Error(`the link ${JSON.stringify(rel)} points outside (${target})`);
+        const link = shownName(rel);
+        throw new Error(
+          tr.t(
+            `the link "${link}" points outside (${target})`,
+            `le lien « ${link} » pointe vers l’extérieur (${target})`,
+            `der Link „${link}“ zeigt nach außen (${target})`,
+            `el enlace “${link}” apunta afuera (${target})`,
+            `リンク「${link}」が外部を指しています（${target}）`,
+          ),
+        );
       }
     }
     for (const { rel } of kept) {
       const parts = rel.split('/');
       for (let i = 1; i < parts.length; i++) {
         if (targets.has(parts.slice(0, i).join('/'))) {
-          throw new Error(`${JSON.stringify(rel)} sits below a link`);
+          const below = shownName(rel);
+          throw new Error(
+            tr.t(
+              `"${below}" sits below a link`,
+              `« ${below} » se trouve sous un lien`,
+              `„${below}“ liegt unter einem Link`,
+              `“${below}” está bajo un enlace`,
+              `「${below}」がリンクの下にあります`,
+            ),
+          );
         }
       }
     }
@@ -385,7 +639,7 @@ export async function unpackZip(
         links++;
         continue;
       }
-      await unpackMember(file, fd, m, out);
+      await unpackMember(file, fd, m, out, tr);
       if (m.mode !== null) fs.chmodSync(out, m.mode & 0o111 ? 0o755 : 0o644);
       files++;
     }

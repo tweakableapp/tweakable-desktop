@@ -19,9 +19,22 @@ import { VIBE_PIN, vibeDownloadSize as vibeDownloadBytes, vibePlatform } from '.
  * notice).
  */
 export function billingLabel(context: Translate, billing: AiBilling): string {
-  if (billing === 'key') return context.t('Your own API key', 'Votre propre clé API');
+  if (billing === 'key')
+    return context.t(
+      'Your own API key',
+      'Votre propre clé API',
+      'Dein eigener API-Schlüssel',
+      'Tu propia clave de API',
+      '自分のAPIキー',
+    );
   const name = agentLabel(billing);
-  return context.t(`The ${name} terminal`, `Le terminal ${name}`);
+  return context.t(
+    `The ${name} terminal`,
+    `Le terminal ${name}`,
+    `Das Terminal von ${name}`,
+    `La terminal de ${name}`,
+    `${name}のターミナル`,
+  );
 }
 
 /**
@@ -32,14 +45,45 @@ export function claudeTrialNote(context: Translate, access: ProTrialAccess): str
   if (access.state === 'pro') return '';
   if (access.state === 'expired') {
     return access.clockBehind
-      ? context.t('Trial on hold: check the date', 'Essai en pause : vérifiez la date')
-      : context.t('Trial ended', 'Essai terminé');
+      ? context.t(
+          'Trial on hold: check the date',
+          'Essai en pause : vérifiez la date',
+          'Testphase pausiert: Prüfe das Datum',
+          'Prueba en pausa: comprueba la fecha',
+          '試用期間を一時停止中：日付を確認してください',
+        )
+      : context.t(
+          'Trial ended',
+          'Essai terminé',
+          'Testphase abgelaufen',
+          'Prueba terminada',
+          '試用期間終了',
+        );
   }
   const n = access.daysLeft ?? 0;
-  if (!access.started) return context.t(`Free ${n}-day trial`, `Essai gratuit de ${n} jours`);
+  if (!access.started)
+    return context.t(
+      `Free ${n}-day trial`,
+      `Essai gratuit de ${n} jours`,
+      `Kostenlose Testphase (${n} Tage)`,
+      `Prueba gratuita de ${n} días`,
+      `${n}日間の無料試用`,
+    );
   return n === 1
-    ? context.t('Trial: 1 day left', 'Essai : 1 jour restant')
-    : context.t(`Trial: ${n} days left`, `Essai : ${n} jours restants`);
+    ? context.t(
+        'Trial: 1 day left',
+        'Essai : 1 jour restant',
+        'Testphase: noch 1 Tag',
+        'Prueba: queda 1 día',
+        '試用期間：残り1日',
+      )
+    : context.t(
+        `Trial: ${n} days left`,
+        `Essai : ${n} jours restants`,
+        `Testphase: noch ${n} Tage`,
+        `Prueba: quedan ${n} días`,
+        `試用期間：残り${n}日`,
+      );
 }
 
 /**
@@ -55,6 +99,9 @@ export function antigravityMacWarning(context: Translate): string {
   return context.t(
     "On macOS, Antigravity needs a permission the other assistants do not get: programs it runs can accept connections from other devices on your network. A misled assistant could use this to share this app's files, or your Google sign-in for Antigravity, with someone on the same network. Avoid it on networks you do not trust, such as public Wi-Fi, or turn on “Block all incoming connections” in the macOS firewall (System Settings > Network > Firewall > Options).",
     "Sur macOS, Antigravity a besoin d'une permission que les autres assistants n'ont pas : les programmes qu'il lance peuvent accepter des connexions venant d'autres appareils de votre réseau. Un assistant induit en erreur pourrait s'en servir pour partager les fichiers de cette application, ou votre connexion Google pour Antigravity, avec quelqu'un sur le même réseau. Évitez-le sur les réseaux auxquels vous ne faites pas confiance, comme un Wi-Fi public, ou activez « Bloquer toutes les connexions entrantes » dans le coupe-feu de macOS (Réglages Système > Réseau > Coupe-feu > Options).",
+    'Unter macOS braucht Antigravity eine Berechtigung, die die anderen Assistenten nicht erhalten: Programme, die es ausführt, können Verbindungen von anderen Geräten in deinem Netzwerk annehmen. Ein getäuschter Assistent könnte das nutzen, um die Dateien dieser App oder deine Google-Anmeldung für Antigravity mit jemandem im selben Netzwerk zu teilen. Vermeide das in Netzwerken, denen du nicht vertraust, etwa in öffentlichem WLAN, oder aktiviere „Alle eingehenden Verbindungen blockieren“ in der macOS-Firewall (Systemeinstellungen > Netzwerk > Firewall > Optionen).',
+    'En macOS, Antigravity necesita un permiso que los demás asistentes no reciben: los programas que ejecuta pueden aceptar conexiones de otros dispositivos de tu red. Un asistente engañado podría usarlo para compartir los archivos de esta app, o tu sesión de Google de Antigravity, con alguien de la misma red. Evítalo en redes que no sean de confianza, como una Wi-Fi pública, o activa “Bloquear todas las conexiones entrantes” en el firewall de macOS (Ajustes del Sistema > Red > Firewall > Opciones).',
+    'macOSでは、Antigravityにはほかのアシスタントには与えられない権限が必要です：Antigravityが実行するプログラムが、ネットワーク上のほかのデバイスからの接続を受け付けられるようになります。だまされたアシスタントがこれを使って、このアプリのファイルやAntigravity用のGoogleのサインイン情報を、同じネットワーク上の誰かと共有する可能性があります。公共Wi-Fiなど信頼できないネットワークでは使わないか、macOSのファイアウォールで「外部からの接続をすべてブロック」をオンにしてください（システム設定 > ネットワーク > ファイアウォール > オプション）。',
   );
 }
 
@@ -73,12 +120,15 @@ export function antigravityDownloadSize(
 ): string {
   if (platform === 'win32') {
     return arch === 'arm64'
-      ? context.t('about 250 MB', 'environ 250 Mo')
-      : context.t('about 270 MB', 'environ 270 Mo');
+      ? context.t('about 250 MB', 'environ 250 Mo', 'etwa 250 MB', 'unos 250 MB', '約250 MB')
+      : context.t('about 270 MB', 'environ 270 Mo', 'etwa 270 MB', 'unos 270 MB', '約270 MB');
   }
   return context.t(
     'about 100 MB, about 300 MB once unpacked',
     'environ 100 Mo, environ 300 Mo une fois décompressé',
+    'etwa 100 MB, etwa 300 MB entpackt',
+    'unos 100 MB, unos 300 MB una vez descomprimido',
+    '約100 MB、展開後は約300 MB',
   );
 }
 
@@ -99,9 +149,18 @@ export function vibeDownloadSize(context: Translate, platform: string, arch: str
     return context.t(
       `about ${mb} MB, about 560 MB once unpacked`,
       `environ ${mb} Mo, environ 560 Mo une fois décompressé`,
+      `etwa ${mb} MB, etwa 560 MB entpackt`,
+      `unos ${mb} MB, unos 560 MB una vez descomprimido`,
+      `約${mb} MB、展開後は約560 MB`,
     );
   }
-  return context.t(`about ${mb} MB`, `environ ${mb} Mo`);
+  return context.t(
+    `about ${mb} MB`,
+    `environ ${mb} Mo`,
+    `etwa ${mb} MB`,
+    `unos ${mb} MB`,
+    `約${mb} MB`,
+  );
 }
 
 /**
@@ -112,26 +171,44 @@ export function vibeDownloadSize(context: Translate, platform: string, arch: str
 export function agentChannelLabel(context: Translate, agent: TerminalAgent): string {
   switch (agent) {
     case 'claude-code':
-      return context.t("Anthropic's latest stable:", 'Dernière version stable d’Anthropic :');
+      return context.t(
+        "Anthropic's latest stable:",
+        'Dernière version stable d’Anthropic :',
+        'Neueste stabile Version von Anthropic:',
+        'Última versión estable de Anthropic:',
+        'Anthropicの最新安定版：',
+      );
     case 'codex':
       return context.t(
         'Newest release out for a week:',
         'Dernière version publiée depuis une semaine :',
+        'Neueste Version, die mindestens eine Woche verfügbar ist:',
+        'Versión más reciente publicada hace al menos una semana:',
+        '公開から1週間経った最新リリース：',
       );
     case 'grok-build':
       return context.t(
         "xAI's stable version for a week:",
         'Version stable de xAI depuis une semaine :',
+        'Seit einer Woche stabile Version von xAI:',
+        'Versión estable de xAI desde hace una semana:',
+        '安定版になって1週間経ったxAIのバージョン：',
       );
     case 'antigravity':
       return context.t(
         "Google's newest release out for a week:",
         'Dernière version de Google publiée depuis une semaine :',
+        'Googles neueste Version, die mindestens eine Woche verfügbar ist:',
+        'Versión más reciente de Google publicada hace al menos una semana:',
+        '公開から1週間経ったGoogleの最新リリース：',
       );
     case 'vibe':
       return context.t(
         "Mistral's newest release out for a week:",
         'Dernière version de Mistral publiée depuis une semaine :',
+        'Neueste Version von Mistral, die mindestens eine Woche verfügbar ist:',
+        'Versión más reciente de Mistral publicada hace al menos una semana:',
+        '公開から1週間経ったMistralの最新リリース：',
       );
   }
 }
@@ -145,26 +222,41 @@ export function agentUpdatePolicy(context: Translate, agent: TerminalAgent): str
       return context.t(
         "Tweakable keeps Claude Code on Anthropic's stable version: about once a day it looks for a newer one, tests it in the sandbox before using it, and switches at the next start.",
         'Tweakable garde Claude Code sur la version stable d’Anthropic : environ une fois par jour, il cherche une version plus récente, la teste dans le bac à sable avant de l’utiliser, et l’adopte au prochain démarrage.',
+        'Tweakable hält Claude Code auf der stabilen Version von Anthropic: etwa einmal am Tag sucht es nach einer neueren, testet sie vor der Verwendung in der Sandbox und wechselt beim nächsten Start.',
+        'Tweakable mantiene Claude Code en la versión estable de Anthropic: aproximadamente una vez al día busca una más reciente, la prueba en el sandbox antes de usarla y cambia a ella en el siguiente inicio.',
+        'TweakableはClaude CodeをAnthropicの安定版に保ちます：1日に1回ほど新しいバージョンを探し、使用前にサンドボックスでテストして、次回の起動時に切り替えます。',
       );
     case 'codex':
       return context.t(
         "Tweakable keeps Codex on OpenAI's releases once they have been out for a week: about once a day it looks for a newer one, tests it in the sandbox before using it, and switches at the next start.",
         'Tweakable garde Codex sur les versions d’OpenAI publiées depuis au moins une semaine : environ une fois par jour, il cherche une version plus récente, la teste dans le bac à sable avant de l’utiliser, et l’adopte au prochain démarrage.',
+        'Tweakable hält Codex auf den Versionen von OpenAI, sobald sie eine Woche alt sind: etwa einmal am Tag sucht es nach einer neueren, testet sie vor der Verwendung in der Sandbox und wechselt beim nächsten Start.',
+        'Tweakable mantiene Codex en las versiones de OpenAI que llevan una semana publicadas: aproximadamente una vez al día busca una más reciente, la prueba en el sandbox antes de usarla y cambia a ella en el siguiente inicio.',
+        'TweakableはCodexを、公開から1週間経ったOpenAIのリリースに保ちます：1日に1回ほど新しいバージョンを探し、使用前にサンドボックスでテストして、次回の起動時に切り替えます。',
       );
     case 'grok-build':
       return context.t(
         "Tweakable keeps Grok Build on xAI's stable version once it has been stable for a week: about once a day it looks for a newer one, tests it in the sandbox before using it, and switches at the next start.",
         'Tweakable garde Grok Build sur la version stable de xAI une fois qu’elle est stable depuis une semaine : environ une fois par jour, il cherche une version plus récente, la teste dans le bac à sable avant de l’utiliser, et l’adopte au prochain démarrage.',
+        'Tweakable hält Grok Build auf der stabilen Version von xAI, sobald sie eine Woche lang stabil ist: etwa einmal am Tag sucht es nach einer neueren, testet sie vor der Verwendung in der Sandbox und wechselt beim nächsten Start.',
+        'Tweakable mantiene Grok Build en la versión estable de xAI cuando lleva una semana como estable: aproximadamente una vez al día busca una más reciente, la prueba en el sandbox antes de usarla y cambia a ella en el siguiente inicio.',
+        'TweakableはGrok Buildを、安定版になって1週間経ったxAIのバージョンに保ちます：1日に1回ほど新しいバージョンを探し、使用前にサンドボックスでテストして、次回の起動時に切り替えます。',
       );
     case 'antigravity':
       return context.t(
         "Tweakable keeps Antigravity on Google's releases once they have been out for a week: about once a day it looks for a newer one, tests it in the sandbox before using it, and switches at the next start.",
         'Tweakable garde Antigravity sur les versions de Google publiées depuis au moins une semaine : environ une fois par jour, il cherche une version plus récente, la teste dans le bac à sable avant de l’utiliser, et l’adopte au prochain démarrage.',
+        'Tweakable hält Antigravity auf den Versionen von Google, sobald sie eine Woche alt sind: etwa einmal am Tag sucht es nach einer neueren, testet sie vor der Verwendung in der Sandbox und wechselt beim nächsten Start.',
+        'Tweakable mantiene Antigravity en las versiones de Google que llevan una semana publicadas: aproximadamente una vez al día busca una más reciente, la prueba en el sandbox antes de usarla y cambia a ella en el siguiente inicio.',
+        'TweakableはAntigravityを、公開から1週間経ったGoogleのリリースに保ちます：1日に1回ほど新しいバージョンを探し、使用前にサンドボックスでテストして、次回の起動時に切り替えます。',
       );
     case 'vibe':
       return context.t(
         "Tweakable keeps Mistral Vibe on Mistral's releases once they have been out for a week: about once a day it looks for a newer one, tests it in the sandbox before using it, and switches at the next start.",
         'Tweakable garde Mistral Vibe sur les versions de Mistral publiées depuis au moins une semaine : environ une fois par jour, il cherche une version plus récente, la teste dans le bac à sable avant de l’utiliser, et l’adopte au prochain démarrage.',
+        'Tweakable hält Mistral Vibe auf den Versionen von Mistral, sobald sie eine Woche alt sind: etwa einmal am Tag sucht es nach einer neueren, testet sie vor der Verwendung in der Sandbox und wechselt beim nächsten Start.',
+        'Tweakable mantiene Mistral Vibe en las versiones de Mistral que llevan una semana publicadas: aproximadamente una vez al día busca una más reciente, la prueba en el sandbox antes de usarla y cambia a ella en el siguiente inicio.',
+        'TweakableはMistral Vibeを、公開から1週間経ったMistralのリリースに保ちます：1日に1回ほど新しいバージョンを探し、使用前にサンドボックスでテストして、次回の起動時に切り替えます。',
       );
   }
 }
@@ -178,6 +270,9 @@ export function terminalUnavailable(context: Translate, agent: TerminalAgent): s
   return context.t(
     `The ${name} terminal is not available on this system yet. Pick another option above to use the assistant.`,
     `Le terminal ${name} n'est pas encore disponible sur ce système. Choisissez une autre option ci-dessus pour utiliser l'assistant.`,
+    `Das Terminal von ${name} ist auf diesem System noch nicht verfügbar. Wähle oben eine andere Option, um den Assistenten zu nutzen.`,
+    `La terminal de ${name} aún no está disponible en este sistema. Elige otra opción de arriba para usar el asistente.`,
+    `${name}のターミナルはこのシステムではまだ利用できません。アシスタントを使うには、上で別のオプションを選んでください。`,
   );
 }
 
@@ -185,36 +280,101 @@ export function terminalUnavailable(context: Translate, agent: TerminalAgent): s
  * How a billing reads inside a sentence ("The assistant now uses ...").
  */
 export function billingPhrase(context: Translate, billing: AiBilling): string {
-  if (billing === 'key') return context.t('your own API key', 'votre propre clé API');
+  if (billing === 'key')
+    return context.t(
+      'your own API key',
+      'votre propre clé API',
+      'deinen eigenen API-Schlüssel',
+      'tu propia clave de API',
+      '自分のAPIキー',
+    );
   const name = agentLabel(billing);
-  return context.t(`the ${name} terminal`, `le terminal ${name}`);
+  return context.t(
+    `the ${name} terminal`,
+    `le terminal ${name}`,
+    `das Terminal von ${name}`,
+    `la terminal de ${name}`,
+    `${name}のターミナル`,
+  );
 }
 
 /**
- * The friendly, human-readable provider name (mirrors the Provider dropdown
- * option labels), used for the "current model" line under the AI title.
+ * The friendly, human-readable provider name (the Provider dropdown's option
+ * labels), used for the "current model" line under the AI title. A brand name
+ * is the same in every language; only an added word or the parentheses (full
+ * width in Japanese) are translated.
  */
 export function providerLabel(context: Translate, provider: string | undefined): string {
-  if (provider === 'anthropic') return context.t('Claude (Anthropic)', 'Claude (Anthropic)');
-  if (provider === 'openai') return 'OpenAI';
-  if (provider === 'google') return context.t('Google Gemini', 'Google Gemini');
-  if (provider === 'xai') return context.t('xAI Grok', 'xAI Grok');
-  if (provider === 'deepseek') return 'DeepSeek';
-  if (provider === 'mistral') return 'Mistral';
-  if (provider === 'ollama') return context.t('Ollama (local)', 'Ollama (local)');
-  if (provider === 'ollama-cloud') return context.t('Ollama Cloud', 'Ollama Cloud');
-  if (provider === 'lmstudio') return context.t('LM Studio (local)', 'LM Studio (local)');
-  if (provider === 'openrouter') return 'OpenRouter';
-  if (provider === 'zai') return context.t('z.ai (GLM)', 'z.ai (GLM)');
-  if (provider === 'qwen') return context.t('Qwen (Alibaba)', 'Qwen (Alibaba)');
-  if (provider === 'moonshot') return context.t('Moonshot (Kimi)', 'Moonshot (Kimi)');
-  if (provider === 'opencode') return context.t('OpenCode Zen', 'OpenCode Zen');
-  if (provider === 'openai-compatible')
-    return context.t(
-      'Custom endpoint (OpenAI-compatible)',
-      'Point de terminaison personnalisé (compatible OpenAI)',
-    );
-  return provider ?? '';
+  switch (provider) {
+    case 'anthropic':
+      return context.t(
+        'Claude (Anthropic)',
+        'Claude (Anthropic)',
+        'Claude (Anthropic)',
+        'Claude (Anthropic)',
+        'Claude（Anthropic）',
+      );
+    case 'openai':
+      return 'OpenAI';
+    case 'google':
+      return 'Google Gemini';
+    case 'xai':
+      return 'xAI Grok';
+    case 'mistral':
+      return 'Mistral';
+    case 'deepseek':
+      return 'DeepSeek';
+    case 'ollama':
+      return context.t(
+        'Ollama (local)',
+        'Ollama (local)',
+        'Ollama (lokal)',
+        'Ollama (local)',
+        'Ollama（ローカル）',
+      );
+    case 'ollama-cloud':
+      return 'Ollama Cloud';
+    case 'lmstudio':
+      return context.t(
+        'LM Studio (local)',
+        'LM Studio (local)',
+        'LM Studio (lokal)',
+        'LM Studio (local)',
+        'LM Studio（ローカル）',
+      );
+    case 'openrouter':
+      return 'OpenRouter';
+    case 'zai':
+      return context.t('z.ai (GLM)', 'z.ai (GLM)', 'z.ai (GLM)', 'z.ai (GLM)', 'z.ai（GLM）');
+    case 'qwen':
+      return context.t(
+        'Qwen (Alibaba)',
+        'Qwen (Alibaba)',
+        'Qwen (Alibaba)',
+        'Qwen (Alibaba)',
+        'Qwen（Alibaba）',
+      );
+    case 'moonshot':
+      return context.t(
+        'Moonshot (Kimi)',
+        'Moonshot (Kimi)',
+        'Moonshot (Kimi)',
+        'Moonshot (Kimi)',
+        'Moonshot（Kimi）',
+      );
+    case 'opencode':
+      return 'OpenCode Zen';
+    case 'openai-compatible':
+      return context.t(
+        'Custom endpoint (OpenAI-compatible)',
+        'Point de terminaison personnalisé (compatible OpenAI)',
+        'Eigener Endpunkt (OpenAI-kompatibel)',
+        'Endpoint personalizado (compatible con OpenAI)',
+        'カスタムエンドポイント（OpenAI互換）',
+      );
+    default:
+      return provider ?? '';
+  }
 }
 
 /**
@@ -272,12 +432,13 @@ export function modelPlaceholder(provider: string | undefined): string {
  * An Effort level's name.
  */
 export function effortLabel(context: Translate, level: EffortLevel): string {
-  if (level === 'low') return context.t('Low', 'Faible');
-  if (level === 'medium') return context.t('Medium', 'Moyen');
-  if (level === 'high') return context.t('High', 'Élevé');
-  if (level === 'xhigh') return context.t('Extra high', 'Très élevé');
-  if (level === 'max') return context.t('Max', 'Max');
-  return context.t('Ultra', 'Ultra');
+  if (level === 'low') return context.t('Low', 'Faible', 'Niedrig', 'Bajo', '低');
+  if (level === 'medium') return context.t('Medium', 'Moyen', 'Mittel', 'Medio', '中');
+  if (level === 'high') return context.t('High', 'Élevé', 'Hoch', 'Alto', '高');
+  if (level === 'xhigh')
+    return context.t('Extra high', 'Très élevé', 'Sehr hoch', 'Muy alto', '超高');
+  if (level === 'max') return context.t('Max', 'Max', 'Max', 'Máximo', '最大');
+  return context.t('Ultra', 'Ultra', 'Ultra', 'Ultra', 'ウルトラ');
 }
 
 /**
@@ -285,13 +446,38 @@ export function effortLabel(context: Translate, level: EffortLevel): string {
  * lists it.
  */
 export function claudeAliasLabel(context: Translate, alias: string): string {
-  if (alias === 'opus') return context.t('Opus - the newest Opus', 'Opus - le plus récent Opus');
+  if (alias === 'opus')
+    return context.t(
+      'Opus - the newest Opus',
+      'Opus - le plus récent Opus',
+      'Opus - das neueste Opus',
+      'Opus - el Opus más reciente',
+      'Opus：最新のOpus',
+    );
   if (alias === 'sonnet')
-    return context.t('Sonnet - the newest Sonnet', 'Sonnet - le plus récent Sonnet');
+    return context.t(
+      'Sonnet - the newest Sonnet',
+      'Sonnet - le plus récent Sonnet',
+      'Sonnet - das neueste Sonnet',
+      'Sonnet - el Sonnet más reciente',
+      'Sonnet：最新のSonnet',
+    );
   if (alias === 'haiku')
-    return context.t('Haiku - the newest Haiku', 'Haiku - le plus récent Haiku');
+    return context.t(
+      'Haiku - the newest Haiku',
+      'Haiku - le plus récent Haiku',
+      'Haiku - das neueste Haiku',
+      'Haiku - el Haiku más reciente',
+      'Haiku：最新のHaiku',
+    );
   if (alias === 'fable')
-    return context.t('Fable - the newest Fable', 'Fable - le plus récent Fable');
+    return context.t(
+      'Fable - the newest Fable',
+      'Fable - le plus récent Fable',
+      'Fable - das neueste Fable',
+      'Fable - el Fable más reciente',
+      'Fable：最新のFable',
+    );
   return alias;
 }
 

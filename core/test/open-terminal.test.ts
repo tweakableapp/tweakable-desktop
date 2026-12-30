@@ -25,7 +25,10 @@ import {
   openTerminal,
   type TerminalProbe,
 } from '../src/open-terminal.ts';
+import { translator } from '../src/i18n.ts';
 import { test, fs, path, os } from './helpers.ts';
+
+const en = translator('en');
 
 function fakeProbe(
   platform: NodeJS.Platform,
@@ -111,28 +114,32 @@ test('Windows: Windows Terminal in the folder, else a new console via start - ne
     env: { Path: 'C:\\Windows', LOCALAPPDATA: 'C:\\Users\\me\\AppData\\Local' },
     programs: ['C:\\Users\\me\\AppData\\Local\\Microsoft\\WindowsApps\\wt.exe'],
   });
-  const wt = detectTerminal(folder, withWt);
+  const wt = detectTerminal(en, folder, withWt);
   assert.equal(wt?.name, 'Windows Terminal');
   assert.deepEqual(wt?.args, ['-d', '.']);
   assert.equal(wt?.cwd, folder);
   const plain = fakeProbe('win32', {
     env: { Path: '', ComSpec: 'C:\\Windows\\system32\\cmd.exe' },
   });
-  const cmd = detectTerminal(folder, plain);
+  const cmd = detectTerminal(en, folder, plain);
   assert.equal(cmd?.command, 'C:\\Windows\\system32\\cmd.exe');
   assert.deepEqual(cmd?.args, ['/d', '/c', 'start', '""', '"C:\\Windows\\system32\\cmd.exe"']);
   assert.equal(cmd?.verbatim, true);
   assert.equal(cmd?.cwd, folder);
   assert.ok(!cmd?.args.join(' ').includes('work'));
+  // Its name as Windows says it in the user's language.
+  assert.equal(cmd?.name, 'Command Prompt');
+  assert.equal(detectTerminal(translator('de'), folder, plain)?.name, 'Eingabeaufforderung');
 });
 
 test('macOS: iTerm2 when installed, else Terminal.app', () => {
-  assert.deepEqual(detectTerminal('/w/app', fakeProbe('darwin'))?.args, [
+  assert.deepEqual(detectTerminal(en, '/w/app', fakeProbe('darwin'))?.args, [
     '-a',
     'Terminal',
     '/w/app',
   ]);
   const iterm = detectTerminal(
+    en,
     '/w/app',
     fakeProbe('darwin', { dirs: ['/Users/x/Applications/iTerm.app', '/Applications/iTerm.app'] }),
   );
@@ -149,7 +156,7 @@ test("Linux KDE: the desktop's TerminalApplication setting, with that terminal's
         '[KDE]\nTerminalApplication=xterm\n[General]\nTerminalApplication=kitty\n',
     },
   });
-  assert.deepEqual(detectTerminal('/w/app', probe), {
+  assert.deepEqual(detectTerminal(en, '/w/app', probe), {
     command: '/usr/bin/kitty',
     args: ['--directory=/w/app'],
     cwd: '/w/app',
@@ -157,7 +164,7 @@ test("Linux KDE: the desktop's TerminalApplication setting, with that terminal's
   });
   // Unset (or not installed) = on to xdg-terminal-exec.
   probe.readFile = () => null;
-  assert.equal(detectTerminal('/w/app', probe)?.name, 'xdg-terminal-exec');
+  assert.equal(detectTerminal(en, '/w/app', probe)?.name, 'xdg-terminal-exec');
 });
 
 test('Linux: xdg-terminal-exec, then the desktop terminal, x-terminal-emulator, then any known one', () => {
@@ -165,23 +172,24 @@ test('Linux: xdg-terminal-exec, then the desktop terminal, x-terminal-emulator, 
   const all = ['/usr/bin/xterm', '/usr/bin/x-terminal-emulator', '/usr/bin/gnome-terminal'];
   assert.equal(
     detectTerminal(
+      en,
       '/w',
       fakeProbe('linux', { env, programs: [...all, '/usr/bin/xdg-terminal-exec'] }),
     )?.name,
     'xdg-terminal-exec',
   );
-  assert.deepEqual(detectTerminal('/w', fakeProbe('linux', { env, programs: all }))?.args, [
+  assert.deepEqual(detectTerminal(en, '/w', fakeProbe('linux', { env, programs: all }))?.args, [
     '--working-directory=/w',
   ]);
   assert.equal(
-    detectTerminal('/w', fakeProbe('linux', { env, programs: all.slice(0, 2) }))?.name,
+    detectTerminal(en, '/w', fakeProbe('linux', { env, programs: all.slice(0, 2) }))?.name,
     'x-terminal-emulator',
   );
   assert.equal(
-    detectTerminal('/w', fakeProbe('linux', { env, programs: ['/usr/bin/xterm'] }))?.name,
+    detectTerminal(en, '/w', fakeProbe('linux', { env, programs: ['/usr/bin/xterm'] }))?.name,
     'XTerm',
   );
-  assert.equal(detectTerminal('/w', fakeProbe('linux', { env })), null);
+  assert.equal(detectTerminal(en, '/w', fakeProbe('linux', { env })), null);
 });
 
 test("userTerminalEnv drops the Core's tweaks and keeps the desktop", () => {
@@ -215,7 +223,7 @@ test('openTerminal spawns the command in the folder with the clean env; reports 
   fs.writeFileSync(script, `#!/bin/sh\necho "$PWD|$1|$ELECTRON_RUN_AS_NODE" > "${out}"\n`, {
     mode: 0o755,
   });
-  const r = await openTerminal(folder, {
+  const r = await openTerminal(en, folder, {
     custom: `"${script}" {folder}`,
     probe: {
       ...fakeProbe('linux'),
@@ -229,12 +237,12 @@ test('openTerminal spawns the command in the folder with the clean env; reports 
   const written = () => fs.existsSync(out) && fs.readFileSync(out, 'utf8').endsWith('\n');
   for (let i = 0; i < 100 && !written(); i++) await new Promise((res) => setTimeout(res, 20));
   assert.equal(fs.readFileSync(out, 'utf8').trim(), `${fs.realpathSync(folder)}|${folder}|`);
-  assert.deepEqual(await openTerminal(folder, { custom: 'nope', probe: fakeProbe('linux') }), {
+  assert.deepEqual(await openTerminal(en, folder, { custom: 'nope', probe: fakeProbe('linux') }), {
     ok: false,
     reason: 'not-found',
     program: 'nope',
   });
-  assert.deepEqual(await openTerminal(folder, { probe: fakeProbe('linux') }), {
+  assert.deepEqual(await openTerminal(en, folder, { probe: fakeProbe('linux') }), {
     ok: false,
     reason: 'no-terminal',
   });

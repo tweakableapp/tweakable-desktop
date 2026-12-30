@@ -60,6 +60,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import BetterSqlite3 from 'better-sqlite3';
+import { translator, type Label, type Translate } from './i18n';
 
 export const DATA_DUMP_DIR = 'tweakable-data';
 /**
@@ -134,6 +135,44 @@ export class DataDumpError extends Error {
   }
 }
 
+/**
+ * The language of an error when the caller gives none: the messages reach the
+ * user (the Git dialog, an Import), so the callers pass their context.
+ */
+const ENGLISH = translator('en');
+
+/**
+ * A schema object's kind, as a sentence names it: English and Japanese bare,
+ * French and Spanish with their article (lowercase), German with its article
+ * (capitalized: it starts the sentence or follows a colon).
+ */
+function kindName(type: string): Label {
+  switch (type) {
+    case 'table':
+      return { en: 'table', fr: 'la table', de: 'Die Tabelle', es: 'la tabla', ja: 'テーブル' };
+    case 'index':
+      return { en: 'index', fr: "l'index", de: 'Der Index', es: 'el índice', ja: 'インデックス' };
+    case 'view':
+      return { en: 'view', fr: 'la vue', de: 'Die Ansicht', es: 'la vista', ja: 'ビュー' };
+    case 'trigger':
+      return {
+        en: 'trigger',
+        fr: 'le déclencheur',
+        de: 'Der Trigger',
+        es: 'el disparador',
+        ja: 'トリガー',
+      };
+    default:
+      return {
+        en: type,
+        fr: `l'objet ${type}`,
+        de: `Das Objekt ${type}`,
+        es: `el objeto ${type}`,
+        ja: type,
+      };
+  }
+}
+
 export interface DataDumpTable {
   name: string;
   rows: number;
@@ -198,6 +237,11 @@ export interface WriteDataDumpOptions {
    * reference).
    */
   skipTables?: string[];
+  /**
+   * The language of the errors (the user reads them: "Write data now", the
+   * Git dialog).
+   */
+  context: Translate;
 }
 
 export interface RestoredDataDump {
@@ -231,7 +275,7 @@ const WINDOWS_RESERVED_RE = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/i;
  * tables never differ only by case - which a case-insensitive file system would
  * merge.
  */
-export function tableFileBase(name: string): string {
+export function tableFileBase(name: string, context: Translate): string {
   let out = '';
   for (const byte of Buffer.from(name, 'utf8')) {
     const ch = String.fromCharCode(byte);
@@ -242,7 +286,13 @@ export function tableFileBase(name: string): string {
   if (out.length > 180)
     throw new DataDumpError(
       'name-too-long',
-      `The table name "${name}" is too long to be saved as a file.`,
+      context.t(
+        `The table name "${name}" is too long to be saved as a file.`,
+        `Le nom de table « ${name} » est trop long pour être enregistré comme fichier.`,
+        `Der Tabellenname „${name}“ ist zu lang, um als Datei gespeichert zu werden.`,
+        `El nombre de tabla “${name}” es demasiado largo para guardarse como archivo.`,
+        `テーブル名「${name}」は長すぎるため、ファイルとして保存できません。`,
+      ),
     );
   return out;
 }
@@ -250,8 +300,8 @@ export function tableFileBase(name: string): string {
 /**
  * The relative paths (always with "/") of a table's files.
  */
-export function tableFiles(name: string, parts: number): string[] {
-  const base = tableFileBase(name);
+export function tableFiles(name: string, parts: number, context: Translate): string[] {
+  const base = tableFileBase(name, context);
   const files: string[] = [];
   for (let i = 1; i <= parts; i++)
     files.push(`${DATA_DUMP_TABLES_DIR}/${base}${i === 1 ? '' : `.${i}`}.sql`);
@@ -368,12 +418,23 @@ export function splitSqlStatements(tokens: SqlToken[]): SqlToken[][] {
  * A trigger's body holds its own `;` between BEGIN and END (CASE ... END nests
  * the same way); a word right after "." is a column (NEW.end), never a keyword.
  */
-export function schemaStatementProblem(type: SchemaType, statement: string): string | null {
+export function schemaStatementProblem(
+  type: SchemaType,
+  statement: string,
+  context: Translate,
+): string | null {
   let tokens: SqlToken[];
   try {
     tokens = tokenizeSql(statement);
   } catch (err) {
-    return `it cannot be read (${(err as Error).message})`;
+    const detail = (err as Error).message;
+    return context.t(
+      `it cannot be read (${detail})`,
+      `l'instruction ne peut pas être lue (${detail})`,
+      `die Anweisung kann nicht gelesen werden (${detail})`,
+      `la sentencia no se puede leer (${detail})`,
+      `文を読み取れません（${detail}）`,
+    );
   }
   const words = tokens.filter((t) => t.kind === 'word').map((t) => t.text);
   const expected =
@@ -382,10 +443,25 @@ export function schemaStatementProblem(type: SchemaType, statement: string): str
         ? ['CREATE', 'UNIQUE', 'INDEX']
         : ['CREATE', 'INDEX']
       : ['CREATE', type.toUpperCase()];
-  if (expected.some((w, k) => words[k] !== w))
-    return `it is not a CREATE ${type.toUpperCase()} statement`;
+  if (expected.some((w, k) => words[k] !== w)) {
+    const create = `CREATE ${type.toUpperCase()}`;
+    return context.t(
+      `it is not a ${create} statement`,
+      `ce n'est pas une instruction ${create}`,
+      `es ist keine Anweisung vom Typ ${create}`,
+      `no es una sentencia ${create}`,
+      `${create}文ではありません`,
+    );
+  }
   const forbidden = forbiddenSqlWord(tokens);
-  if (forbidden) return `it contains ${forbidden}`;
+  if (forbidden)
+    return context.t(
+      `it contains ${forbidden}`,
+      `l'instruction contient ${forbidden}`,
+      `die Anweisung enthält ${forbidden}`,
+      `la sentencia contiene ${forbidden}`,
+      `${forbidden}が含まれています`,
+    );
   let depth = 0;
   for (let k = 0; k < tokens.length; k++) {
     const t = tokens[k];
@@ -395,10 +471,22 @@ export function schemaStatementProblem(type: SchemaType, statement: string): str
       else if (t.text === 'END') depth--;
     }
     if (t.text === ';' && depth <= 0 && k !== tokens.length - 1)
-      return 'it holds more than one statement';
+      return context.t(
+        'it holds more than one statement',
+        "le texte contient plus d'une instruction",
+        'der Text enthält mehr als eine Anweisung',
+        'el texto contiene más de una sentencia',
+        '複数の文が含まれています',
+      );
   }
   if (tokens.length === 0 || tokens[tokens.length - 1].text !== ';')
-    return 'it does not end with ";"';
+    return context.t(
+      'it does not end with ";"',
+      "l'instruction ne se termine pas par « ; »",
+      'die Anweisung endet nicht mit „;“',
+      'la sentencia no termina con “;”',
+      '文が「;」で終わっていません',
+    );
   return null;
 }
 
@@ -640,9 +728,9 @@ function oneLineValues(values: string): { sql: string; replaced: boolean } {
 /**
  * The relative paths of a dump's data files, in hash order.
  */
-function dataFiles(meta: Pick<DataDumpMeta, 'tables' | 'appPrefs'>): string[] {
+function dataFiles(meta: Pick<DataDumpMeta, 'tables' | 'appPrefs'>, context: Translate): string[] {
   const files = [DATA_DUMP_SCHEMA_FILE];
-  for (const t of meta.tables) files.push(...tableFiles(t.name, t.parts));
+  for (const t of meta.tables) files.push(...tableFiles(t.name, t.parts, context));
   if (meta.appPrefs) files.push(DATA_DUMP_PREFS_FILE);
   return files;
 }
@@ -652,10 +740,16 @@ function dataFiles(meta: Pick<DataDumpMeta, 'tables' | 'appPrefs'>): string[] {
  * LF - a Git checkout with autocrlf must not make the same data look
  * different). meta.json is left out: it holds the time + machine.
  */
-export function hashDataDump(dir: string, meta: Pick<DataDumpMeta, 'tables' | 'appPrefs'>): string {
+export function hashDataDump(
+  dir: string,
+  meta: Pick<DataDumpMeta, 'tables' | 'appPrefs'>,
+  context: Translate,
+): string {
   const h = crypto.createHash('sha256');
-  for (const rel of dataFiles(meta)) {
-    const content = readRegularFile(path.join(dir, rel)).toString('utf8').replaceAll('\r\n', '\n');
+  for (const rel of dataFiles(meta, context)) {
+    const content = readRegularFile(path.join(dir, rel), context)
+      .toString('utf8')
+      .replaceAll('\r\n', '\n');
     h.update(`${rel}\0${Buffer.byteLength(content)}\0`);
     h.update(content);
   }
@@ -682,7 +776,8 @@ export function dataDumpSizes(
 ): DataDumpSizes {
   let total = 0;
   let largest: DataDumpSizes['largest'] = null;
-  for (const rel of [...dataFiles(meta), DATA_DUMP_META_FILE]) {
+  // The names were saved already: they never fail here.
+  for (const rel of [...dataFiles(meta, ENGLISH), DATA_DUMP_META_FILE]) {
     let bytes: number;
     try {
       bytes = fs.statSync(path.join(dir, rel)).size;
@@ -695,22 +790,38 @@ export function dataDumpSizes(
   return { total, largest };
 }
 
-function assertRegularFile(file: string): void {
+function assertRegularFile(file: string, context: Translate): void {
+  const name = path.basename(file);
   let st: fs.Stats;
   try {
     st = fs.lstatSync(file);
   } catch {
-    throw new DataDumpError('bad-file', `The data file ${path.basename(file)} is missing.`);
+    throw new DataDumpError(
+      'bad-file',
+      context.t(
+        `The data file ${name} is missing.`,
+        `Le fichier de données ${name} est manquant.`,
+        `Die Datendatei ${name} fehlt.`,
+        `Falta el archivo de datos ${name}.`,
+        `データファイル${name}がありません。`,
+      ),
+    );
   }
   if (!st.isFile())
     throw new DataDumpError(
       'bad-file',
-      `The data file ${path.basename(file)} is not a plain file.`,
+      context.t(
+        `The data file ${name} is not a plain file.`,
+        `Le fichier de données ${name} n'est pas un fichier ordinaire.`,
+        `Die Datendatei ${name} ist keine normale Datei.`,
+        `El archivo de datos ${name} no es un archivo normal.`,
+        `データファイル${name}は通常のファイルではありません。`,
+      ),
     );
 }
 
-function readRegularFile(file: string): Buffer {
-  assertRegularFile(file);
+function readRegularFile(file: string, context: Translate): Buffer {
+  assertRegularFile(file, context);
   return fs.readFileSync(file);
 }
 
@@ -810,21 +921,23 @@ class PartWriter {
   private readonly dir: string;
   private readonly table: string;
   private readonly maxBytes: number;
+  private readonly context: Translate;
   private fd: number | null = null;
   private bytes = 0;
   private buffer: string[] = [];
   private buffered = 0;
   parts = 0;
   rows = 0;
-  constructor(dir: string, table: string, maxBytes: number) {
+  constructor(dir: string, table: string, maxBytes: number, context: Translate) {
     this.dir = dir;
     this.table = table;
     this.maxBytes = maxBytes;
+    this.context = context;
   }
   private open(): void {
     this.close();
     this.parts++;
-    const rel = tableFiles(this.table, this.parts)[this.parts - 1];
+    const rel = tableFiles(this.table, this.parts, this.context)[this.parts - 1];
     this.fd = fs.openSync(path.join(this.dir, rel), 'wx');
     this.bytes = 0;
   }
@@ -866,9 +979,10 @@ class PartWriter {
 export async function writeDataDump(
   dbPath: string,
   outDir: string,
-  options: WriteDataDumpOptions = {},
+  options: WriteDataDumpOptions,
 ): Promise<DataDumpMeta | null> {
   if (!fs.existsSync(dbPath)) return null;
+  const { context } = options;
   const maxFileBytes = options.maxFileBytes ?? DEFAULT_MAX_DUMP_FILE_BYTES;
   const parent = path.dirname(outDir);
   fs.mkdirSync(parent, { recursive: true });
@@ -881,11 +995,19 @@ export async function writeDataDump(
       db.prepare('SELECT type, name, sql FROM sqlite_schema ORDER BY rowid').all() as SchemaRow[]
     ).filter((o) => o.sql !== null && !o.name.toLowerCase().startsWith('sqlite_'));
     const virtual = objects.find((o) => /^\s*CREATE\s+VIRTUAL\s+TABLE\b/i.test(o.sql ?? ''));
-    if (virtual)
+    if (virtual) {
+      const name = virtual.name;
       throw new DataDumpError(
         'virtual-table',
-        `The table "${virtual.name}" is a virtual table (full-text search or similar), which the data backup cannot save yet.`,
+        context.t(
+          `The table "${name}" is a virtual table (full-text search or similar), which the data backup cannot save yet.`,
+          `La table « ${name} » est une table virtuelle (recherche plein texte ou similaire), que la sauvegarde des données ne peut pas encore enregistrer.`,
+          `Die Tabelle „${name}“ ist eine virtuelle Tabelle (Volltextsuche oder Ähnliches), die die Datensicherung noch nicht speichern kann.`,
+          `La tabla “${name}” es una tabla virtual (búsqueda de texto completo o similar), que la copia de seguridad de los datos aún no puede guardar.`,
+          `テーブル「${name}」は仮想テーブル（全文検索など）のため、データのバックアップではまだ保存できません。`,
+        ),
       );
+    }
 
     // schema.sql: the tables first (created before the rows), then indexes,
     // views, triggers (after them).
@@ -898,13 +1020,37 @@ export async function writeDataDump(
       const type = o.type as SchemaType;
       const statement = `${o.sql};`;
       const problem = SCHEMA_TYPES.includes(type)
-        ? schemaStatementProblem(type, statement)
-        : `its type "${o.type}" is unknown`;
-      if (problem || statement.split('\n').some((l) => SCHEMA_HEADER_RE.test(l)))
+        ? schemaStatementProblem(type, statement, context)
+        : context.t(
+            `its type "${o.type}" is unknown`,
+            `son type « ${o.type} » est inconnu`,
+            `sein Typ „${o.type}“ ist unbekannt`,
+            `su tipo “${o.type}” es desconocido`,
+            `種類「${o.type}」が不明です`,
+          );
+      if (problem || statement.split('\n').some((l) => SCHEMA_HEADER_RE.test(l))) {
+        const reason =
+          problem ??
+          context.t(
+            'it contains a line the format uses as a separator',
+            "l'instruction contient une ligne que le format utilise comme séparateur",
+            'die Anweisung enthält eine Zeile, die das Format als Trennzeile nutzt',
+            'la sentencia contiene una línea que el formato usa como separador',
+            'フォーマットが区切りとして使う行が含まれています',
+          );
+        const kind = kindName(o.type);
+        const name = o.name;
         throw new DataDumpError(
           'unsupported-schema',
-          `The ${o.type} "${o.name}" cannot be saved in the data backup (${problem ?? 'it contains a line the format uses as a separator'}).`,
+          context.t(
+            `The ${kind.en} "${name}" cannot be saved in the data backup (${reason}).`,
+            `Impossible d'enregistrer ${kind.fr} « ${name} » dans la sauvegarde des données (${reason}).`,
+            `${kind.de} „${name}“ kann nicht in der Datensicherung gespeichert werden (${reason}).`,
+            `No se puede guardar ${kind.es} “${name}” en la copia de seguridad de los datos (${reason}).`,
+            `${kind.ja}「${name}」はデータのバックアップに保存できません（${reason}）。`,
+          ),
         );
+      }
       schema.push(`-- ${type}: ${JSON.stringify(o.name)}\n${statement}\n`);
     }
     fs.writeFileSync(path.join(staging, DATA_DUMP_SCHEMA_FILE), schema.join('\n'));
@@ -922,7 +1068,13 @@ export async function writeDataDump(
       if (skip.has(name))
         throw new DataDumpError(
           'unsupported-skip',
-          `The table "${name}" cannot be left out of the data backup: a restore needs it.`,
+          context.t(
+            `The table "${name}" cannot be left out of the data backup: a restore needs it.`,
+            `La table « ${name} » ne peut pas être exclue de la sauvegarde des données : une restauration en a besoin.`,
+            `Die Tabelle „${name}“ kann nicht aus der Datensicherung ausgelassen werden: Eine Wiederherstellung braucht sie.`,
+            `La tabla “${name}” no se puede excluir de la copia de seguridad de los datos: una restauración la necesita.`,
+            `テーブル「${name}」はデータのバックアップから除外できません：復元に必要です。`,
+          ),
         );
     for (const name of tableNames) {
       if (skip.has(name.toLowerCase())) continue;
@@ -930,11 +1082,19 @@ export async function writeDataDump(
         .prepare('SELECT DISTINCT "table" AS ref FROM pragma_foreign_key_list(?)')
         .all(name) as { ref: string }[];
       const ref = refs.find((r) => skip.has(r.ref.toLowerCase()));
-      if (ref)
+      if (ref) {
+        const other = ref.ref;
         throw new DataDumpError(
           'unsupported-skip',
-          `The table "${name}" refers to "${ref.ref}", which this app leaves out of the data backup: leave "${name}" out too, or keep "${ref.ref}".`,
+          context.t(
+            `The table "${name}" refers to "${other}", which this app leaves out of the data backup: leave "${name}" out too, or keep "${other}".`,
+            `La table « ${name} » fait référence à « ${other} », que cette application exclut de la sauvegarde des données : excluez aussi « ${name} », ou gardez « ${other} ».`,
+            `Die Tabelle „${name}“ verweist auf „${other}“, die diese App aus der Datensicherung auslässt: Lass auch „${name}“ aus oder behalte „${other}“.`,
+            `La tabla “${name}” hace referencia a “${other}”, que esta app excluye de la copia de seguridad de los datos: excluye también “${name}” o conserva “${other}”.`,
+            `テーブル「${name}」は「${other}」を参照していますが、このアプリは「${other}」をデータのバックアップから除外しています。「${name}」も除外するか、「${other}」を残してください。`,
+          ),
         );
+      }
     }
     const tables: DataDumpTable[] = [];
     // a format-2 text was written (else the dump stays format 1, readable by
@@ -944,7 +1104,7 @@ export async function writeDataDump(
       const { columns, orderBy } = tablePlan(db, name);
       const ident = quoteIdent(name);
       const head = `INSERT INTO ${ident}(${columns.map(quoteIdent).join(',')}) VALUES(`;
-      const writer = new PartWriter(staging, name, maxFileBytes);
+      const writer = new PartWriter(staging, name, maxFileBytes, context);
       const skipped = skip.has(name.toLowerCase());
       try {
         // A skipped table: the structure only (schema.sql), one empty file like
@@ -982,7 +1142,7 @@ export async function writeDataDump(
     if (options.appPrefsPath && fs.existsSync(options.appPrefsPath)) {
       fs.writeFileSync(
         path.join(staging, DATA_DUMP_PREFS_FILE),
-        readRegularFile(options.appPrefsPath),
+        readRegularFile(options.appPrefsPath, context),
       );
       appPrefs = true;
     }
@@ -1007,7 +1167,7 @@ export async function writeDataDump(
       appPrefs,
       hash: '',
     };
-    meta.hash = hashDataDump(staging, meta);
+    meta.hash = hashDataDump(staging, meta, context);
     fs.writeFileSync(path.join(staging, DATA_DUMP_GITATTRIBUTES), GITATTRIBUTES_TEXT);
     fs.writeFileSync(path.join(staging, DATA_DUMP_META_FILE), `${JSON.stringify(meta, null, 2)}\n`);
     db.close();
@@ -1033,24 +1193,59 @@ const isNullableString = (v: unknown): boolean => v === null || typeof v === 'st
  * Read and check a dump's meta.json (never trusts its shape). A dump from a
  * NEWER Core is refused.
  */
-export function readDataDumpMeta(dir: string): DataDumpMeta {
+export function readDataDumpMeta(dir: string, context: Translate): DataDumpMeta {
+  const file = DATA_DUMP_META_FILE;
   let raw: unknown;
   try {
-    raw = JSON.parse(readRegularFile(path.join(dir, DATA_DUMP_META_FILE)).toString('utf8'));
+    raw = JSON.parse(readRegularFile(path.join(dir, file), context).toString('utf8'));
   } catch (err) {
     if (err instanceof DataDumpError) throw new DataDumpError('bad-meta', err.message);
-    throw new DataDumpError('bad-meta', `${DATA_DUMP_META_FILE} cannot be read.`);
+    throw new DataDumpError(
+      'bad-meta',
+      context.t(
+        `${file} cannot be read.`,
+        `${file} ne peut pas être lu.`,
+        `${file} kann nicht gelesen werden.`,
+        `No se puede leer ${file}.`,
+        `${file}を読み取れません。`,
+      ),
+    );
   }
   const m = raw as Partial<DataDumpMeta> | null;
+  // `what`: the key at fault, or a few words.
   const bad = (what: string): never => {
-    throw new DataDumpError('bad-meta', `${DATA_DUMP_META_FILE} is not valid (${what}).`);
+    throw new DataDumpError(
+      'bad-meta',
+      context.t(
+        `${file} is not valid (${what}).`,
+        `${file} n'est pas valide (${what}).`,
+        `${file} ist ungültig (${what}).`,
+        `${file} no es válido (${what}).`,
+        `${file}が無効です（${what}）。`,
+      ),
+    );
   };
-  if (!m || typeof m !== 'object') return bad('not an object');
+  if (!m || typeof m !== 'object')
+    return bad(
+      context.t(
+        'not an object',
+        "ce n'est pas un objet",
+        'kein Objekt',
+        'no es un objeto',
+        'オブジェクトではありません',
+      ),
+    );
   if (!Number.isInteger(m.format) || (m.format as number) < 1) return bad('format');
   if ((m.format as number) > DATA_DUMP_FORMAT)
     throw new DataDumpError(
       'newer-format',
-      'This data was saved by a newer version of Tweakable. Update Tweakable to restore it.',
+      context.t(
+        'This data was saved by a newer version of Tweakable. Update Tweakable to restore it.',
+        'Ces données ont été enregistrées par une version plus récente de Tweakable. Mettez Tweakable à jour pour les restaurer.',
+        'Diese Daten wurden von einer neueren Version von Tweakable gespeichert. Aktualisiere Tweakable, um sie wiederherzustellen.',
+        'Estos datos se guardaron con una versión más reciente de Tweakable. Actualiza Tweakable para restaurarlos.',
+        'このデータは新しいバージョンのTweakableで保存されました。復元するにはTweakableを更新してください。',
+      ),
     );
   if (typeof m.writtenAt !== 'string') bad('writtenAt');
   if (!isNullableString(m.machine) || !isNullableString(m.appVersion)) bad('machine / appVersion');
@@ -1080,13 +1275,40 @@ export function readDataDumpMeta(dir: string): DataDumpMeta {
       t.parts < 1 ||
       (t.skipped !== undefined && (t.skipped !== true || t.rows !== 0))
     )
-      bad('a table entry');
+      bad(
+        context.t(
+          'a table entry',
+          'une entrée de table',
+          'ein Tabelleneintrag',
+          'una entrada de tabla',
+          'テーブルの項目',
+        ),
+      );
     const key = t.name.toLowerCase();
-    if (seen.has(key)) bad(`table "${t.name}" listed twice`);
+    if (seen.has(key)) {
+      const name = t.name;
+      bad(
+        context.t(
+          `table "${name}" listed twice`,
+          `table « ${name} » listée deux fois`,
+          `Tabelle „${name}“ zweimal aufgeführt`,
+          `la tabla “${name}” aparece dos veces`,
+          `テーブル「${name}」が2回記載されています`,
+        ),
+      );
+    }
     seen.add(key);
   }
   if (m.tables.some((t, k) => t.name === SEQUENCE_TABLE && k !== m.tables!.length - 1))
-    bad(`${SEQUENCE_TABLE} must come last`);
+    bad(
+      context.t(
+        `${SEQUENCE_TABLE} must come last`,
+        `${SEQUENCE_TABLE} doit venir en dernier`,
+        `${SEQUENCE_TABLE} muss zuletzt kommen`,
+        `${SEQUENCE_TABLE} debe ir al final`,
+        `${SEQUENCE_TABLE}は最後に置く必要があります`,
+      ),
+    );
   return m as DataDumpMeta;
 }
 
@@ -1096,19 +1318,29 @@ interface SchemaStatement {
   sql: string;
 }
 
-function parseSchemaFile(file: string): SchemaStatement[] {
-  const text = readRegularFile(file).toString('utf8').replaceAll('\r\n', '\n');
+function parseSchemaFile(file: string, context: Translate): SchemaStatement[] {
+  const schemaFile = DATA_DUMP_SCHEMA_FILE;
+  const text = readRegularFile(file, context).toString('utf8').replaceAll('\r\n', '\n');
   const statements: SchemaStatement[] = [];
   let current: { type: SchemaType; name: string; lines: string[] } | null = null;
   const close = (): void => {
     if (!current) return;
     const sql = current.lines.join('\n').trim();
-    const problem = schemaStatementProblem(current.type, sql);
-    if (problem)
+    const problem = schemaStatementProblem(current.type, sql, context);
+    if (problem) {
+      const kind = kindName(current.type);
+      const name = current.name;
       throw new DataDumpError(
         'unsupported-schema',
-        `The ${current.type} "${current.name}" in ${DATA_DUMP_SCHEMA_FILE} is refused (${problem}).`,
+        context.t(
+          `The ${kind.en} "${name}" in ${schemaFile} is refused (${problem}).`,
+          `${schemaFile} : impossible d'accepter ${kind.fr} « ${name} » (${problem}).`,
+          `${schemaFile}: ${kind.de} „${name}“ wird abgelehnt (${problem}).`,
+          `${schemaFile}: no se acepta ${kind.es} “${name}” (${problem}).`,
+          `${schemaFile}の${kind.ja}「${name}」は受け付けられません（${problem}）。`,
+        ),
       );
+    }
     statements.push({ type: current.type, name: current.name, sql });
   };
   for (const line of text.split('\n')) {
@@ -1124,7 +1356,13 @@ function parseSchemaFile(file: string): SchemaStatement[] {
       if (typeof name !== 'string')
         throw new DataDumpError(
           'bad-file',
-          `${DATA_DUMP_SCHEMA_FILE} has a malformed header line.`,
+          context.t(
+            `${schemaFile} has a malformed header line.`,
+            `${schemaFile} contient une ligne d'en-tête mal formée.`,
+            `${schemaFile} hat eine fehlerhafte Kopfzeile.`,
+            `${schemaFile} tiene una línea de encabezado mal formada.`,
+            `${schemaFile}に不正な形式のヘッダー行があります。`,
+          ),
         );
       current = { type: header[1] as SchemaType, name, lines: [] };
     } else if (current) {
@@ -1132,7 +1370,13 @@ function parseSchemaFile(file: string): SchemaStatement[] {
     } else if (line.trim() !== '') {
       throw new DataDumpError(
         'bad-file',
-        `${DATA_DUMP_SCHEMA_FILE} does not start with a header line.`,
+        context.t(
+          `${schemaFile} does not start with a header line.`,
+          `${schemaFile} ne commence pas par une ligne d'en-tête.`,
+          `${schemaFile} beginnt nicht mit einer Kopfzeile.`,
+          `${schemaFile} no empieza con una línea de encabezado.`,
+          `${schemaFile}がヘッダー行で始まっていません。`,
+        ),
       );
     }
   }
@@ -1140,8 +1384,14 @@ function parseSchemaFile(file: string): SchemaStatement[] {
   return statements;
 }
 
-async function loadTableFile(db: Db, file: string, tableIdent: string): Promise<void> {
-  assertRegularFile(file);
+async function loadTableFile(
+  db: Db,
+  file: string,
+  tableIdent: string,
+  context: Translate,
+): Promise<void> {
+  assertRegularFile(file, context);
+  const name = path.basename(file);
   const lines = readline.createInterface({
     input: fs.createReadStream(file, { encoding: 'utf8' }),
     crlfDelay: Infinity,
@@ -1157,7 +1407,13 @@ async function loadTableFile(db: Db, file: string, tableIdent: string): Promise<
     if (!parsed)
       throw new DataDumpError(
         'bad-file',
-        `${path.basename(file)}, line ${lineNo}: not a row of this table in the expected form.`,
+        context.t(
+          `${name}, line ${lineNo}: not a row of this table in the expected form.`,
+          `${name}, ligne ${lineNo} : ce n'est pas une ligne de cette table sous la forme attendue.`,
+          `${name}, Zeile ${lineNo}: keine Zeile dieser Tabelle in der erwarteten Form.`,
+          `${name}, línea ${lineNo}: no es una fila de esta tabla con la forma esperada.`,
+          `${name}の${lineNo}行目：このテーブルの行として想定された形式ではありません。`,
+        ),
       );
     if (parsed.values.some((v) => v.text !== undefined)) {
       // A text with line breaks: decoded here and bound, never run as an
@@ -1188,28 +1444,52 @@ async function loadTableFile(db: Db, file: string, tableIdent: string): Promise<
  * failure deletes the partial file and throws a DataDumpError (or SQLite's
  * error).
  */
-export async function restoreDataDump(dir: string, destDbPath: string): Promise<RestoredDataDump> {
-  const meta = readDataDumpMeta(dir);
+export async function restoreDataDump(
+  dir: string,
+  destDbPath: string,
+  context: Translate,
+): Promise<RestoredDataDump> {
+  const meta = readDataDumpMeta(dir, context);
   if (fs.existsSync(destDbPath))
     throw new DataDumpError('destination-exists', `${destDbPath} already exists.`);
-  const statements = parseSchemaFile(path.join(dir, DATA_DUMP_SCHEMA_FILE));
+  const schemaFile = DATA_DUMP_SCHEMA_FILE;
+  const statements = parseSchemaFile(path.join(dir, schemaFile), context);
   const declared = new Set(
     statements.filter((s) => s.type === 'table').map((s) => s.name.toLowerCase()),
   );
   for (const t of meta.tables)
-    if (t.name !== SEQUENCE_TABLE && !declared.has(t.name.toLowerCase()))
+    if (t.name !== SEQUENCE_TABLE && !declared.has(t.name.toLowerCase())) {
+      const name = t.name;
       throw new DataDumpError(
         'bad-file',
-        `The table "${t.name}" is missing from ${DATA_DUMP_SCHEMA_FILE}.`,
+        context.t(
+          `The table "${name}" is missing from ${schemaFile}.`,
+          `La table « ${name} » est absente de ${schemaFile}.`,
+          `Die Tabelle „${name}“ fehlt in ${schemaFile}.`,
+          `La tabla “${name}” no está en ${schemaFile}.`,
+          `${schemaFile}にテーブル「${name}」がありません。`,
+        ),
       );
-  const hash = hashDataDump(dir, meta); // also checks every listed file exists and is a plain file
+    }
+  // Also checks every listed file exists and is a plain file.
+  const hash = hashDataDump(dir, meta, context);
   let appPrefs: Buffer | null = null;
   if (meta.appPrefs) {
-    appPrefs = readRegularFile(path.join(dir, DATA_DUMP_PREFS_FILE));
+    const prefsFile = DATA_DUMP_PREFS_FILE;
+    appPrefs = readRegularFile(path.join(dir, prefsFile), context);
     try {
       JSON.parse(appPrefs.toString('utf8'));
     } catch {
-      throw new DataDumpError('bad-file', `${DATA_DUMP_PREFS_FILE} is not valid JSON.`);
+      throw new DataDumpError(
+        'bad-file',
+        context.t(
+          `${prefsFile} is not valid JSON.`,
+          `${prefsFile} n'est pas un JSON valide.`,
+          `${prefsFile} ist kein gültiges JSON.`,
+          `${prefsFile} no es un JSON válido.`,
+          `${prefsFile}は有効なJSONではありません。`,
+        ),
+      );
     }
   }
 
@@ -1232,20 +1512,35 @@ export async function restoreDataDump(dir: string, destDbPath: string): Promise<
         if (!exists)
           throw new DataDumpError(
             'bad-file',
-            `${SEQUENCE_TABLE} is listed but no table uses AUTOINCREMENT.`,
+            context.t(
+              `${SEQUENCE_TABLE} is listed but no table uses AUTOINCREMENT.`,
+              `${SEQUENCE_TABLE} est listée mais aucune table n'utilise AUTOINCREMENT.`,
+              `${SEQUENCE_TABLE} ist aufgeführt, aber keine Tabelle verwendet AUTOINCREMENT.`,
+              `${SEQUENCE_TABLE} figura en la lista, pero ninguna tabla usa AUTOINCREMENT.`,
+              `${SEQUENCE_TABLE}が記載されていますが、AUTOINCREMENTを使うテーブルはありません。`,
+            ),
           );
         db.exec(`DELETE FROM ${SEQUENCE_TABLE}`);
       }
-      for (const rel of tableFiles(t.name, t.parts))
-        await loadTableFile(db, path.join(dir, rel), quoteIdent(t.name));
+      for (const rel of tableFiles(t.name, t.parts, context))
+        await loadTableFile(db, path.join(dir, rel), quoteIdent(t.name), context);
       const n = Number(
         (db.prepare(`SELECT count(*) AS n FROM ${quoteIdent(t.name)}`).get() as { n: number }).n,
       );
-      if (n !== t.rows)
+      if (n !== t.rows) {
+        const name = t.name;
+        const saved = t.rows;
         throw new DataDumpError(
           'row-count',
-          `The table "${t.name}" has ${n} rows instead of the ${t.rows} saved - the data files are incomplete.`,
+          context.t(
+            `The table "${name}" has ${n} rows instead of the ${saved} saved - the data files are incomplete.`,
+            `La table « ${name} » a ${n} lignes au lieu des ${saved} enregistrées - les fichiers de données sont incomplets.`,
+            `Die Tabelle „${name}“ hat ${n} Zeilen statt der ${saved} gespeicherten - die Datendateien sind unvollständig.`,
+            `La tabla “${name}” tiene ${n} filas en lugar de las ${saved} guardadas: los archivos de datos están incompletos.`,
+            `テーブル「${name}」は${n}行で、保存された${saved}行と一致しません。データファイルが不完全です。`,
+          ),
         );
+      }
     }
     db.exec('COMMIT');
 
@@ -1260,15 +1555,32 @@ export async function restoreDataDump(dir: string, destDbPath: string): Promise<
       unknown
     >[];
     if (integrity.length !== 1 || Object.values(integrity[0])[0] !== 'ok')
-      throw new DataDumpError('integrity', 'The rebuilt database fails its integrity check.');
+      throw new DataDumpError(
+        'integrity',
+        context.t(
+          'The rebuilt database fails its integrity check.',
+          "La base de données reconstruite ne passe pas la vérification d'intégrité.",
+          'Die wiederhergestellte Datenbank besteht die Integritätsprüfung nicht.',
+          'La base de datos reconstruida no supera la comprobación de integridad.',
+          '再構築したデータベースが整合性チェックに失敗しました。',
+        ),
+      );
     const violations = Number(
       (db.prepare('SELECT count(*) AS n FROM pragma_foreign_key_check').get() as { n: number }).n,
     );
-    if (violations > meta.foreignKeyViolations)
+    if (violations > meta.foreignKeyViolations) {
+      const saved = meta.foreignKeyViolations;
       throw new DataDumpError(
         'foreign-key',
-        `The rebuilt database has ${violations} broken references between tables (the saved one had ${meta.foreignKeyViolations}).`,
+        context.t(
+          `The rebuilt database has ${violations} broken references between tables (the saved one had ${saved}).`,
+          `La base de données reconstruite a ${violations} références rompues entre tables (celle enregistrée en avait ${saved}).`,
+          `Die wiederhergestellte Datenbank hat ${violations} defekte Verweise zwischen Tabellen (die gespeicherte hatte ${saved}).`,
+          `La base de datos reconstruida tiene ${violations} referencias rotas entre tablas (la guardada tenía ${saved}).`,
+          `再構築したデータベースには、テーブル間の壊れた参照が${violations}件あります（保存されたものは${saved}件でした）。`,
+        ),
       );
+    }
     db.close();
     dbOpen = false;
     return { meta, hash, appPrefs };

@@ -43,7 +43,8 @@
    * How an accelerator reads on screen ('Ctrl+Alt+Num 0'); "None" when there is
    * no key.
    */
-  const showAccel = (accel: string) => formatAccel(accel) || context.t('None', 'Aucun');
+  const showAccel = (accel: string) =>
+    formatAccel(accel) || context.t('None', 'Aucun', 'Keine', 'Ninguno', 'なし');
 
   /**
    * The key shown for a shortcut: the one the desktop really uses when it
@@ -91,14 +92,21 @@
       error = context.t(
         'Add Ctrl, Alt, Shift or Meta to the key (Escape cancels).',
         'Ajoutez Ctrl, Alt, Maj ou Méta à la touche (Échap annule).',
+        'Füge der Taste Ctrl, Alt, Shift oder Meta hinzu (Escape bricht ab).',
+        'Añade Ctrl, Alt, Shift o Meta a la tecla (Escape cancela).',
+        'キーにCtrl、Alt、ShiftまたはMetaを組み合わせてください（Escapeでキャンセル）。',
       );
       return;
     }
     const other = shortcuts?.shortcuts?.find((s: any) => s.id !== capturing && s.key === accel);
     if (other) {
+      const key = showAccel(accel);
       error = context.t(
-        `${showAccel(accel)} is already used by "${other.label}".`,
-        `${showAccel(accel)} est déjà utilisé par « ${other.label} ».`,
+        `${key} is already used by “${other.label}”.`,
+        `${key} est déjà utilisé par « ${other.label} ».`,
+        `${key} wird bereits von „${other.label}“ verwendet.`,
+        `${key} ya lo usa “${other.label}”.`,
+        `${key}はすでに「${other.label}」で使われています。`,
       );
       return;
     }
@@ -131,20 +139,30 @@
         type="button"
         onclick={() => (capturing === s.id ? endCapture() : startCapture(s.id))}
         >{capturing === s.id
-          ? context.t('Press the keys…', 'Tapez les touches…')
+          ? context.t(
+              'Press the keys…',
+              'Tapez les touches…',
+              'Tasten drücken…',
+              'Pulsa las teclas…',
+              'キーを押してください…',
+            )
           : showKey(s)}</button
       >
       <button
         class="btn"
         type="button"
         disabled={capturing != null || s.key === s.defaultKey}
-        onclick={() => endCapture(s.id, s.defaultKey)}>{context.t('Default', 'Par défaut')}</button
+        onclick={() => endCapture(s.id, s.defaultKey)}
+        >{context.t('Default', 'Par défaut', 'Standard', 'Predeterminado', '既定')}</button
       >
       {#if status === 'taken'}
         <span class="note bad"
           >{context.t(
             'Not available: another app or the system already uses this combination.',
             'Indisponible : une autre application ou le système utilise déjà cette combinaison.',
+            'Nicht verfügbar: Eine andere App oder das System verwendet diese Kombination bereits.',
+            'No disponible: otra app o el sistema ya usa esta combinación.',
+            '使用できません：ほかのアプリかシステムがすでにこの組み合わせを使っています。',
           )}</span
         >
       {:else if status === 'pending'}
@@ -152,6 +170,9 @@
           >{context.t(
             'Waiting for the system to confirm this key…',
             'En attente de la confirmation de cette touche par le système…',
+            'Warten, bis das System diese Taste bestätigt…',
+            'Esperando a que el sistema confirme esta tecla…',
+            'システムがこのキーを確認するのを待っています…',
           )}</span
         >
       {:else if status === 'unset'}
@@ -159,11 +180,20 @@
           >{context.t(
             "No key is set for it in the system's keyboard settings.",
             'Aucune touche ne lui est attribuée dans les réglages de clavier du système.',
+            'Diesem Tastenkürzel ist in den Tastatureinstellungen des Systems keine Taste zugewiesen.',
+            'No tiene ninguna tecla asignada en los ajustes de teclado del sistema.',
+            'システムのキーボード設定でキーが割り当てられていません。',
           )}</span
         >
       {:else if status === 'shared'}
         <span class="note"
-          >{context.t('Not confirmed by the system.', 'Non confirmée par le système.')}</span
+          >{context.t(
+            'Not confirmed by the system.',
+            'Non confirmée par le système.',
+            'Vom System nicht bestätigt.',
+            'No confirmado por el sistema.',
+            'システムで確認されていません。',
+          )}</span
         >
       {/if}
     </div>
@@ -177,11 +207,17 @@
         {context.t(
           'On this desktop the system can hold these keys, so that nothing else reacts to them. Until it has confirmed a key, that key may also act in the app in front, or not come through at all. The system will show its own window to confirm them.',
           "Sur ce bureau, le système peut détenir ces touches, pour que rien d'autre n'y réagisse. Tant qu'il n'a pas confirmé une touche, celle-ci peut aussi agir dans l'application au premier plan, ou ne pas passer du tout. Le système affichera sa propre fenêtre pour les confirmer.",
+          'Auf diesem Desktop kann das System diese Tasten für sich reservieren, damit nichts anderes auf sie reagiert. Solange es eine Taste nicht bestätigt hat, kann sie auch in der App im Vordergrund wirken oder gar nicht ankommen. Das System zeigt ein eigenes Fenster, um sie zu bestätigen.',
+          'En este escritorio, el sistema puede reservar estas teclas para que nada más reaccione a ellas. Hasta que confirme una tecla, esa tecla puede actuar también en la app en primer plano, o no llegar en absoluto. El sistema mostrará su propia ventana para confirmarlas.',
+          'このデスクトップでは、システムがこれらのキーを確保して、ほかのものが反応しないようにできます。システムがキーを確認するまでは、そのキーが前面のアプリでも動作したり、まったく届かなかったりすることがあります。確認のため、システムが独自のウィンドウを表示します。',
         )}
       {:else}
         {context.t(
           'On this desktop the system holds these keys: it asks you to confirm a new one, and they can also be changed in its own keyboard settings.',
           "Sur ce bureau, c'est le système qui détient ces touches : il vous demande de confirmer une nouvelle touche, et elles peuvent aussi être changées dans ses propres réglages de clavier.",
+          'Auf diesem Desktop reserviert das System diese Tasten: Es bittet dich, eine neue zu bestätigen, und sie lassen sich auch in seinen eigenen Tastatureinstellungen ändern.',
+          'En este escritorio, el sistema reserva estas teclas: te pide que confirmes cada tecla nueva, y también se pueden cambiar en sus propios ajustes de teclado.',
+          'このデスクトップでは、システムがこれらのキーを管理しています：新しいキーには確認を求められます。また、システムのキーボード設定でも変更できます。',
         )}
       {/if}
     </p>
@@ -192,7 +228,13 @@
           type="button"
           disabled={capturing != null}
           onclick={async () => (shortcuts = (await bridge()?.confirm?.()) ?? shortcuts)}
-          >{context.t('Confirm with the system', 'Confirmer avec le système')}</button
+          >{context.t(
+            'Confirm with the system',
+            'Confirmer avec le système',
+            'Mit dem System bestätigen',
+            'Confirmar con el sistema',
+            'システムで確認',
+          )}</button
         >
       {/if}
       {#if shortcuts.system.canConfigure}
@@ -200,6 +242,9 @@
           >{context.t(
             "Open the system's keyboard settings",
             'Ouvrir les réglages de clavier du système',
+            'Tastatureinstellungen des Systems öffnen',
+            'Abrir los ajustes de teclado del sistema',
+            'システムのキーボード設定を開く',
           )}</button
         >
       {/if}
@@ -210,13 +255,18 @@
       {context.t(
         'On this desktop, these keys may not work while another program is in front.',
         "Sur ce bureau, ces touches peuvent ne pas fonctionner lorsqu'un autre programme est au premier plan.",
+        'Auf diesem Desktop funktionieren diese Tasten eventuell nicht, während ein anderes Programm im Vordergrund ist.',
+        'En este escritorio, puede que estas teclas no funcionen mientras otro programa esté en primer plano.',
+        'このデスクトップでは、ほかのプログラムが前面にあるときに、これらのキーが動作しないことがあります。',
       )}
     </p>
   {/if}
 {/if}
 
 <style>
-  /* One shortcut: its name, its key (click to change), Default; a note below. */
+  /*
+   * One shortcut: its name, its key (click to change), Default; a note below.
+   */
   .row {
     display: grid;
     grid-template-columns: minmax(110px, 160px) minmax(150px, 190px) auto;

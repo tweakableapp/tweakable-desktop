@@ -35,8 +35,17 @@ import {
   type InstallResult,
   type SignerCheck,
 } from './agent-cli';
-import { DOWNLOAD_STALL_MS, downloadFile } from './agent-download';
+import {
+  DOWNLOAD_STALL_MS,
+  checksumVerifiedLine,
+  downloadFile,
+  downloadNotPrepared,
+  downloadingLine,
+  failedLine,
+  signatureVerifiedLine,
+} from './agent-download';
 import { errorText } from './error-text';
+import type { Translate } from './i18n';
 import {
   GROK_DOWNLOAD_BASES,
   findGrokBinary,
@@ -90,16 +99,32 @@ export function grokDownloadSources(
 /**
  * What a finished download must pass (pure, for the tests): an executable for
  * the OS, and the expected SHA-256 when there is one. Null = it passed, else
- * why not.
+ * why not (worded by `tr`).
  */
 export function judgeGrokDownload(
   plat: GrokPlatform,
   got: { head: Uint8Array; sha256: string },
   expectedSha256: string | null,
+  tr: Translate,
 ): string | null {
-  if (!grokBinaryMagicOk(plat, got.head)) return 'not an executable for this system';
+  if (!grokBinaryMagicOk(plat, got.head)) {
+    return tr.t(
+      'not an executable for this system',
+      'ce n’est pas un exécutable pour ce système',
+      'keine ausführbare Datei für dieses System',
+      'no es un ejecutable para este sistema',
+      'このシステム用の実行ファイルではありません',
+    );
+  }
   if (expectedSha256 && got.sha256 !== expectedSha256) {
-    return `its checksum ${got.sha256} is not the pinned build's ${expectedSha256}`;
+    const sum = got.sha256;
+    return tr.t(
+      `its checksum ${sum} is not the pinned build's ${expectedSha256}`,
+      `sa somme de contrôle ${sum} n’est pas celle du build épinglé, ${expectedSha256}`,
+      `die Prüfsumme ${sum} entspricht nicht der des festgelegten Builds (${expectedSha256})`,
+      `su suma de comprobación ${sum} no es la de la compilación fijada, ${expectedSha256}`,
+      `チェックサム${sum}が固定ビルドの${expectedSha256}と一致しません`,
+    );
   }
   return null;
 }
@@ -122,26 +147,27 @@ export const GROK_WIN_SIGNER = 'X Corp.';
 
 /**
  * Judge an Authenticode answer for xAI (agent-cli.ts judgeWinSignature; pure,
- * for the tests): null = a valid signature by GROK_WIN_SIGNER, else why not.
+ * for the tests): null = a valid signature by GROK_WIN_SIGNER, else why not
+ * (worded by `tr`).
  */
-export function judgeGrokWinSignature(output: string): string | null {
-  return judgeWinSignature(output, GROK_WIN_SIGNER, 'xAI');
+export function judgeGrokWinSignature(output: string, tr: Translate): string | null {
+  return judgeWinSignature(output, GROK_WIN_SIGNER, 'xAI', tr);
 }
 
 /**
  * Windows: is `file` signed by xAI (agent-cli.ts checkWinSigner, ~1 s)?
- * Null = it is, else why not.
+ * Null = it is, else why not (worded by `tr`).
  */
-export function checkGrokWinSigner(file: string): Promise<string | null> {
-  return checkWinSigner(file, GROK_WIN_SIGNER, 'xAI');
+export function checkGrokWinSigner(file: string, tr: Translate): Promise<string | null> {
+  return checkWinSigner(file, GROK_WIN_SIGNER, 'xAI', tr);
 }
 
 /**
  * macOS: is `file` signed by xAI (codesign, ~0.5 s)? Null = it is, else why
- * not.
+ * not (worded by `tr`).
  */
-export function checkGrokMacSigner(file: string): Promise<string | null> {
-  return checkMacSigner(file, GROK_MAC_TEAM_ID, 'xAI');
+export function checkGrokMacSigner(file: string, tr: Translate): Promise<string | null> {
+  return checkMacSigner(file, GROK_MAC_TEAM_ID, 'xAI', tr);
 }
 
 export interface GrokInstallOptions {
@@ -155,6 +181,10 @@ export interface GrokInstallOptions {
    * Progress lines for the panel's consent card.
    */
   onOutput: (text: string) => void;
+  /**
+   * Words the progress lines and a failure (the install card shows both).
+   */
+  tr: Translate;
   /**
    * The SHA-256 required; default: the pinned build's (grokPinnedSha256).
    */
@@ -178,7 +208,7 @@ export interface GrokInstallOptions {
  * Install `version` into `installDir` (a no-op when it is there already).
  */
 export async function installGrok(opts: GrokInstallOptions): Promise<InstallResult> {
-  const { installDir, plat, version, onOutput } = opts;
+  const { installDir, plat, version, onOutput, tr } = opts;
   const already = findGrokBinary(installDir, plat);
   if (already) return { ok: true, binary: already };
   const expected = opts.sha256 !== undefined ? opts.sha256 : grokPinnedSha256(version, plat);
@@ -202,7 +232,7 @@ export async function installGrok(opts: GrokInstallOptions): Promise<InstallResu
   const failures: string[] = [];
   let passed = false;
   for (const source of sources) {
-    onOutput(`Downloading ${source.url}\n`);
+    onOutput(downloadingLine(tr, source.url));
     // Its checksum is the binary's: hashed once unpacked.
     const got = await downloadFile(source.url, download, {
       fetchImpl: opts.fetchImpl ?? fetch,
@@ -210,34 +240,66 @@ export async function installGrok(opts: GrokInstallOptions): Promise<InstallResu
       onOutput,
       hash: 'sha256',
       maxBytes: GROK_MAX_BINARY_BYTES,
+      tr,
       unpack: () =>
         source.compression === 'zst' ? zlib.createZstdDecompress() : zlib.createGunzip(),
     });
     let why =
       'error' in got
         ? got.error
-        : judgeGrokDownload(plat, { head: got.head, sha256: got.digest }, expected);
-    if (!why && checkSigner) why = await checkSigner(download);
+        : judgeGrokDownload(plat, { head: got.head, sha256: got.digest }, expected, tr);
+    if (!why && checkSigner) why = await checkSigner(download, tr);
     if (!why) {
       passed = true;
       break;
     }
-    onOutput(`  failed: ${why}\n`);
-    failures.push(`${source.url}: ${why}`);
+    onOutput(failedLine(tr, why));
+    const url = source.url;
+    failures.push(
+      tr.t(
+        `${url}: ${why}`,
+        `${url} : ${why}`,
+        `${url}: ${why}`,
+        `${url}: ${why}`,
+        `${url}：${why}`,
+      ),
+    );
     fs.rmSync(download, { force: true });
   }
   if (!passed) {
     fs.rmSync(staging, { recursive: true, force: true });
-    return { ok: false, error: `could not download Grok ${version}: ${failures.join(' / ')}` };
+    // Each source's failure, one after the other (a full-width slash in
+    // Japanese).
+    const tried = { slash: failures.join(' / '), ja: failures.join('／') };
+    return {
+      ok: false,
+      error: tr.t(
+        `could not download Grok ${version}: ${tried.slash}`,
+        `impossible de télécharger Grok ${version} : ${tried.slash}`,
+        `Grok ${version} konnte nicht heruntergeladen werden: ${tried.slash}`,
+        `no se pudo descargar Grok ${version}: ${tried.slash}`,
+        `Grok ${version}をダウンロードできませんでした：${tried.ja}`,
+      ),
+    };
   }
   try {
     if (plat.os !== 'windows') fs.chmodSync(download, 0o755);
     fs.renameSync(download, grokBinaryPath(staging, plat));
   } catch (err) {
     fs.rmSync(staging, { recursive: true, force: true });
-    return { ok: false, error: `could not prepare the download: ${errorText(err)}` };
+    return { ok: false, error: downloadNotPrepared(tr, errorText(err)) };
   }
-  onOutput(expected ? '  checksum verified\n' : '  downloaded (no checksum for this version)\n');
-  if (checkSigner) onOutput('  signature verified\n');
-  return commitStagedInstall(staging, installDir, (dir) => findGrokBinary(dir, plat), plat.bin);
+  onOutput(
+    expected
+      ? checksumVerifiedLine(tr)
+      : tr.t(
+          '  downloaded (no checksum for this version)\n',
+          '  téléchargé (aucune somme de contrôle pour cette version)\n',
+          '  heruntergeladen (keine Prüfsumme für diese Version)\n',
+          '  descargado (no hay suma de comprobación para esta versión)\n',
+          '  ダウンロードしました（このバージョンのチェックサムはありません）\n',
+        ),
+  );
+  if (checkSigner) onOutput(signatureVerifiedLine(tr));
+  return commitStagedInstall(staging, installDir, (dir) => findGrokBinary(dir, plat), plat.bin, tr);
 }

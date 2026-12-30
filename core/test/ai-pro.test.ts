@@ -19,6 +19,7 @@ import {
   type AiAccess,
 } from '../src/ai-pro.ts';
 import { BUILDABLE_PROVIDERS, readinessSettingsMessage } from '../src/model-factory.ts';
+import { translator } from '../src/i18n.ts';
 import { PRO_FEATURES } from '../src/pro-features.ts';
 
 test('free without Pro: OpenAI (key or Codex), Claude with an API key, Google Gemini, the Grok Build terminal', () => {
@@ -116,7 +117,7 @@ test('the provider pill: Anthropic is not marked (its API key is free), its Pro 
 test('the `ai` Pro feature exists, and the settings message names the free options', () => {
   assert.equal(PRO_FEATURES.ai, '2026-10-24');
   assert.equal(PRO_FEATURES.sharedFolders, '2026-10-24');
-  const msg = readinessSettingsMessage('pro-required');
+  const msg = readinessSettingsMessage(translator('en'), 'pro-required');
   assert.match(msg, /Tweakable Pro/);
   assert.match(msg, /OpenAI/);
   assert.match(msg, /Gemini/);

@@ -24,6 +24,7 @@ import path from 'node:path';
 import { writeFileAtomic } from './atomic-file';
 import { compareVersions } from './version-compare';
 import { GROK_VERSION, isGrokVersion } from './grok';
+import type { Translate } from './i18n';
 
 export const GROK_STABLE_URL = 'https://x.ai/cli/stable';
 
@@ -114,29 +115,53 @@ export function writeGrokChannel(toolsDir: string, record: GrokChannelRecord): v
 }
 
 /**
- * The `stable` pointer as xAI serves it (one line, "1.0.97").
+ * The `stable` pointer as xAI serves it (one line, "1.0.97"); a failure
+ * throws a text for Settings > AI, worded by `tr`.
  */
 export async function fetchGrokPointer(
+  tr: Translate,
   fetchImpl: typeof fetch = fetch,
   timeoutMs = 15_000,
 ): Promise<string> {
   const res = await fetchImpl(GROK_STABLE_URL, { signal: AbortSignal.timeout(timeoutMs) });
-  if (!res.ok) throw new Error(`x.ai answered ${res.status}`);
+  if (!res.ok) {
+    throw new Error(
+      tr.t(
+        `x.ai answered ${res.status}`,
+        `x.ai a répondu ${res.status}`,
+        `x.ai hat mit ${res.status} geantwortet`,
+        `x.ai respondió ${res.status}`,
+        `x.aiが${res.status}を返しました`,
+      ),
+    );
+  }
   const text = (await res.text()).trim();
-  if (!isGrokVersion(text)) throw new Error('x.ai/cli/stable does not name a version');
+  if (!isGrokVersion(text)) {
+    throw new Error(
+      tr.t(
+        'x.ai/cli/stable does not name a version',
+        'x.ai/cli/stable n’indique aucune version',
+        'x.ai/cli/stable nennt keine Version',
+        'x.ai/cli/stable no indica ninguna versión',
+        'x.ai/cli/stableにバージョンが示されていません',
+      ),
+    );
+  }
   return text;
 }
 
 /**
  * One channel check (the update run holds the update lock): read the pointer,
- * fold it into the record, return the channel's version.
+ * fold it into the record, return the channel's version (a failure: a text
+ * worded by `tr`).
  */
 export async function checkGrokChannel(
   toolsDir: string,
+  tr: Translate,
   fetchImpl: typeof fetch = fetch,
   now: number = Date.now(),
 ): Promise<string> {
-  const pointer = await fetchGrokPointer(fetchImpl);
+  const pointer = await fetchGrokPointer(tr, fetchImpl);
   const record = nextGrokChannel(readGrokChannel(toolsDir), pointer, now);
   writeGrokChannel(toolsDir, record);
   return grokChannelVersion(record);

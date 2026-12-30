@@ -60,7 +60,7 @@ export interface ChoiceDialogSpec {
   cancelId: number;
   icon: 'question' | 'warning';
   /**
-   * The page language (`en` / `fr`).
+   * The page language (a Lang code: `en`, `fr`, `de`, `es`, `ja`).
    */
   lang: string;
 }

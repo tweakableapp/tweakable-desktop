@@ -49,7 +49,15 @@ export function getNotes(context: ContextServer): Promise<Note[]> {
 function parseId(context: ContextServer, id: unknown): number {
   const n = Number(id);
   if (!Number.isInteger(n) || n <= 0) {
-    throw new Error(context.t('Invalid id.', 'Identifiant invalide.'));
+    throw new Error(
+      context.t(
+        'Invalid id.',
+        'Identifiant invalide.',
+        'Ungültige ID.',
+        'ID no válido.',
+        '無効なIDです。',
+      ),
+    );
   }
   return n;
 }
@@ -58,14 +66,30 @@ function cleanTitle(context: ContextServer, value: unknown): string {
   const title = String(value ?? '').trim();
   if (!title) {
     // Server-side messages localize through the context too (context.t).
-    throw new Error(context.t('A title is required.', 'Un titre est requis.'));
+    throw new Error(
+      context.t(
+        'A title is required.',
+        'Un titre est requis.',
+        'Ein Titel ist erforderlich.',
+        'El título es obligatorio.',
+        'タイトルは必須です。',
+      ),
+    );
   }
   return title.slice(0, TITLE_MAX);
 }
 
 function cleanColor(context: ContextServer, value: unknown) {
   if (!isNoteColor(value)) {
-    throw new Error(context.t('Unknown color.', 'Couleur inconnue.'));
+    throw new Error(
+      context.t(
+        'Unknown color.',
+        'Couleur inconnue.',
+        'Unbekannte Farbe.',
+        'Color desconocido.',
+        '不明な色です。',
+      ),
+    );
   }
   return value;
 }
@@ -77,7 +101,15 @@ function cleanColor(context: ContextServer, value: unknown) {
 function cleanPosition(context: ContextServer, value: unknown): number {
   const n = Number(value);
   if (!Number.isFinite(n)) {
-    throw new Error(context.t('Invalid position.', 'Position invalide.'));
+    throw new Error(
+      context.t(
+        'Invalid position.',
+        'Position invalide.',
+        'Ungültige Position.',
+        'Posición no válida.',
+        '無効な位置です。',
+      ),
+    );
   }
   return Math.max(0, Math.round(n));
 }
@@ -89,7 +121,15 @@ function cleanPosition(context: ContextServer, value: unknown): number {
 function cleanSize(context: ContextServer, value: unknown, min: number): number {
   const n = Number(value);
   if (!Number.isFinite(n)) {
-    throw new Error(context.t('Invalid size.', 'Taille invalide.'));
+    throw new Error(
+      context.t(
+        'Invalid size.',
+        'Taille invalide.',
+        'Ungültige Größe.',
+        'Tamaño no válido.',
+        '無効なサイズです。',
+      ),
+    );
   }
   return Math.min(NOTE_CARD.maxSize, Math.max(min, Math.round(n)));
 }
@@ -127,7 +167,15 @@ export async function addNote(context: ContextServer, input: any): Promise<Note>
     if (afterId !== null) {
       const afterOrder = await getListOrder(ctx, afterId);
       if (afterOrder === null) {
-        throw new Error(context.t('Note not found.', 'Note introuvable.'));
+        throw new Error(
+          context.t(
+            'Note not found.',
+            'Note introuvable.',
+            'Notiz nicht gefunden.',
+            'Nota no encontrada.',
+            'メモが見つかりません。',
+          ),
+        );
       }
       await shiftListOrderAfter(ctx, afterOrder);
       listOrder = afterOrder + 1;
@@ -183,16 +231,40 @@ export async function importNoteFiles(
  */
 export async function reorderNotes(context: ContextServer, ids: unknown): Promise<void> {
   if (!Array.isArray(ids)) {
-    throw new Error(context.t('Invalid order.', 'Ordre invalide.'));
+    throw new Error(
+      context.t(
+        'Invalid order.',
+        'Ordre invalide.',
+        'Ungültige Reihenfolge.',
+        'Orden no válido.',
+        '無効な順序です。',
+      ),
+    );
   }
   const order = ids.map((id) => parseId(context, id));
   if (new Set(order).size !== order.length) {
-    throw new Error(context.t('Invalid order.', 'Ordre invalide.'));
+    throw new Error(
+      context.t(
+        'Invalid order.',
+        'Ordre invalide.',
+        'Ungültige Reihenfolge.',
+        'Orden no válido.',
+        '無効な順序です。',
+      ),
+    );
   }
   await runInTransaction(context, async (ctx) => {
     const current = await listNoteIds(ctx);
     if (order.some((id) => !current.includes(id))) {
-      throw new Error(context.t('Note not found.', 'Note introuvable.'));
+      throw new Error(
+        context.t(
+          'Note not found.',
+          'Note introuvable.',
+          'Notiz nicht gefunden.',
+          'Nota no encontrada.',
+          'メモが見つかりません。',
+        ),
+      );
     }
     const rest = current.filter((id) => !order.includes(id));
     for (const [i, id] of [...order, ...rest].entries()) await setListOrder(ctx, id, i);
@@ -222,7 +294,15 @@ export async function updateNote(context: ContextServer, id: unknown, patch: any
 
   return runInTransaction(context, async (ctx) => {
     if (!(await getNote(ctx, noteId))) {
-      throw new Error(context.t('Note not found.', 'Note introuvable.'));
+      throw new Error(
+        context.t(
+          'Note not found.',
+          'Note introuvable.',
+          'Notiz nicht gefunden.',
+          'Nota no encontrada.',
+          'メモが見つかりません。',
+        ),
+      );
     }
     await updateNoteRow(ctx, noteId, fields);
     return (await getNote(ctx, noteId)) as Note;
@@ -266,18 +346,36 @@ export async function seedSampleNotesOnce(context: ContextServer): Promise<void>
   if (await getSetting(context, SAMPLES_SEEDED_KEY)) return;
   const samples = [
     {
-      title: context.t('Welcome!', 'Bienvenue !'),
+      title: context.t(
+        'Welcome!',
+        'Bienvenue !',
+        'Willkommen!',
+        '¡Te damos la bienvenida!',
+        'ようこそ！',
+      ),
       body: context.t(
         'This app is yours. Ask the Assistant to change anything you see, or to turn it into something else entirely.',
         "Cette application vous appartient. Demandez à l'Assistant de modifier tout ce que vous voyez, ou d'en faire tout autre chose.",
+        'Diese App gehört dir. Bitte den Assistenten, alles zu ändern, was du siehst, oder sie in etwas völlig anderes zu verwandeln.',
+        'Esta app es tuya. Pídele al asistente que cambie cualquier cosa que veas, o que la convierta en algo totalmente distinto.',
+        'このアプリはあなたのものです。目に見えるものを何でも変えるよう、またはまったく別のものに作り変えるよう、アシスタントに頼んでください。',
       ),
       color: 'yellow',
     },
     {
-      title: context.t('Drag me around', 'Déplacez-moi'),
+      title: context.t(
+        'Drag me around',
+        'Déplacez-moi',
+        'Zieh mich herum',
+        'Arrástrame',
+        'ドラッグして動かしてください',
+      ),
       body: context.t(
         'Notes live on the board. Their positions are saved in the app database.',
         "Les notes vivent sur le tableau. Leur position est enregistrée dans la base de données de l'application.",
+        'Notizen hängen an der Pinnwand. Ihre Positionen werden in der Datenbank der App gespeichert.',
+        'Las notas están en el tablero. Sus posiciones se guardan en la base de datos de la app.',
+        'メモはボード上に置かれます。位置はアプリのデータベースに保存されます。',
       ),
       color: 'blue',
     },
@@ -285,18 +383,33 @@ export async function seedSampleNotesOnce(context: ContextServer): Promise<void>
       title: context.t(
         'Double-click a note to edit it',
         'Double-cliquez sur une note pour la modifier',
+        'Doppelklicke auf eine Notiz, um sie zu bearbeiten',
+        'Haz doble clic en una nota para editarla',
+        'メモをダブルクリックして編集',
       ),
       body: context.t(
         'Or click the pencil that shows on it. Its title, text and color open in a small window. Changes save on their own.',
         "Ou cliquez sur le crayon qui apparaît dessus. Son titre, son texte et sa couleur s'ouvrent dans une petite fenêtre. Les modifications s'enregistrent toutes seules.",
+        'Oder klicke auf den Stift, der darauf erscheint. Titel, Text und Farbe öffnen sich in einem kleinen Fenster. Änderungen werden automatisch gespeichert.',
+        'O haz clic en el lápiz que aparece encima. Su título, texto y color se abren en una ventana pequeña. Los cambios se guardan solos.',
+        'または、表示される鉛筆アイコンをクリックします。タイトル、テキスト、色が小さなウィンドウで開きます。変更は自動的に保存されます。',
       ),
       color: 'green',
     },
     {
-      title: context.t('Zoom in and out', 'Zoomez'),
+      title: context.t(
+        'Zoom in and out',
+        'Zoomez',
+        'Hinein- und herauszoomen',
+        'Acercar y alejar',
+        '拡大と縮小',
+      ),
       body: context.t(
         'The whole app is zoomable (Ctrl/Cmd + mouse wheel, or the zoom buttons at the top), and this board zooms on its own too. A handy default for many apps.',
         "Toute l'application est zoomable (Ctrl/Cmd + molette, ou les boutons de zoom en haut), et ce tableau a aussi son propre zoom. Un choix par défaut pratique pour bien des applications.",
+        'Die ganze App ist zoombar (Ctrl/Cmd + Mausrad oder die Zoom-Schaltflächen oben), und diese Pinnwand hat zusätzlich ihren eigenen Zoom. Ein praktischer Standard für viele Apps.',
+        'Toda la app admite zoom (Ctrl/Cmd + rueda del ratón, o los botones de zoom de arriba), y este tablero también hace zoom por su cuenta. Un punto de partida práctico para muchas apps.',
+        'アプリ全体をズームできます（Ctrl/Cmd + マウスホイール、または上部のズームボタン）。このボードも単独でズームできます。多くのアプリで便利な初期設定です。',
       ),
       color: 'purple',
     },

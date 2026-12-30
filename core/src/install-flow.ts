@@ -52,7 +52,7 @@ import { ContextServer } from './context-server';
 import { fatalExit, exitCore, relaunchCore } from './core-exit';
 import { resolveAppDataDir } from './app-data-dir';
 import { dataFilesIn, clearPendingData, fileDataProblem, stagePendingData } from './data-replace';
-import { initDb } from './db';
+import { openCoreDb } from './first-config';
 import { errorText } from './error-text';
 import { freeFilePath } from './free-file-path';
 import {
@@ -63,9 +63,9 @@ import {
   localAppSlug,
   appPayloadExtension,
   splitAppSignatureTrailer,
-  extractPayloadBytes,
+  extractAppFile,
   type PayloadAppJson,
-  readPayloadAppJson,
+  readAppFileJson,
   isValidPersonalId,
   canKeepChangesOnUpdate,
   exportDefaultDir,
@@ -98,6 +98,7 @@ import { session } from './session-state';
 import { writeCloneMeta, readConfig, readAppliedOid } from './shell-config';
 import type { SignedManifest, KitSignature } from './signing-manifest';
 import { compareVersions } from './version-compare';
+import { dateLocale, isNoAnswer, isYesAnswer } from './i18n';
 
 /**
  * The App-alone INSTALL target: the per-Kit `.tweakable-<kitSlug>` payload the
@@ -191,7 +192,16 @@ export async function createNewApp(
   from: NewAppFrom,
 ): Promise<string> {
   const name = normalizeNewAppName(rawName);
-  if (!name) throw new Error('The new app needs a name (one line, at most 80 characters).');
+  if (!name)
+    throw new Error(
+      context.t(
+        'The new app needs a name (one line, at most 80 characters).',
+        "La nouvelle application a besoin d'un nom (une ligne, 80 caractères au plus).",
+        'Die neue App braucht einen Namen (eine Zeile, höchstens 80 Zeichen).',
+        'La nueva app necesita un nombre (una línea, 80 caracteres como máximo).',
+        '新しいアプリには名前が必要です（1行、80文字以内）。',
+      ),
+    );
   if (!isValidCloneSlug(sourceSlug)) throw new Error(`Invalid app: ${sourceSlug}`);
   const home = os.homedir();
   const sourceTemplate = tweakableKitAppTemplateDir(
@@ -203,7 +213,16 @@ export async function createNewApp(
     home,
   );
   const sourceVersion = readTemplateVersion(sourceTemplate);
-  if (!sourceVersion) throw new Error(`No installed app "${sourceSlug}" to start from.`);
+  if (!sourceVersion)
+    throw new Error(
+      context.t(
+        `No installed app "${sourceSlug}" to start from.`,
+        `Aucune application installée « ${sourceSlug} » à partir de laquelle commencer.`,
+        `Keine installierte App „${sourceSlug}“ als Ausgangspunkt.`,
+        `No hay ninguna app instalada “${sourceSlug}” desde la que empezar.`,
+        `開始元となるインストール済みアプリ「${sourceSlug}」がありません。`,
+      ),
+    );
   // A fresh id never names an app already here (12 random chars - a clash is a
   // re-roll, not an error).
   const appsRoot = tweakableKitAppsRoot(KIT_SLUG, process.platform, process.env, home);
@@ -243,7 +262,7 @@ export async function createNewApp(
           sourceCopyDir,
           appStoreDirOf(app.getPath('userData'), sourceSlug, copy),
         );
-        if (await stageApprovedVersion(sourceSlug, copy, sourceCopyDir, staging)) {
+        if (await stageApprovedVersion(context, sourceSlug, copy, sourceCopyDir, staging)) {
           sourceAppDir = staging;
         } else {
           // Never launched: nothing was ever approved, so its code is the
@@ -373,17 +392,32 @@ export function personalInstallConfirmOptions(context: ContextServer): Electron.
   return {
     type: 'warning',
     icon: ASSISTANT_ICON,
-    buttons: [context.t('Cancel', 'Annuler'), context.t('Install anyway', 'Installer quand même')],
+    buttons: [
+      context.t('Cancel', 'Annuler', 'Abbrechen', 'Cancelar', 'キャンセル'),
+      context.t(
+        'Install anyway',
+        'Installer quand même',
+        'Trotzdem installieren',
+        'Instalar de todos modos',
+        'それでもインストール',
+      ),
+    ],
     defaultId: 0,
     cancelId: 0,
     noLink: true,
     title: context.t(
       'Install an app from a person?',
       "Installer une application reçue d'une personne ?",
+      'Eine App von einer Person installieren?',
+      '¿Instalar una app de una persona?',
+      '個人から受け取ったアプリをインストールしますか？',
     ),
     message: context.t(
       'This app was not reviewed by Tweakable.',
       "Cette application n'a pas été vérifiée par Tweakable.",
+      'Diese App wurde nicht von Tweakable geprüft.',
+      'Tweakable no ha revisado esta app.',
+      'このアプリはTweakableによる審査を受けていません。',
     ),
     detail: context.t(
       'It came from a person, not from Tweakable. Installing it lets it run programs on your ' +
@@ -391,6 +425,9 @@ export function personalInstallConfirmOptions(context: ContextServer): Electron.
       "Elle provient d'une personne, pas de Tweakable. L'installer lui permet " +
         "d'exécuter des programmes sur votre ordinateur. Ne l'installez que si vous faites confiance " +
         "à la personne qui vous l'a donnée.",
+      'Sie stammt von einer Person, nicht von Tweakable. Wenn du sie installierst, kann sie Programme auf deinem Computer ausführen. Installiere sie nur, wenn du der Person vertraust, die sie dir gegeben hat.',
+      'Viene de una persona, no de Tweakable. Instalarla le permite ejecutar programas en tu equipo. Instálala solo si confías en quien te la dio.',
+      'これはTweakableではなく、個人から提供されたものです。インストールすると、コンピューター上でプログラムを実行できるようになります。提供者を信頼できる場合にのみインストールしてください。',
     ),
   };
 }
@@ -438,17 +475,19 @@ export async function runInstallAppFlow(explicitFile?: string): Promise<void> {
   // the only channel.
   const suppressDialog = headless || !!process.stdin.isTTY;
   // The user-facing failure text (dialog on the GUI path, stderr on a TTY)
-  // follows the Core's interface language; diagnostic detail (paths, reasons,
-  // `[install-app] ...` log lines) stays as-is. Same locale rule as
-  // askLaunchNowOnTty.
+  // follows the OS language; diagnostic detail (paths, reasons, `[install-app]
+  // ...` log lines) stays as-is. Same locale rule as askLaunchNowOnTty.
   const context = ContextServer.createForLocale(app.getLocale());
   const exitFail = (msg: string, code = 1): Promise<void> => {
     console.error(`[install-app] ${msg}`);
     const title = context.t(
       'Tweakable - could not install the app',
       "Tweakable - impossible d'installer l'application",
+      'Tweakable - App konnte nicht installiert werden',
+      'Tweakable - no se pudo instalar la app',
+      'Tweakable：アプリをインストールできませんでした',
     );
-    return fatalExit(title, msg, code, suppressDialog);
+    return fatalExit(context, title, msg, code, suppressDialog);
   };
 
   const target = explicitFile ?? installAppTarget(process.argv);
@@ -457,13 +496,22 @@ export async function runInstallAppFlow(explicitFile?: string): Promise<void> {
       context.t(
         `usage: tweakable --install-app <file${appPayloadExtension(KIT_SLUG)}>`,
         `usage : tweakable --install-app <fichier${appPayloadExtension(KIT_SLUG)}>`,
+        `Verwendung: tweakable --install-app <Datei${appPayloadExtension(KIT_SLUG)}>`,
+        `uso: tweakable --install-app <file${appPayloadExtension(KIT_SLUG)}>`,
+        `使い方：tweakable --install-app <file${appPayloadExtension(KIT_SLUG)}>`,
       ),
       2,
     );
   const payloadFile = path.resolve(target);
   if (!fs.existsSync(payloadFile))
     return exitFail(
-      context.t(`payload not found: ${payloadFile}`, `fichier introuvable : ${payloadFile}`),
+      context.t(
+        `payload not found: ${payloadFile}`,
+        `fichier introuvable : ${payloadFile}`,
+        `Datei nicht gefunden: ${payloadFile}`,
+        `no se encontró el contenido: ${payloadFile}`,
+        `ペイロードが見つかりません：${payloadFile}`,
+      ),
     );
 
   const force = process.argv.includes('--force');
@@ -483,6 +531,9 @@ export async function runInstallAppFlow(explicitFile?: string): Promise<void> {
       context.t(
         `the file could not be read: ${payloadFile} (${errorText(err)})`,
         `le fichier n'a pas pu être lu : ${payloadFile} (${errorText(err)})`,
+        `die Datei konnte nicht gelesen werden: ${payloadFile} (${errorText(err)})`,
+        `no se pudo leer el archivo: ${payloadFile} (${errorText(err)})`,
+        `ファイルを読み取れませんでした：${payloadFile}（${errorText(err)}）`,
       ),
     );
   }
@@ -525,22 +576,38 @@ export async function runInstallAppFlow(explicitFile?: string): Promise<void> {
       type: 'warning' as const,
       icon: ASSISTANT_ICON,
       buttons: [
-        context.t('Cancel', 'Annuler'),
-        context.t('Install older version', "Installer l'ancienne version"),
+        context.t('Cancel', 'Annuler', 'Abbrechen', 'Cancelar', 'キャンセル'),
+        context.t(
+          'Install older version',
+          "Installer l'ancienne version",
+          'Ältere Version installieren',
+          'Instalar versión anterior',
+          '古いバージョンをインストール',
+        ),
       ],
       defaultId: 0,
       cancelId: 0,
       noLink: true,
-      title: context.t('Install an older version?', 'Installer une version plus ancienne ?'),
+      title: context.t(
+        'Install an older version?',
+        'Installer une version plus ancienne ?',
+        'Eine ältere Version installieren?',
+        '¿Instalar una versión anterior?',
+        '古いバージョンをインストールしますか？',
+      ),
       message: context.t(
         `You already have a newer version of this app (${installedVer}).`,
         `Vous avez déjà une version plus récente de cette application (${installedVer}).`,
+        `Du hast bereits eine neuere Version dieser App (${installedVer}).`,
+        `Ya tienes una versión más reciente de esta app (${installedVer}).`,
+        `このアプリの新しいバージョン（${installedVer}）がすでにあります。`,
       ),
       detail: context.t(
-        `This file is version ${fileVer}, which is older. Installing it will replace this app's original ` +
-          `with the older version (your changes and data are kept).`,
-        `Ce fichier est la version ${fileVer}, plus ancienne. L'installer remplacera l'original de cette ` +
-          `application par l'ancienne version (vos modifications et vos données sont conservées).`,
+        `This file is version ${fileVer}, which is older. Installing it will replace this app's original with the older version (your changes and data are kept).`,
+        `Ce fichier est la version ${fileVer}, plus ancienne. L'installer remplacera l'original de cette application par l'ancienne version (vos modifications et vos données sont conservées).`,
+        `Diese Datei ist Version ${fileVer}, also älter. Bei der Installation wird das Original dieser App durch die ältere Version ersetzt (deine Änderungen und Daten bleiben erhalten).`,
+        `Este archivo es la versión ${fileVer}, que es más antigua. Al instalarlo, el original de esta app se reemplazará por la versión más antigua (se conservan tus cambios y tus datos).`,
+        `このファイルはバージョン${fileVer}で、より古いバージョンです。インストールすると、このアプリの元のバージョンが古いバージョンに置き換えられます（変更とデータは保持されます）。`,
       ),
     };
     const picked =
@@ -602,6 +669,9 @@ export async function runInstallAppFlow(explicitFile?: string): Promise<void> {
             `par Tweakable - elle semble être un export personnel). Installez-la depuis l'assistant du Kit ` +
             `(Paramètres > Global > Applications > Importer une application...), où vous pourrez confirmer ` +
             `l'avertissement, ou passez --force si vous faites confiance à l'expéditeur.`,
+          'Signaturprüfung fehlgeschlagen (keine Signatur: Diese App ist nicht von Tweakable signiert - sie sieht nach einem persönlichen Export aus). Installiere sie über den Assistenten des Kits (Einstellungen > Global > Apps > App importieren...), wo du die Warnung bestätigen kannst, oder übergib --force, wenn du dem Absender vertraust.',
+          'falló la comprobación de la firma (sin firma: esta app no está firmada por Tweakable - parece una exportación personal). Instálala desde el asistente del Kit (Ajustes > Global > Apps > Importar una app...), donde puedes confirmar el aviso, o usa --force si confías en quien la envía.',
+          '署名の確認に失敗しました（署名がありません：このアプリはTweakableによって署名されておらず、個人的なエクスポートのようです）。Kitのアシスタント（設定 > グローバル > アプリ > アプリをインポート...）からインストールすれば警告を確認できます。送信者を信頼する場合は--forceを指定してください。',
         ),
       );
     } else {
@@ -628,7 +698,7 @@ export async function runInstallAppFlow(explicitFile?: string): Promise<void> {
         `[install-app] signature check FAILED (${v.reason}) - continuing due to --force.`,
       );
     } else {
-      return exitFail(signatureRefusalText(v, suppressDialog, (en, fr) => context.t(en, fr)));
+      return exitFail(signatureRefusalText(v, suppressDialog, context));
     }
   }
 
@@ -651,15 +721,18 @@ export async function runInstallAppFlow(explicitFile?: string): Promise<void> {
   // updateCopyKeepingChanges) rather than replace them.
   let keepChanges = false;
   try {
-    extractPayloadBytes(payloadBytes, tmp);
+    extractAppFile(payloadBytes, tmp, context);
     const envelopeDir = path.join(tmp, '.tweakable');
     const sourceAppDir = path.join(tmp, 'app');
-    const appJson: PayloadAppJson = readPayloadAppJson(envelopeDir);
+    const appJson: PayloadAppJson = readAppFileJson(envelopeDir, context);
     if (!fs.existsSync(path.join(sourceAppDir, 'tweakable.json')))
       throw new Error(
         context.t(
           `payload is missing its app/ source (no ${sourceAppDir}/tweakable.json)`,
           `la charge utile n'a pas de source app/ (${sourceAppDir}/tweakable.json absent)`,
+          `der Paketdatei fehlt ihre app/-Quelle (keine ${sourceAppDir}/tweakable.json)`,
+          `falta la fuente app/ en el contenido (no hay ${sourceAppDir}/tweakable.json)`,
+          `ペイロードにapp/のソースがありません（${sourceAppDir}/tweakable.jsonがありません）`,
         ),
       );
 
@@ -671,10 +744,11 @@ export async function runInstallAppFlow(explicitFile?: string): Promise<void> {
     if (appJson.targetKitSlug !== KIT_SLUG)
       throw new Error(
         context.t(
-          `this app targets Kit "${appJson.targetKitSlug}", but this Core is "${KIT_SLUG}". ` +
-            `Open the "${appJson.targetKitSlug}" Kit's app and install it there.`,
-          `cette application cible le Kit « ${appJson.targetKitSlug} », mais ce Core est « ${KIT_SLUG} ». ` +
-            `Ouvrez l'application du Kit « ${appJson.targetKitSlug} » et installez-la depuis là.`,
+          `this app targets Kit "${appJson.targetKitSlug}", but this Core is "${KIT_SLUG}". Open the "${appJson.targetKitSlug}" Kit's app and install it there.`,
+          `cette application cible le Kit « ${appJson.targetKitSlug} », mais ce Core est « ${KIT_SLUG} ». Ouvrez l'application du Kit « ${appJson.targetKitSlug} » et installez-la depuis là.`,
+          `diese App ist für das Kit „${appJson.targetKitSlug}“ bestimmt, aber dieser Kern ist „${KIT_SLUG}“. Öffne die App des Kits „${appJson.targetKitSlug}“ und installiere sie dort.`,
+          `esta app está hecha para el Kit “${appJson.targetKitSlug}”, pero este núcleo es “${KIT_SLUG}”. Abre la app del Kit “${appJson.targetKitSlug}” e instálala ahí.`,
+          `このアプリは「${appJson.targetKitSlug}」Kit向けですが、このコアは「${KIT_SLUG}」です。「${appJson.targetKitSlug}」Kitのアプリを開いて、そこでインストールしてください。`,
         ),
       );
     // Same Kit, DIFFERENT major (one lineage, one technology): hand off to that
@@ -688,10 +762,11 @@ export async function runInstallAppFlow(explicitFile?: string): Promise<void> {
       if (!fs.existsSync(otherExe))
         throw new Error(
           context.t(
-            `this app needs the "${KIT_SLUG}" Kit major ${appJson.coreMajor}, which is not installed. ` +
-              `Install that major of the Kit first, then install the app.`,
-            `cette application nécessite le Kit « ${KIT_SLUG} » version majeure ${appJson.coreMajor}, qui n'est pas installé. ` +
-              `Installez d'abord cette version majeure du Kit, puis installez l'application.`,
+            `this app needs the "${KIT_SLUG}" Kit major ${appJson.coreMajor}, which is not installed. Install that major of the Kit first, then install the app.`,
+            `cette application nécessite le Kit « ${KIT_SLUG} » version majeure ${appJson.coreMajor}, qui n'est pas installé. Installez d'abord cette version majeure du Kit, puis installez l'application.`,
+            `diese App braucht das Kit „${KIT_SLUG}“ in der Hauptversion ${appJson.coreMajor}, die nicht installiert ist. Installiere zuerst diese Hauptversion des Kits, dann die App.`,
+            `esta app necesita la versión mayor ${appJson.coreMajor} del Kit “${KIT_SLUG}”, que no está instalada. Instala primero esa versión mayor del Kit y luego instala la app.`,
+            `このアプリには「${KIT_SLUG}」Kitのメジャーバージョン${appJson.coreMajor}が必要ですが、インストールされていません。先にそのメジャーバージョンのKitをインストールしてから、アプリをインストールしてください。`,
           ),
         );
       const passthrough = process.argv
@@ -724,22 +799,21 @@ export async function runInstallAppFlow(explicitFile?: string): Promise<void> {
     if (tooOld === 'malformed')
       throw new Error(
         context.t(
-          `this app's tweakable.json has a "targetKit.minVersion" this Core cannot read ` +
-            `(it must be "MAJOR.MINOR" of major ${CORE_MAJOR}, e.g. "${CORE_MAJOR}.5").`,
-          `le tweakable.json de cette application a un « targetKit.minVersion » illisible pour ce Core ` +
-            `(il doit être « MAJEURE.MINEURE » de la majeure ${CORE_MAJOR}, par exemple « ${CORE_MAJOR}.5 »).`,
+          `this app's tweakable.json has a "targetKit.minVersion" this Core cannot read (it must be "MAJOR.MINOR" of major ${CORE_MAJOR}, e.g. "${CORE_MAJOR}.5").`,
+          `le tweakable.json de cette application a un « targetKit.minVersion » illisible pour ce Core (il doit être « MAJEURE.MINEURE » de la majeure ${CORE_MAJOR}, par exemple « ${CORE_MAJOR}.5 »).`,
+          `die tweakable.json dieser App hat ein „targetKit.minVersion“, das dieser Kern nicht lesen kann (es muss „MAJOR.MINOR“ der Hauptversion ${CORE_MAJOR} sein, z. B. „${CORE_MAJOR}.5“).`,
+          `el tweakable.json de esta app tiene un “targetKit.minVersion” que este núcleo no puede leer (debe ser “MAJOR.MINOR” de la versión mayor ${CORE_MAJOR}, p. ej. “${CORE_MAJOR}.5”).`,
+          `このアプリのtweakable.jsonにある「targetKit.minVersion」をこのコアは読み取れません（メジャー${CORE_MAJOR}の「MAJOR.MINOR」形式である必要があります。例：「${CORE_MAJOR}.5」）。`,
         ),
       );
     if (tooOld)
       throw new Error(
         context.t(
-          `this app needs ${KIT_NAME} ${tooOld.needs} or newer, and this one is ${coreVersion}. ` +
-            `Download ${KIT_NAME} again from tweakable.app and install it over this one - your apps ` +
-            `and their data are kept - then open this app file again.`,
-          `cette application nécessite ${KIT_NAME} ${tooOld.needs} ou plus récent, et celui-ci est ` +
-            `${coreVersion}. Téléchargez de nouveau ${KIT_NAME} sur tweakable.app et installez-le ` +
-            `par-dessus celui-ci - vos applications et leurs données sont conservées - puis ouvrez de ` +
-            `nouveau ce fichier d'application.`,
+          `this app needs ${KIT_NAME} ${tooOld.needs} or newer, and this one is ${coreVersion}. Download ${KIT_NAME} again from tweakable.app and install it over this one - your apps and their data are kept - then open this app file again.`,
+          `cette application nécessite ${KIT_NAME} ${tooOld.needs} ou plus récent, et celui-ci est ${coreVersion}. Téléchargez de nouveau ${KIT_NAME} sur tweakable.app et installez-le par-dessus celui-ci - vos applications et leurs données sont conservées - puis ouvrez de nouveau ce fichier d'application.`,
+          `diese App braucht ${KIT_NAME} ${tooOld.needs} oder neuer, installiert ist ${coreVersion}. Lade ${KIT_NAME} erneut von tweakable.app herunter und installiere es über das vorhandene - deine Apps und ihre Daten bleiben erhalten - und öffne dann diese App-Datei erneut.`,
+          `esta app necesita ${KIT_NAME} ${tooOld.needs} o posterior, y el instalado es el ${coreVersion}. Descarga ${KIT_NAME} de nuevo desde tweakable.app e instálalo encima de este - tus apps y sus datos se conservan - y luego vuelve a abrir este archivo de app.`,
+          `このアプリには${KIT_NAME} ${tooOld.needs}以降が必要ですが、インストール済みのものは${coreVersion}です。tweakable.appから${KIT_NAME}を再度ダウンロードして上書きインストールしてください（アプリとそのデータは保持されます）。その後、このアプリファイルをもう一度開いてください。`,
         ),
       );
 
@@ -780,10 +854,11 @@ export async function runInstallAppFlow(explicitFile?: string): Promise<void> {
     if (!isExport && appSlug.toLowerCase().startsWith('local-'))
       throw new Error(
         context.t(
-          `this app's slug "${appSlug}" uses the reserved "local-" namespace, which only a user's own ` +
-            `exported app may use - refusing to install it as a marketplace app.`,
-          `l'identifiant « ${appSlug} » de cette application utilise l'espace réservé « local- », que seule ` +
-            `une application exportée par un utilisateur peut employer - installation refusée.`,
+          `this app's slug "${appSlug}" uses the reserved "local-" namespace, which only a user's own exported app may use - refusing to install it as a marketplace app.`,
+          `l'identifiant « ${appSlug} » de cette application utilise l'espace réservé « local- », que seule une application exportée par un utilisateur peut employer - installation refusée.`,
+          `der Slug „${appSlug}“ dieser App nutzt den reservierten Namensraum „local-“, den nur eine selbst exportierte App eines Benutzers nutzen darf - Installation als Marktplatz-App abgelehnt.`,
+          `el slug “${appSlug}” de esta app usa el espacio de nombres reservado “local-”, que solo puede usar una app exportada por el propio usuario - no se instala como app del marketplace.`,
+          `このアプリのスラッグ「${appSlug}」は予約済みの「local-」名前空間を使っています。これはユーザー自身がエクスポートしたアプリだけが使えるため、マーケットプレイスのアプリとしてのインストールを拒否します。`,
         ),
       );
     const templateDir = tweakableKitAppTemplateDir(
@@ -826,13 +901,11 @@ export async function runInstallAppFlow(explicitFile?: string): Promise<void> {
           } else if (suppressDialog) {
             return exitFail(
               context.t(
-                `this file is an OLDER version (${appJson.version}) of an app you already have ` +
-                  `(${installedVer}) - refusing to downgrade. Import it from the Kit's assistant ` +
-                  `(Settings > Global > Apps > Import an app...) to confirm, or pass --force.`,
-                `ce fichier est une version plus ANCIENNE (${appJson.version}) d'une application que vous ` +
-                  `avez déjà (${installedVer}) - rétrogradation refusée. Importez-la depuis l'assistant du ` +
-                  `Kit (Paramètres > Global > Applications > Importer une application...) pour confirmer, ` +
-                  `ou passez --force.`,
+                `this file is an OLDER version (${appJson.version}) of an app you already have (${installedVer}) - refusing to downgrade. Import it from the Kit's assistant (Settings > Global > Apps > Import an app...) to confirm, or pass --force.`,
+                `ce fichier est une version plus ANCIENNE (${appJson.version}) d'une application que vous avez déjà (${installedVer}) - rétrogradation refusée. Importez-la depuis l'assistant du Kit (Paramètres > Global > Applications > Importer une application...) pour confirmer, ou passez --force.`,
+                `diese Datei ist eine ÄLTERE Version (${appJson.version}) einer App, die du schon hast (${installedVer}) - Downgrade abgelehnt. Importiere sie über den Assistenten des Kits (Einstellungen > Global > Apps > App importieren...), um zu bestätigen, oder übergib --force.`,
+                `este archivo es una versión ANTERIOR (${appJson.version}) de una app que ya tienes (${installedVer}) - no se instala una versión anterior. Impórtalo desde el asistente del Kit (Ajustes > Global > Apps > Importar una app...) para confirmarlo, o usa --force.`,
+                `このファイルは、すでにあるアプリ（${installedVer}）の古いバージョン（${appJson.version}）です：ダウングレードを拒否します。確認するにはKitのアシスタント（設定 > グローバル > アプリ > アプリをインポート...）からインポートするか、--forceを指定してください。`,
               ),
             );
           } else if (copySlug) {
@@ -1000,7 +1073,15 @@ export async function runInstallAppFlow(explicitFile?: string): Promise<void> {
     // (foreign Kit / other major / missing source); an unexpected placeApp
     // error carries a technical (English) detail after the localized prefix.
     const detail = errorText(err);
-    return exitFail(context.t(`Install failed: ${detail}`, `L'installation a échoué : ${detail}`));
+    return exitFail(
+      context.t(
+        `Install failed: ${detail}`,
+        `L'installation a échoué : ${detail}`,
+        `Installation fehlgeschlagen: ${detail}`,
+        `La instalación falló: ${detail}`,
+        `インストールに失敗しました：${detail}`,
+      ),
+    );
   }
   fs.rmSync(tmp, { recursive: true, force: true });
 
@@ -1031,6 +1112,9 @@ export async function runInstallAppFlow(explicitFile?: string): Promise<void> {
       context.t(
         '[install-app] not launching now - open it from your app menu any time.',
         "[install-app] on ne lance pas maintenant - ouvrez-la depuis votre menu d'applications quand vous voulez.",
+        '[install-app] Die App wird jetzt nicht gestartet - öffne sie jederzeit über dein App-Menü.',
+        '[install-app] no se abre ahora - ábrela desde el menú de apps cuando quieras.',
+        '[install-app] 今は起動しません：アプリメニューからいつでも開けます。',
       ),
     );
     exitCore(0);
@@ -1047,7 +1131,7 @@ export async function runInstallAppFlow(explicitFile?: string): Promise<void> {
 export function safetyExportDir(): string {
   let remembered: string | undefined;
   try {
-    initDb(app.getPath('userData'));
+    openCoreDb(app.getPath('userData'));
     remembered = readConfig().lastExportDir;
   } catch {
     remembered = undefined;
@@ -1068,7 +1152,7 @@ export function safetyExportPath(context: ContextServer, dir: string, appName: s
   const d = new Date();
   const pad = (n: number): string => String(n).padStart(2, '0');
   const stamp = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}`;
-  const base = `${exportFileBaseName(appName)}-${context.t('data-before-restore', 'donnees-avant-restauration')}-${stamp}`;
+  const base = `${exportFileBaseName(appName)}-${context.t('data-before-restore', 'donnees-avant-restauration', 'daten-vor-wiederherstellung', 'datos-antes-de-restaurar', '復元前のデータ')}-${stamp}`;
   return freeFilePath(dir, `${base}${appPayloadExtension(KIT_SLUG)}`);
 }
 
@@ -1099,9 +1183,9 @@ async function prepareDataReplace(
   },
 ): Promise<boolean> {
   try {
-    const problem = fileDataProblem(inp.sourceAppDir);
+    const problem = fileDataProblem(inp.sourceAppDir, context);
     if (problem) throw new Error(problem);
-    initDb(app.getPath('userData'));
+    openCoreDb(app.getPath('userData'));
     fs.mkdirSync(inp.safetyDir, { recursive: true });
     const safetyPath = safetyExportPath(context, inp.safetyDir, copyDisplayName(inp.copyDir));
     const res = await exportAppAction(context, inp.appSlug, true, safetyPath);
@@ -1121,21 +1205,56 @@ async function prepareDataReplace(
       const opts: Electron.MessageBoxOptions = {
         type: 'warning',
         icon: ASSISTANT_ICON,
-        buttons: [context.t('OK', 'OK')],
+        buttons: [context.t('OK', 'OK', 'OK', 'Aceptar', 'OK')],
         noLink: true,
-        title: context.t('Data not replaced', 'Données non remplacées'),
+        title: context.t(
+          'Data not replaced',
+          'Données non remplacées',
+          'Daten nicht ersetzt',
+          'Datos no reemplazados',
+          'データは置き換えられていません',
+        ),
         message: context.t(
           "This app's data was not replaced: your current data could not be saved first.",
           "Les données de cette application n'ont pas été remplacées : vos données actuelles n'ont pas pu être enregistrées d'abord.",
+          'Die Daten dieser App wurden nicht ersetzt: Deine aktuellen Daten konnten nicht vorher gesichert werden.',
+          'No se reemplazaron los datos de esta app: no se pudieron guardar antes tus datos actuales.',
+          'このアプリのデータは置き換えられませんでした：先に現在のデータを保存できませんでした。',
         ),
         detail: inp.restore
           ? context.t(
-              `Nothing was changed: your data is as it was.\n\n${detail}`,
-              `Rien n'a été modifié : vos données sont telles qu'elles étaient.\n\n${detail}`,
+              `Nothing was changed: your data is as it was.
+
+${detail}`,
+              `Rien n'a été modifié : vos données sont telles qu'elles étaient.
+
+${detail}`,
+              `Es wurde nichts geändert: Deine Daten sind unverändert.
+
+${detail}`,
+              `No se cambió nada: tus datos están como estaban.
+
+${detail}`,
+              `何も変更されていません：データは元のままです。
+
+${detail}`,
             )
           : context.t(
-              `The new version is installed as you asked; your data is unchanged.\n\n${detail}`,
-              `La nouvelle version est installée comme demandé ; vos données sont inchangées.\n\n${detail}`,
+              `The new version is installed as you asked; your data is unchanged.
+
+${detail}`,
+              `La nouvelle version est installée comme demandé ; vos données sont inchangées.
+
+${detail}`,
+              `Die neue Version ist wie gewünscht installiert; deine Daten sind unverändert.
+
+${detail}`,
+              `La nueva versión se instaló como pediste; tus datos no cambian.
+
+${detail}`,
+              `新しいバージョンは指定どおりにインストールされました。データは変更されていません。
+
+${detail}`,
             ),
       };
       if (session.assistantWin && !session.assistantWin.isDestroyed())
@@ -1169,7 +1288,7 @@ export function findOwnBackup(payloadBytes: Buffer): OwnBackup | null {
     const j = peek.appJson;
     if (j.origin !== 'export' || j.targetKitSlug !== KIT_SLUG || j.coreMajor !== CORE_MAJOR)
       return null;
-    initDb(app.getPath('userData'));
+    openCoreDb(app.getPath('userData'));
     const home = os.homedir();
     const rootOf = (slug: string): string =>
       tweakableKitUserAppsRoot(KIT_SLUG, slug, CORE_MAJOR, process.platform, process.env, home);
@@ -1217,29 +1336,49 @@ export async function askOwnBackupChoice(
   const message = context.t(
     `This file is a backup of "${name}" from this computer.`,
     `Ce fichier est une sauvegarde de l'application « ${name} » de cet ordinateur.`,
+    `Diese Datei ist eine Sicherung von „${name}“ von diesem Computer.`,
+    `Este archivo es una copia de seguridad de “${name}” de este equipo.`,
+    `このファイルは、このコンピューターの「${name}」のバックアップです。`,
   );
   const detail = [
-    context.t(
-      // The date in parentheses: "7:31 p.m." already ends with a period.
-      `It holds the app's data${savedAt ? ` (saved ${savedAt})` : ''}. "Replace my data" puts it in place of ` +
-        `the app's current data; the app itself is not changed.`,
-      `Il contient les données de l'application${savedAt ? ` (enregistrées le ${savedAt})` : ''}. « Remplacer ` +
-        `mes données » les met à la place des données actuelles ; l'application elle-même n'est pas modifiée.`,
-    ),
+    // The date in parentheses: "7:31 p.m." already ends with a period.
+    savedAt
+      ? context.t(
+          `It holds the app's data (saved ${savedAt}). "Replace my data" puts it in place of the app's current data; the app itself is not changed.`,
+          `Il contient les données de l'application (enregistrées le ${savedAt}). « Remplacer mes données » les met à la place des données actuelles ; l'application elle-même n'est pas modifiée.`,
+          `Sie enthält die Daten der App (gespeichert am ${savedAt}). „Meine Daten ersetzen“ setzt sie anstelle der aktuellen Daten der App ein; die App selbst wird nicht geändert.`,
+          `Contiene los datos de la app (guardados ${savedAt}). “Reemplazar mis datos” los pone en lugar de los datos actuales de la app; la app en sí no cambia.`,
+          `アプリのデータが含まれています（保存：${savedAt}）。「データを置き換える」を選ぶと、アプリの現在のデータの代わりにこれが使われます。アプリ自体は変更されません。`,
+        )
+      : context.t(
+          'It holds the app\'s data. "Replace my data" puts it in place of the app\'s current data; the app itself is not changed.',
+          "Il contient les données de l'application. « Remplacer mes données » les met à la place des données actuelles ; l'application elle-même n'est pas modifiée.",
+          'Sie enthält die Daten der App. „Meine Daten ersetzen“ setzt sie anstelle der aktuellen Daten der App ein; die App selbst wird nicht geändert.',
+          'Contiene los datos de la app. “Reemplazar mis datos” los pone en lugar de los datos actuales de la app; la app en sí no cambia.',
+          'アプリのデータが含まれています。「データを置き換える」を選ぶと、アプリの現在のデータの代わりにこれが使われます。アプリ自体は変更されません。',
+        ),
     installed && installed !== fileVersion
       ? context.t(
           `The backup was made with version ${fileVersion}; the app is now version ${installed}.`,
           `La sauvegarde a été faite avec la version ${fileVersion} ; l'application est maintenant en version ${installed}.`,
+          `Die Sicherung wurde mit Version ${fileVersion} erstellt; die App hat jetzt Version ${installed}.`,
+          `La copia de seguridad se hizo con la versión ${fileVersion}; la app está ahora en la versión ${installed}.`,
+          `このバックアップはバージョン${fileVersion}で作成されました。アプリは現在バージョン${installed}です。`,
         )
       : '',
     context.t(
       `Your current data is first saved as an export file in ${safetyDir} - open that file to get it back.`,
-      `Vos données actuelles sont d'abord enregistrées dans un fichier d'export, dans ${safetyDir} - ouvrez ` +
-        `ce fichier pour les récupérer.`,
+      `Vos données actuelles sont d'abord enregistrées dans un fichier d'export, dans ${safetyDir} - ouvrez ce fichier pour les récupérer.`,
+      `Deine aktuellen Daten werden zuerst als Exportdatei in ${safetyDir} gespeichert - öffne diese Datei, um sie zurückzubekommen.`,
+      `Tus datos actuales se guardan primero como archivo de exportación en ${safetyDir} - abre ese archivo para recuperarlos.`,
+      `現在のデータは先に${safetyDir}にエクスポートファイルとして保存されます：元に戻すにはそのファイルを開いてください。`,
     ),
     context.t(
       '"Install as a separate app" installs the file as a second app instead, beside this one.',
       '« Installer comme application distincte » installe plutôt le fichier comme une deuxième application, à côté de celle-ci.',
+      '„Als separate App installieren“ installiert die Datei stattdessen als zweite App, neben dieser.',
+      '“Instalar como app independiente” instala el archivo como una segunda app, junto a esta.',
+      '「別のアプリとしてインストール」を選ぶと、このアプリとは別に、2つ目のアプリとしてファイルをインストールします。',
     ),
   ]
     .filter(Boolean)
@@ -1255,6 +1394,9 @@ export async function askOwnBackupChoice(
           context.t(
             '[r] Replace my data / [s] Install as a separate app / [C] Cancel: ',
             '[r] Remplacer mes données / [s] Installer comme application distincte / [A] Annuler : ',
+            '[r] Meine Daten ersetzen / [s] Als separate App installieren / [A] Abbrechen: ',
+            '[r] Reemplazar mis datos / [s] Instalar como app independiente / [C] Cancelar: ',
+            '[r] データを置き換える / [s] 別のアプリとしてインストール / [C] キャンセル： ',
           ),
       );
       const buf = Buffer.alloc(256);
@@ -1269,14 +1411,32 @@ export async function askOwnBackupChoice(
     type: 'question',
     icon: ASSISTANT_ICON,
     buttons: [
-      context.t('Cancel', 'Annuler'),
-      context.t('Install as a separate app', 'Installer comme application distincte'),
-      context.t('Replace my data', 'Remplacer mes données'),
+      context.t('Cancel', 'Annuler', 'Abbrechen', 'Cancelar', 'キャンセル'),
+      context.t(
+        'Install as a separate app',
+        'Installer comme application distincte',
+        'Als separate App installieren',
+        'Instalar como app independiente',
+        '別のアプリとしてインストール',
+      ),
+      context.t(
+        'Replace my data',
+        'Remplacer mes données',
+        'Meine Daten ersetzen',
+        'Reemplazar mis datos',
+        'データを置き換え',
+      ),
     ],
     defaultId: 0,
     cancelId: 0,
     noLink: true,
-    title: context.t("Restore this app's data?", 'Restaurer les données de cette application ?'),
+    title: context.t(
+      "Restore this app's data?",
+      'Restaurer les données de cette application ?',
+      'Die Daten dieser App wiederherstellen?',
+      '¿Restaurar los datos de esta app?',
+      'このアプリのデータを復元しますか？',
+    ),
     message,
     detail,
   };
@@ -1311,9 +1471,9 @@ async function runOwnBackupRestore(
   const { appSlug, copyDir, copyStoreDir } = inp.target;
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'twkb-restore-'));
   try {
-    extractPayloadBytes(inp.payloadBytes, tmp);
+    extractAppFile(inp.payloadBytes, tmp, context);
     const sourceAppDir = path.join(tmp, 'app');
-    const problem = fileDataProblem(sourceAppDir);
+    const problem = fileDataProblem(sourceAppDir, context);
     if (problem) throw new Error(problem);
     const fileData = localDataInfo(sourceAppDir);
     const current = localDataInfo(resolveAppDataDir(copyDir, copyStoreDir));
@@ -1328,6 +1488,9 @@ async function runOwnBackupRestore(
             'Install the newer version first, then open the backup again.',
           "les données de cette sauvegarde viennent d'une version plus récente de l'application que celle " +
             "installée ici. Installez d'abord la version plus récente, puis ouvrez de nouveau la sauvegarde.",
+          'die Daten dieser Sicherung stammen aus einer neueren Version der App als der hier installierten. Installiere zuerst die neuere Version und öffne die Sicherung dann erneut.',
+          'los datos de esta copia de seguridad vienen de una versión de la app más reciente que la instalada aquí. Instala primero la versión más reciente y luego vuelve a abrir la copia de seguridad.',
+          'このバックアップのデータは、ここにインストールされているものより新しいバージョンのアプリのものです。先に新しいバージョンをインストールしてから、バックアップをもう一度開いてください。',
         ),
       );
     clearPendingData(copyStoreDir); // a data replace staged earlier and never applied is dropped
@@ -1362,13 +1525,20 @@ async function runOwnBackupRestore(
     const detail = errorText(err);
     console.error(`[install-app] ${detail}`);
     return fatalExit(
+      context,
       context.t(
         'Tweakable - could not restore the data',
         'Tweakable - impossible de restaurer les données',
+        'Tweakable - Daten konnten nicht wiederhergestellt werden',
+        'Tweakable - no se pudieron restaurar los datos',
+        'Tweakable：データを復元できませんでした',
       ),
       context.t(
         `The data was not restored (nothing was changed): ${detail}`,
         `Les données n'ont pas été restaurées (rien n'a été modifié) : ${detail}`,
+        `Die Daten wurden nicht wiederhergestellt (nichts wurde geändert): ${detail}`,
+        `Los datos no se restauraron (no se cambió nada): ${detail}`,
+        `データは復元されませんでした（何も変更されていません）：${detail}`,
       ),
       1,
       inp.suppressDialog,
@@ -1396,7 +1566,7 @@ async function runOwnBackupRestore(
  * A blocking "Launch <app name> now? [Y/n]" prompt for the interactive-terminal
  * install path (the caller gates on process.stdin.isTTY, so this never runs on
  * the GUI double-click path). Defaults to YES on Enter or on any read error (so
- * a non-answer still launches). en/fr by the OS locale. Uses a synchronous fd-0
+ * a non-answer still launches). In the OS language. Uses a synchronous fd-0
  * read so it works whether or not an Electron stdin stream is wired (on Windows
  * the main process's process.stdin may never deliver a pipe's events); harmless
  * on other platforms.
@@ -1407,15 +1577,23 @@ function askLaunchNowOnTty(appName: string): boolean {
   // terminal escape sequence reaches the terminal).
   const name = singleLineText(appName);
   const question = context.t(
-    `\nLaunch "${name}" now? [Y/n] `,
-    `\nLancer "${name}" maintenant ? [O/n] `,
+    `
+Launch "${name}" now? [Y/n] `,
+    `
+Lancer « ${name} » maintenant ? [O/n] `,
+    `
+„${name}“ jetzt starten? [J/n] `,
+    `
+¿Iniciar “${name}” ahora? [S/n] `,
+    `
+「${name}」を今すぐ起動しますか？[Y/n] `,
   );
   try {
     process.stdout.write(question);
     const buf = Buffer.alloc(256);
     const n = fs.readSync(0, buf, 0, buf.length, null);
     const ans = buf.toString('utf8', 0, n).trim().toLowerCase();
-    return ans === '' || ans === 'y' || ans === 'yes' || ans === 'o' || ans === 'oui';
+    return ans === '' || isYesAnswer(ans);
   } catch {
     return true;
   }
@@ -1435,7 +1613,7 @@ export function copyDisplayName(copyDir: string): string {
  */
 function formatSavedAt(context: ContextServer, iso: string | null): string | null {
   if (!iso || !Number.isFinite(Date.parse(iso))) return null;
-  return new Date(iso).toLocaleString(context.t('en-CA', 'fr-CA'), {
+  return new Date(iso).toLocaleString(dateLocale(context.getCurrentLang()), {
     dateStyle: 'medium',
     timeStyle: 'short',
   });
@@ -1502,7 +1680,7 @@ async function askReplaceInstalled(
   const gitdir = path.join(inp.copyStoreDir, 'history.git');
   if (fs.existsSync(gitdir)) {
     try {
-      initDb(app.getPath('userData'));
+      openCoreDb(app.getPath('userData'));
       const applied = readAppliedOid(inp.storeKey);
       if (applied)
         installed = (await officialVersionOf({ dir: inp.copyDir, gitdir }, applied)) ?? installed;
@@ -1520,72 +1698,124 @@ async function askReplaceInstalled(
       ? context.t(
           `This file is version ${inp.fileVersion}, which is OLDER.`,
           `Ce fichier est la version ${inp.fileVersion}, qui est plus ANCIENNE.`,
+          `Diese Datei ist Version ${inp.fileVersion}, also ÄLTER.`,
+          `Este archivo es la versión ${inp.fileVersion}, que es MÁS ANTIGUA.`,
+          `このファイルはバージョン${inp.fileVersion}で、より古いバージョンです。`,
         )
       : cmp === 0
         ? context.t(
             `This file is the same version (${inp.fileVersion}).`,
             `Ce fichier est la même version (${inp.fileVersion}).`,
+            `Diese Datei ist dieselbe Version (${inp.fileVersion}).`,
+            `Este archivo es la misma versión (${inp.fileVersion}).`,
+            `このファイルは同じバージョン（${inp.fileVersion}）です。`,
           )
         : context.t(
             `This file is version ${inp.fileVersion}.`,
             `Ce fichier est la version ${inp.fileVersion}.`,
+            `Diese Datei ist Version ${inp.fileVersion}.`,
+            `Este archivo es la versión ${inp.fileVersion}.`,
+            `このファイルはバージョン${inp.fileVersion}です。`,
           );
   const replaceLine = inp.fileData
-    ? context.t(
-        `Replace puts this version in place of the current one${inp.launches ? ' and opens the app' : ''}. ` +
-          `Your data and settings are kept unless you tick the box below, and the current version stays ` +
-          `in the Assistant's History, where you can restore it.`,
-        `Remplacer met cette version à la place de l'actuelle${inp.launches ? " et ouvre l'application" : ''}. ` +
-          `Vos données et vos réglages sont conservés, sauf si vous cochez la case ci-dessous, et la version ` +
-          `actuelle reste dans l'historique de l'Assistant, d'où vous pouvez la restaurer.`,
-      )
-    : context.t(
-        `Replace puts this version in place of the current one${inp.launches ? ' and opens the app' : ''}. ` +
-          `Your data and settings are kept, and the current version stays in the Assistant's History, ` +
-          `where you can restore it.`,
-        `Remplacer met cette version à la place de l'actuelle${inp.launches ? " et ouvre l'application" : ''}. ` +
-          `Vos données et vos réglages sont conservés, et la version actuelle reste dans l'historique de ` +
-          `l'Assistant, d'où vous pouvez la restaurer.`,
-      );
+    ? inp.launches
+      ? context.t(
+          "Replace puts this version in place of the current one and opens the app. Your data and settings are kept unless you tick the box below, and the current version stays in the Assistant's Changes history, where you can restore it.",
+          "Remplacer met cette version à la place de l'actuelle et ouvre l'application. Vos données et vos réglages sont conservés, sauf si vous cochez la case ci-dessous, et la version actuelle reste dans l'Historique des modifications de l'Assistant, d'où vous pouvez la restaurer.",
+          '„Ersetzen“ setzt diese Version an die Stelle der aktuellen und öffnet die App. Deine Daten und Einstellungen bleiben erhalten, außer du setzt unten den Haken, und die aktuelle Version bleibt im Änderungsverlauf des Assistenten, wo du sie wiederherstellen kannst.',
+          'Reemplazar pone esta versión en lugar de la actual y abre la app. Tus datos y ajustes se conservan a menos que marques la casilla de abajo, y la versión actual queda en el Historial de cambios del asistente, donde puedes restaurarla.',
+          '「置き換え」を選ぶと、このバージョンが現在のバージョンと入れ替わり、アプリが開きます。下のボックスにチェックを入れない限りデータと設定は保持され、現在のバージョンはアシスタントの変更履歴に残るので、そこから復元できます。',
+        )
+      : context.t(
+          "Replace puts this version in place of the current one. Your data and settings are kept unless you tick the box below, and the current version stays in the Assistant's Changes history, where you can restore it.",
+          "Remplacer met cette version à la place de l'actuelle. Vos données et vos réglages sont conservés, sauf si vous cochez la case ci-dessous, et la version actuelle reste dans l'Historique des modifications de l'Assistant, d'où vous pouvez la restaurer.",
+          '„Ersetzen“ setzt diese Version an die Stelle der aktuellen. Deine Daten und Einstellungen bleiben erhalten, außer du setzt unten den Haken, und die aktuelle Version bleibt im Änderungsverlauf des Assistenten, wo du sie wiederherstellen kannst.',
+          'Reemplazar pone esta versión en lugar de la actual. Tus datos y ajustes se conservan a menos que marques la casilla de abajo, y la versión actual queda en el Historial de cambios del asistente, donde puedes restaurarla.',
+          '「置き換え」を選ぶと、このバージョンが現在のバージョンと入れ替わります。下のボックスにチェックを入れない限りデータと設定は保持され、現在のバージョンはアシスタントの変更履歴に残るので、そこから復元できます。',
+        )
+    : inp.launches
+      ? context.t(
+          "Replace puts this version in place of the current one and opens the app. Your data and settings are kept, and the current version stays in the Assistant's Changes history, where you can restore it.",
+          "Remplacer met cette version à la place de l'actuelle et ouvre l'application. Vos données et vos réglages sont conservés, et la version actuelle reste dans l'Historique des modifications de l'Assistant, d'où vous pouvez la restaurer.",
+          '„Ersetzen“ setzt diese Version an die Stelle der aktuellen und öffnet die App. Deine Daten und Einstellungen bleiben erhalten, und die aktuelle Version bleibt im Änderungsverlauf des Assistenten, wo du sie wiederherstellen kannst.',
+          'Reemplazar pone esta versión en lugar de la actual y abre la app. Tus datos y ajustes se conservan, y la versión actual queda en el Historial de cambios del asistente, donde puedes restaurarla.',
+          '「置き換え」を選ぶと、このバージョンが現在のバージョンと入れ替わり、アプリが開きます。データと設定は保持され、現在のバージョンはアシスタントの変更履歴に残るので、そこから復元できます。',
+        )
+      : context.t(
+          "Replace puts this version in place of the current one. Your data and settings are kept, and the current version stays in the Assistant's Changes history, where you can restore it.",
+          "Remplacer met cette version à la place de l'actuelle. Vos données et vos réglages sont conservés, et la version actuelle reste dans l'Historique des modifications de l'Assistant, d'où vous pouvez la restaurer.",
+          '„Ersetzen“ setzt diese Version an die Stelle der aktuellen. Deine Daten und Einstellungen bleiben erhalten, und die aktuelle Version bleibt im Änderungsverlauf des Assistenten, wo du sie wiederherstellen kannst.',
+          'Reemplazar pone esta versión en lugar de la actual. Tus datos y ajustes se conservan, y la versión actual queda en el Historial de cambios del asistente, donde puedes restaurarla.',
+          '「置き換え」を選ぶと、このバージョンが現在のバージョンと入れ替わります。データと設定は保持され、現在のバージョンはアシスタントの変更履歴に残るので、そこから復元できます。',
+        );
   const savedAt = inp.fileData ? formatSavedAt(context, inp.fileData.savedAt) : null;
   const dataLine = inp.fileData
-    ? context.t(
-        `This file also holds data${savedAt ? ` (saved ${savedAt})` : ''}. If you replace this app's data ` +
-          `with it, your current data is first saved as an export file in ${inp.fileData.safetyDir} - ` +
-          `open that file to get it back.`,
-        `Ce fichier contient aussi des données${savedAt ? ` (enregistrées le ${savedAt})` : ''}. Si vous ` +
-          `remplacez les données de cette application par celles-ci, vos données actuelles sont d'abord ` +
-          `enregistrées dans un fichier d'export, dans ${inp.fileData.safetyDir} - ouvrez ce fichier pour ` +
-          `les récupérer.`,
-      )
+    ? savedAt
+      ? context.t(
+          `This file also holds data (saved ${savedAt}). If you replace this app's data with it, your current data is first saved as an export file in ${inp.fileData.safetyDir} - open that file to get it back.`,
+          `Ce fichier contient aussi des données (enregistrées le ${savedAt}). Si vous remplacez les données de cette application par celles-ci, vos données actuelles sont d'abord enregistrées dans un fichier d'export, dans ${inp.fileData.safetyDir} - ouvrez ce fichier pour les récupérer.`,
+          `Diese Datei enthält auch Daten (gespeichert am ${savedAt}). Wenn du die Daten dieser App damit ersetzt, werden deine aktuellen Daten zuerst als Exportdatei in ${inp.fileData.safetyDir} gespeichert - öffne diese Datei, um sie zurückzubekommen.`,
+          `Este archivo también contiene datos (guardados: ${savedAt}). Si reemplazas los datos de esta app por ellos, tus datos actuales se guardan primero como archivo de exportación en ${inp.fileData.safetyDir} - abre ese archivo para recuperarlos.`,
+          `このファイルにはデータも含まれています（${savedAt}に保存）。このアプリのデータをこれで置き換えると、現在のデータはまず${inp.fileData.safetyDir}にエクスポートファイルとして保存されます：元に戻すにはそのファイルを開いてください。`,
+        )
+      : context.t(
+          `This file also holds data. If you replace this app's data with it, your current data is first saved as an export file in ${inp.fileData.safetyDir} - open that file to get it back.`,
+          `Ce fichier contient aussi des données. Si vous remplacez les données de cette application par celles-ci, vos données actuelles sont d'abord enregistrées dans un fichier d'export, dans ${inp.fileData.safetyDir} - ouvrez ce fichier pour les récupérer.`,
+          `Diese Datei enthält auch Daten. Wenn du die Daten dieser App damit ersetzt, werden deine aktuellen Daten zuerst als Exportdatei in ${inp.fileData.safetyDir} gespeichert - öffne diese Datei, um sie zurückzubekommen.`,
+          `Este archivo también contiene datos. Si reemplazas los datos de esta app por ellos, tus datos actuales se guardan primero como archivo de exportación en ${inp.fileData.safetyDir} - abre ese archivo para recuperarlos.`,
+          `このファイルにはデータも含まれています。このアプリのデータをこれで置き換えると、現在のデータはまず${inp.fileData.safetyDir}にエクスポートファイルとして保存されます：元に戻すにはそのファイルを開いてください。`,
+        )
     : '';
-  const dataQuestion = context.t(
-    `Also replace this app's data with the file's${savedAt ? ` (${savedAt})` : ''}`,
-    `Remplacer aussi les données de cette application par celles du fichier${savedAt ? ` (${savedAt})` : ''}`,
-  );
+  const dataQuestion = savedAt
+    ? context.t(
+        `Also replace this app's data with the file's (${savedAt})`,
+        `Remplacer aussi les données de cette application par celles du fichier (${savedAt})`,
+        `Auch die Daten dieser App durch die der Datei ersetzen (${savedAt})`,
+        `Reemplazar también los datos de esta app por los del archivo (${savedAt})`,
+        `このアプリのデータもファイルのデータで置き換える（${savedAt}）`,
+      )
+    : context.t(
+        "Also replace this app's data with the file's",
+        'Remplacer aussi les données de cette application par celles du fichier',
+        'Auch die Daten dieser App durch die der Datei ersetzen',
+        'Reemplazar también los datos de esta app por los del archivo',
+        'このアプリのデータもファイルのデータで置き換える',
+      );
   const changesLine = keepOffered
     ? context.t(
         'This app has changes made with the Assistant. "Update and keep my changes" combines them with ' +
           'the new version: you see the result before it is applied. "Replace" drops them (they stay ' +
-          'in the History) and asks you to confirm.',
+          'in the Changes history) and asks you to confirm.',
         "Cette application a des modifications faites avec l'Assistant. « Mettre à jour et garder mes " +
           'modifications » les combine avec la nouvelle version : vous voyez le résultat avant ' +
-          "qu'il soit appliqué. « Remplacer » les abandonne (elles restent dans l'historique) et vous demande de confirmer.",
+          "qu'il soit appliqué. « Remplacer » les abandonne (elles restent dans l'Historique des modifications) et vous demande de confirmer.",
+        'Diese App hat Änderungen, die mit dem Assistenten gemacht wurden. „Aktualisieren und meine Änderungen behalten“ führt sie mit der neuen Version zusammen: Du siehst das Ergebnis, bevor es übernommen wird. „Ersetzen“ verwirft sie (sie bleiben im Änderungsverlauf) und bittet dich um Bestätigung.',
+        'Esta app tiene cambios hechos con el asistente. “Actualizar y conservar mis cambios” los combina con la nueva versión: ves el resultado antes de que se aplique. “Reemplazar” los descarta (se quedan en el Historial de cambios) y te pide confirmación.',
+        'このアプリにはアシスタントで行った変更があります。「更新して変更を残す」は、それらを新しいバージョンと組み合わせます：適用前に結果を確認できます。「置き換え」はそれらを取り除き（変更履歴には残ります）、確認を求めます。',
       )
     : changed === true
       ? context.t(
           'This app has changes made with the Assistant: they are replaced too.',
           "Cette application a des modifications faites avec l'Assistant : elles sont remplacées aussi.",
+          'Diese App hat Änderungen, die mit dem Assistenten gemacht wurden: Sie werden ebenfalls ersetzt.',
+          'Esta app tiene cambios hechos con el asistente: también se reemplazan.',
+          'このアプリにはアシスタントで行った変更があります：それらも置き換えられます。',
         )
       : changed === null
         ? context.t(
             'Changes made to this app with the Assistant, if any, are replaced too.',
             "Les modifications faites à cette application avec l'Assistant, s'il y en a, sont remplacées aussi.",
+            'Mit dem Assistenten an dieser App vorgenommene Änderungen werden, falls vorhanden, ebenfalls ersetzt.',
+            'Los cambios hechos en esta app con el asistente, si los hay, también se reemplazan.',
+            'アシスタントでこのアプリに加えた変更がある場合は、それも置き換えられます。',
           )
         : '';
   const message = context.t(
-    `"${name}" is already installed (version ${installed ?? 'unknown'}).`,
-    `L'application « ${name} » est déjà installée (version ${installed ?? 'inconnue'}).`,
+    `"${name}" is already installed (version ${installed ?? context.t('unknown', 'inconnue', 'unbekannt', 'desconocido', '不明')}).`,
+    `L'application « ${name} » est déjà installée (version ${installed ?? context.t('unknown', 'inconnue', 'unbekannt', 'desconocido', '不明')}).`,
+    `„${name}“ ist bereits installiert (Version ${installed ?? context.t('unknown', 'inconnue', 'unbekannt', 'desconocido', '不明')}).`,
+    `“${name}” ya está instalada (versión ${installed ?? context.t('unknown', 'inconnue', 'unbekannt', 'desconocido', '不明')}).`,
+    `「${name}」はすでにインストールされています（バージョン${installed ?? context.t('unknown', 'inconnue', 'unbekannt', 'desconocido', '不明')}）。`,
   );
   const detail = [versionLine, replaceLine, changesLine, dataLine].filter(Boolean).join('\n\n');
   console.log(
@@ -1601,19 +1831,26 @@ async function askReplaceInstalled(
       const n = fs.readSync(0, buf, 0, buf.length, null);
       return buf.toString('utf8', 0, n).trim().toLowerCase();
     };
-    const askYes = (question: string): boolean =>
-      ['y', 'yes', 'o', 'oui'].includes(answerOf(question));
+    const askYes = (question: string): boolean => isYesAnswer(answerOf(question));
     try {
       if (keepOffered) {
         if (
           !askYes(
-            `\n${message}\n${detail}\n${context.t('Update it? [y/N] ', 'La mettre à jour ? [o/N] ')}`,
+            `\n${message}\n${detail}\n${context.t('Update it? [y/N] ', 'La mettre à jour ? [o/N] ', 'Aktualisieren? [j/N] ', '¿Actualizar? [s/N] ', '更新しますか？[y/N] ')}`,
           )
         )
           return { answer: 'cancel', replaceData: false };
         for (;;) {
-          const keep = !['n', 'no', 'non'].includes(
-            answerOf(context.t('Keep your changes? [Y/n] ', 'Garder vos modifications ? [O/n] ')),
+          const keep = !isNoAnswer(
+            answerOf(
+              context.t(
+                'Keep your changes? [Y/n] ',
+                'Garder vos modifications ? [O/n] ',
+                'Deine Änderungen behalten? [J/n] ',
+                '¿Conservar tus cambios? [S/n] ',
+                '変更を残しますか？[Y/n] ',
+              ),
+            ),
           );
           if (keep) return { answer: 'merge', replaceData: false };
           // Dropping them takes a second, explicit yes; no = back to the
@@ -1621,8 +1858,11 @@ async function askReplaceInstalled(
           if (
             askYes(
               context.t(
-                'Your changes are dropped (they stay in the History). Replace anyway? [y/N] ',
-                "Vos modifications sont abandonnées (elles restent dans l'historique). Remplacer quand même ? [o/N] ",
+                'Your changes are dropped (they stay in the Changes history). Replace anyway? [y/N] ',
+                "Vos modifications sont abandonnées (elles restent dans l'Historique des modifications). Remplacer quand même ? [o/N] ",
+                'Deine Änderungen werden verworfen (sie bleiben im Änderungsverlauf). Trotzdem ersetzen? [j/N] ',
+                'Tus cambios se descartan (quedan en el Historial de cambios). ¿Reemplazar de todos modos? [s/N] ',
+                '変更は破棄されます（変更履歴には残ります）。それでも置き換えますか？[y/N] ',
               ),
             )
           )
@@ -1631,12 +1871,21 @@ async function askReplaceInstalled(
       }
       if (
         !askYes(
-          `\n${message}\n${detail}\n${context.t('Replace it? [y/N] ', 'La remplacer ? [o/N] ')}`,
+          `\n${message}\n${detail}\n${context.t('Replace it? [y/N] ', 'La remplacer ? [o/N] ', 'Ersetzen? [j/N] ', '¿Reemplazarla? [s/N] ', '置き換えますか？[y/N] ')}`,
         )
       )
         return { answer: 'cancel', replaceData: false };
       const replaceData =
-        !!inp.fileData && askYes(`${dataQuestion}${context.t('? [y/N] ', ' ? [o/N] ')}`);
+        !!inp.fileData &&
+        askYes(
+          context.t(
+            `${dataQuestion}? [y/N] `,
+            `${dataQuestion} ? [o/N] `,
+            `${dataQuestion}? [j/N] `,
+            `¿${dataQuestion}? [s/N] `,
+            `${dataQuestion}？[y/N] `,
+          ),
+        );
       return { answer: 'replace', replaceData };
     } catch {
       return { answer: 'cancel', replaceData: false };
@@ -1659,23 +1908,35 @@ async function askReplaceInstalled(
     for (;;) {
       const picked = await showChoiceDialog(
         {
-          title: context.t('Update this app?', 'Mettre à jour cette application ?'),
+          title: context.t(
+            'Update this app?',
+            'Mettre à jour cette application ?',
+            'Diese App aktualisieren?',
+            '¿Actualizar esta app?',
+            'このアプリを更新しますか？',
+          ),
           message,
           detail,
           icon: 'question',
           lang,
           buttons: [
-            { label: context.t('Cancel', 'Annuler') },
+            { label: context.t('Cancel', 'Annuler', 'Abbrechen', 'Cancelar', 'キャンセル') },
             {
               label: context.t(
                 'Replace and drop my changes...',
                 'Remplacer et abandonner mes modifications...',
+                'Ersetzen und meine Änderungen verwerfen...',
+                'Reemplazar y descartar mis cambios...',
+                '置き換えて変更を破棄...',
               ),
             },
             {
               label: context.t(
                 'Update and keep my changes',
                 'Mettre à jour et garder mes modifications',
+                'Aktualisieren und meine Änderungen behalten',
+                'Actualizar y conservar mis cambios',
+                '更新して変更を残す',
               ),
               style: 'primary',
             },
@@ -1689,23 +1950,38 @@ async function askReplaceInstalled(
       if (picked !== 1) return { answer: 'cancel', replaceData: false };
       const sure = await showChoiceDialog(
         {
-          title: context.t('Drop your changes?', 'Abandonner vos modifications ?'),
+          title: context.t(
+            'Drop your changes?',
+            'Abandonner vos modifications ?',
+            'Deine Änderungen verwerfen?',
+            '¿Descartar tus cambios?',
+            '変更を破棄しますか？',
+          ),
           message: context.t(
             `Replace drops the changes you made to "${name}" with the Assistant.`,
             `Remplacer abandonne les modifications que vous avez faites à « ${name} » avec l'Assistant.`,
+            `„Ersetzen“ verwirft die Änderungen, die du mit dem Assistenten an „${name}“ vorgenommen hast.`,
+            `Reemplazar descarta los cambios que hiciste en “${name}” con el asistente.`,
+            `置き換えると、アシスタントで「${name}」に加えた変更が破棄されます。`,
           ),
           detail: context.t(
-            'They stay in the History, where you can restore them - but only without the new version. To get the new version AND keep them, go back and choose "Update and keep my changes".',
-            "Elles restent dans l'historique, d'où vous pouvez les restaurer - mais seulement sans la nouvelle version. Pour avoir la nouvelle version ET les garder, revenez en arrière et choisissez « Mettre à jour et garder mes modifications ».",
+            'They stay in the Changes history, where you can restore them - but only without the new version. To get the new version AND keep them, go back and choose "Update and keep my changes".',
+            "Elles restent dans l'Historique des modifications, d'où vous pouvez les restaurer - mais seulement sans la nouvelle version. Pour avoir la nouvelle version ET les garder, revenez en arrière et choisissez « Mettre à jour et garder mes modifications ».",
+            'Sie bleiben im Änderungsverlauf, wo du sie wiederherstellen kannst - aber nur ohne die neue Version. Um die neue Version zu bekommen UND sie zu behalten, geh zurück und wähle „Aktualisieren und meine Änderungen behalten“.',
+            'Se quedan en el Historial de cambios, donde puedes restaurarlos - pero solo sin la nueva versión. Para obtener la nueva versión Y conservarlos, vuelve atrás y elige “Actualizar y conservar mis cambios”.',
+            'これらは変更履歴に残り、そこから復元できます。ただし、復元できるのは新しいバージョンを含まない状態だけです。新しいバージョンを取得し、かつこれらを残すには、戻って「更新して変更を残す」を選んでください。',
           ),
           icon: 'warning',
           lang,
           buttons: [
-            { label: context.t('Back', 'Retour') },
+            { label: context.t('Back', 'Retour', 'Zurück', 'Atrás', '戻る') },
             {
               label: context.t(
                 'Replace and drop my changes',
                 'Remplacer et abandonner mes modifications',
+                'Ersetzen und meine Änderungen verwerfen',
+                'Reemplazar y descartar mis cambios',
+                '置き換えて変更を破棄',
               ),
               style: 'danger',
             },
@@ -1721,11 +1997,20 @@ async function askReplaceInstalled(
   const picked = await show({
     type: changed === true ? 'warning' : 'question',
     icon: ASSISTANT_ICON,
-    buttons: [context.t('Cancel', 'Annuler'), context.t('Replace', 'Remplacer')],
+    buttons: [
+      context.t('Cancel', 'Annuler', 'Abbrechen', 'Cancelar', 'キャンセル'),
+      context.t('Replace', 'Remplacer', 'Ersetzen', 'Reemplazar', '置き換え'),
+    ],
     defaultId: changed === true ? 0 : 1,
     cancelId: 0,
     noLink: true,
-    title: context.t('Replace this app?', 'Remplacer cette application ?'),
+    title: context.t(
+      'Replace this app?',
+      'Remplacer cette application ?',
+      'Diese App ersetzen?',
+      '¿Reemplazar esta app?',
+      'このアプリを置き換えますか？',
+    ),
     message,
     detail,
     ...(inp.fileData ? { checkboxLabel: dataQuestion, checkboxChecked: false } : {}),
@@ -1840,7 +2125,9 @@ export class AppNotInstalledError extends Error {
  * AppNotInstalledError; a bare packaged launch opens the one installed
  * app, else the starter, else stays a hard error.
  */
-export async function resolveAppDir(): Promise<{ dir: string; source: AppDirSource }> {
+export async function resolveAppDir(
+  context: ContextServer,
+): Promise<{ dir: string; source: AppDirSource }> {
   const classifyInputs = {
     // The macOS Kit `.app` IS the starter's launcher (it embeds the starter; a
     // Finder / Dock double-click passes no --app), so a bare launch means the
@@ -1863,12 +2150,19 @@ export async function resolveAppDir(): Promise<{ dir: string; source: AppDirSour
   const decision = classifyAppLaunch(classifyInputs);
   if (decision.kind === 'dir') return { dir: decision.dir, source: decision.source };
   if (decision.kind === 'none') {
+    const root = decision.appsRoot;
     throw new Error(
-      `No installed Tweakable app found under ${decision.appsRoot} for core major ${CORE_MAJOR}. ` +
-        `Install an app there, or pass --app-dir=<path> to select one.`,
+      context.t(
+        `No installed Tweakable app found under ${root} for core major ${CORE_MAJOR}. Install an app there, or pass --app-dir=<path> to select one.`,
+        `Aucune application Tweakable installée n'a été trouvée dans ${root} pour la version majeure du Core ${CORE_MAJOR}. Installez-y une application, ou passez --app-dir=<path> pour en choisir une.`,
+        `Keine installierte Tweakable-App unter ${root} für die Kern-Hauptversion ${CORE_MAJOR} gefunden. Installiere dort eine App oder gib --app-dir=<path> an, um eine auszuwählen.`,
+        `No se encontró ninguna app de Tweakable instalada en ${root} para la versión principal del núcleo ${CORE_MAJOR}. Instala una app ahí, o pasa --app-dir=<path> para elegir una.`,
+        `${root}に、コアのメジャーバージョン${CORE_MAJOR}用のインストール済みTweakableアプリが見つかりません。そこにアプリをインストールするか、--app-dir=<path>を指定してアプリを選んでください。`,
+      ),
     );
   }
-  if (decision.kind === 'ambiguous') throw new Error(ambiguousLaunchMessage(decision.apps));
+  if (decision.kind === 'ambiguous')
+    throw new Error(ambiguousLaunchMessage(context, decision.apps));
   // No copy AND no template: the app is not installed (any more) - a stale
   // shortcut or "start at login" entry started this launch. Nothing to
   // re-create from; the caller says so (and cleans the login entry).
@@ -1883,6 +2177,7 @@ export async function resolveAppDir(): Promise<{ dir: string; source: AppDirSour
     templateDir: decision.create.templateDir,
     userAppsRoot: decision.create.userAppsRoot,
     displayName: 'main',
+    context,
   });
   console.log(
     `[core] launch: no copy of "${decision.create.appSlug}" - re-created the initial copy at ${created.cloneDir}`,

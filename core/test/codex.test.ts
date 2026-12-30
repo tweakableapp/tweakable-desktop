@@ -397,7 +397,9 @@ test('the sign-in prompt: asked in the panel language; Enter runs it, Ctrl+C can
     /Press Enter to open the sign-in page in your browser \(Ctrl\+C to cancel\)/,
   );
   assert.match(codexSignInPrompt('fr'), /Appuyez sur Entrée/);
-  assert.match(codexSignInPrompt('de'), /Press Enter/);
+  assert.match(codexSignInPrompt('de'), /Drücke Enter/);
+  assert.match(codexSignInPrompt('ja'), /Enter/);
+  assert.doesNotMatch(codexSignInPrompt('ja'), /Press Enter/);
   assert.ok(codexSignInPrompt('en').endsWith('\r\n'));
   assert.equal(codexSignInKey('\r'), 'go');
   assert.equal(codexSignInKey('\n'), 'go');

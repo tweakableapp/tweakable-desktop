@@ -38,6 +38,9 @@ import {
   grokPlatform,
   type GrokPlatform,
 } from '../src/grok.ts';
+import { translator } from '../src/i18n.ts';
+
+const en = translator('en');
 
 const LINUX = grokPlatform('linux', 'x64') as GrokPlatform;
 
@@ -142,14 +145,17 @@ test('executable check: the magic of the real builds per OS, nothing else', () =
   assert.equal(grokBinaryMagicOk(win, bytes(0x7f, 0x45, 0x4c, 0x46)), false);
   assert.equal(grokBinaryMagicOk(LINUX, Buffer.from('<htm')), false);
   assert.equal(grokBinaryMagicOk(LINUX, bytes(0x7f, 0x45)), false, 'truncated');
-  assert.equal(judgeGrokDownload(LINUX, { head: BINARY, sha256: BINARY_SHA }, BINARY_SHA), null);
-  assert.equal(judgeGrokDownload(LINUX, { head: BINARY, sha256: BINARY_SHA }, null), null);
+  assert.equal(
+    judgeGrokDownload(LINUX, { head: BINARY, sha256: BINARY_SHA }, BINARY_SHA, en),
+    null,
+  );
+  assert.equal(judgeGrokDownload(LINUX, { head: BINARY, sha256: BINARY_SHA }, null, en), null);
   assert.match(
-    judgeGrokDownload(LINUX, { head: BINARY, sha256: BINARY_SHA }, 'f'.repeat(64)) ?? '',
+    judgeGrokDownload(LINUX, { head: BINARY, sha256: BINARY_SHA }, 'f'.repeat(64), en) ?? '',
     /checksum/,
   );
   assert.match(
-    judgeGrokDownload(LINUX, { head: Buffer.from('<html>'), sha256: BINARY_SHA }, null) ?? '',
+    judgeGrokDownload(LINUX, { head: Buffer.from('<html>'), sha256: BINARY_SHA }, null, en) ?? '',
     /not an executable/,
   );
 });
@@ -161,6 +167,7 @@ test('install: x.ai down -> the bucket, .zst unpacked, checksum verified, execut
     const installDir = path.join(dir, 'tools', 'grok', '1.0.97');
     const out: string[] = [];
     const r = await installGrok({
+      tr: en,
       installDir,
       plat: LINUX,
       version: '1.0.97',
@@ -194,6 +201,7 @@ test('install: a wrong checksum is refused, the .gz of the same base is tried ne
   try {
     const installDir = path.join(dir, '1.0.97');
     const r = await installGrok({
+      tr: en,
       installDir,
       plat: LINUX,
       version: '1.0.97',
@@ -219,6 +227,7 @@ test('install: every source bad (checksum, error page) -> a clear error, nothing
   try {
     const installDir = path.join(dir, '1.0.97');
     const r = await installGrok({
+      tr: en,
       installDir,
       plat: LINUX,
       version: '1.0.97',
@@ -251,6 +260,7 @@ test('install: a stalled download is dropped and the next source used', async ()
   try {
     const out: string[] = [];
     const r = await installGrok({
+      tr: en,
       installDir: path.join(dir, '1.0.97'),
       plat: LINUX,
       version: '1.0.97',
@@ -275,6 +285,7 @@ test('install: an update-channel version has no checksum to check (its caged tes
   try {
     const out: string[] = [];
     const r = await installGrok({
+      tr: en,
       installDir: path.join(dir, '1.0.98'),
       plat: LINUX,
       version: '1.0.98',
@@ -294,6 +305,7 @@ test('install: the pinned version without an explicit hash uses GROK_PIN_SHA256 
   const dir = tmp();
   try {
     const r = await installGrok({
+      tr: en,
       installDir: path.join(dir, '1.0.97'),
       plat: LINUX,
       version: '1.0.97',
@@ -318,6 +330,7 @@ test('install: already installed = no download; a bad version = no download', as
     fs.mkdirSync(installDir);
     fs.writeFileSync(path.join(installDir, 'grok'), BINARY);
     const r = await installGrok({
+      tr: en,
       installDir,
       plat: LINUX,
       version: '1.0.97',
@@ -326,6 +339,7 @@ test('install: already installed = no download; a bad version = no download', as
     });
     assert.deepEqual(r, { ok: true, binary: path.join(installDir, 'grok') });
     const bad = await installGrok({
+      tr: en,
       installDir: path.join(dir, 'x'),
       plat: LINUX,
       version: '../1.0.97',
@@ -352,6 +366,7 @@ test('install: another core process installed the same version meanwhile -> its 
       return fetch(input, init);
     };
     const r = await installGrok({
+      tr: en,
       installDir,
       plat: LINUX,
       version: '1.0.97',
@@ -396,6 +411,7 @@ test('install: the signature check runs on a passed download; a refused one -> t
     const checked: string[] = [];
     const out: string[] = [];
     const r = await installGrok({
+      tr: en,
       installDir,
       plat: LINUX,
       version: '1.0.97',
@@ -415,6 +431,7 @@ test('install: the signature check runs on a passed download; a refused one -> t
     // signature everywhere fails the install.
     checked.length = 0;
     const none = await installGrok({
+      tr: en,
       installDir: path.join(dir, 'other'),
       plat: LINUX,
       version: '1.0.97',
@@ -440,6 +457,7 @@ test('install: no signature check by default for a non-macOS build', async () =>
   try {
     const out: string[] = [];
     const r = await installGrok({
+      tr: en,
       installDir: path.join(dir, '1.0.97'),
       plat: LINUX,
       version: '1.0.97',
@@ -471,7 +489,7 @@ test(
       const f = path.join(dir, 'grok');
       fs.writeFileSync(f, '#!/bin/sh\n', { mode: 0o755 });
       assert.match(
-        (await checkGrokMacSigner(f)) ?? '',
+        (await checkGrokMacSigner(f, en)) ?? '',
         /not signed by xAI \(Developer ID 5Y6N3AJ54S\)/,
       );
     } finally {
@@ -481,20 +499,23 @@ test(
 );
 
 test('checkGrokMacSigner (macOS): the real build passes', { skip: !realMacBinary }, async () => {
-  assert.equal(await checkGrokMacSigner(realMacBinary), null);
+  assert.equal(await checkGrokMacSigner(realMacBinary, en), null);
 });
 
 test('judgeGrokWinSignature: only a Valid signature by X Corp. (CN + O) passes', () => {
   const xai = 'CN=X Corp., O=X Corp., L=Bastrop, S=Texas, C=US';
   assert.equal(GROK_WIN_SIGNER, 'X Corp.');
-  assert.equal(judgeGrokWinSignature(`Valid\r\n${xai}\r\n`), null);
+  assert.equal(judgeGrokWinSignature(`Valid\r\n${xai}\r\n`, en), null);
   const bom = String.fromCharCode(0xfeff);
-  assert.equal(judgeGrokWinSignature(`${bom}Valid\n${xai}`), null, 'a BOM first');
+  assert.equal(judgeGrokWinSignature(`${bom}Valid\n${xai}`, en), null, 'a BOM first');
   // Measured answers: an unsigned file, a changed byte.
-  assert.match(judgeGrokWinSignature('UnknownError\r\n\r\n') ?? '', /not valid \(UnknownError\)/);
-  assert.match(judgeGrokWinSignature(`HashMismatch\r\n${xai}\r\n`) ?? '', /not valid/);
-  assert.match(judgeGrokWinSignature('NotSigned\r\n') ?? '', /not valid \(NotSigned\)/);
-  assert.match(judgeGrokWinSignature('') ?? '', /not valid \(no answer\)/);
+  assert.match(
+    judgeGrokWinSignature('UnknownError\r\n\r\n', en) ?? '',
+    /not valid \(UnknownError\)/,
+  );
+  assert.match(judgeGrokWinSignature(`HashMismatch\r\n${xai}\r\n`, en) ?? '', /not valid/);
+  assert.match(judgeGrokWinSignature('NotSigned\r\n', en) ?? '', /not valid \(NotSigned\)/);
+  assert.match(judgeGrokWinSignature('', en) ?? '', /not valid \(no answer\)/);
   // Valid, but someone else's signature.
   for (const other of [
     'CN=Other Corp., O=Other Corp., C=US',
@@ -505,7 +526,7 @@ test('judgeGrokWinSignature: only a Valid signature by X Corp. (CN + O) passes',
     'CN=X Corp. Evil, O=X Corp.',
   ]) {
     assert.match(
-      judgeGrokWinSignature(`Valid\r\n${other}\r\n`) ?? '',
+      judgeGrokWinSignature(`Valid\r\n${other}\r\n`, en) ?? '',
       /not signed by xAI \(X Corp\.\)/,
       other,
     );
@@ -526,7 +547,7 @@ test(
     try {
       const f = path.join(dir, 'grok.download');
       fs.writeFileSync(f, 'MZ not a real program');
-      assert.match((await checkGrokWinSigner(f)) ?? '', /signature is not valid/);
+      assert.match((await checkGrokWinSigner(f, en)) ?? '', /signature is not valid/);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -534,5 +555,5 @@ test(
 );
 
 test('checkGrokWinSigner (Windows): the real build passes', { skip: !realWinBinary }, async () => {
-  assert.equal(await checkGrokWinSigner(realWinBinary), null);
+  assert.equal(await checkGrokWinSigner(realWinBinary, en), null);
 });

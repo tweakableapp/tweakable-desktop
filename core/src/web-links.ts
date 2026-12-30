@@ -47,15 +47,23 @@ export function siteUrl(packaged: boolean, env: NodeJS.ProcessEnv): string {
 }
 
 /**
+ * The languages the website has pages in. English is the site's root, each
+ * other one lives under its `/<lang>` prefix. A core language the website does
+ * not have (yet) opens the English pages.
+ */
+const WEBSITE_LANGS: readonly string[] = ['en', 'fr', 'de', 'es', 'ja'];
+
+/**
  * The page for a link name, or null for an unknown one. `lang` picks the
- * website's French pages (the site's optional /fr prefix); the providers' pages
- * pick their language themselves.
+ * website's pages in that language (the site's optional `/<lang>` prefix); the
+ * providers' pages pick their language themselves.
  */
 export function webLinkUrl(
   id: unknown,
   opts: { lang: string; site: string; kitSlug: string },
 ): string | null {
-  const site = opts.site + (opts.lang === 'fr' ? '/fr' : '');
+  const prefixed = opts.lang !== 'en' && WEBSITE_LANGS.includes(opts.lang);
+  const site = opts.site + (prefixed ? `/${opts.lang}` : '');
   switch (id) {
     case 'claude-keys':
       return 'https://platform.claude.com/settings/keys';

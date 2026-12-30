@@ -112,11 +112,11 @@ test('the Git dialog: Escape, its result in Settings, import -> review -> apply 
     fs.appendFileSync(path.join(folder, EDITED), '\n// e2e edited in the folder\n');
     await openDialog();
     await expect(step).toHaveText('Bring your folder’s changes into this app');
-    await dlg.getByRole('button', { name: 'Import 1 change(s)' }).click();
+    await dlg.getByRole('button', { name: 'Import 1 change' }).click();
     await expect(step).toHaveText('Review and apply the imported changes', { timeout: 15_000 });
     // Step 1's button stays, done and inactive, with "Review changes" to its
     // right.
-    await expect(dlg.getByRole('button', { name: 'Import 1 change(s)' })).toBeDisabled();
+    await expect(dlg.getByRole('button', { name: 'Import 1 change' })).toBeDisabled();
     await dlg.getByRole('button', { name: 'Review changes' }).click();
     await expect(dlg).toHaveCount(0);
     const review = a.locator('.a-rv[role="dialog"]');

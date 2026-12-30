@@ -16,9 +16,10 @@ import {
   levelShort,
   levelTitle,
 } from '../shell/src/containment-text.ts';
+import { translator } from '../src/i18n';
 
-const en = { t: (enLabel: string) => enLabel };
-const fr = { t: (_enLabel: string, frLabel: string) => frLabel };
+const en = translator('en');
+const fr = translator('fr');
 
 test('levelTitle / levelShort: each level, in English and French', () => {
   assert.equal(levelTitle(en, 'confined'), 'Confined');

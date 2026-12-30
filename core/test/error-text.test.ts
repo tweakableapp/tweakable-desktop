@@ -9,6 +9,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { errorText } from '../src/error-text.ts';
+import { translator } from '../src/i18n.ts';
 
 test('errorText returns a plain Error message', () => {
   assert.equal(errorText(new Error('boom')), 'boom');
@@ -59,4 +60,14 @@ test('errorText follows the cause chain', () => {
 test('errorText falls back to a generic line when there is nothing usable', () => {
   assert.match(errorText({}), /no error details/i);
   assert.match(errorText(null), /no error details/i);
+});
+
+test("errorText: an error with no text gets a fallback, in the caller's language when given", () => {
+  assert.equal(errorText(undefined), 'The request failed (no error details were returned).');
+  assert.equal(
+    errorText({}, translator('es')),
+    'La solicitud falló (no se devolvieron detalles del error).',
+  );
+  // A real message is never translated.
+  assert.equal(errorText(new Error('boom'), translator('es')), 'boom');
 });

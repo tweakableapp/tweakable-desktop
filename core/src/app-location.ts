@@ -41,6 +41,7 @@
 
 import path from 'node:path';
 import { pickAppCopy } from './clones';
+import { namesList, type Translate, translator } from './i18n';
 
 /**
  * Where the resolved app dir came from - logged at launch, and asserted in
@@ -744,7 +745,8 @@ export function resolveAppLocation(inp: AppLocationInputs): AppLocation {
         `one from the template.`,
     );
   }
-  if (d.kind === 'ambiguous') throw new Error(ambiguousLaunchMessage(d.apps));
+  // Headless: these errors reach a log or a test, in English.
+  if (d.kind === 'ambiguous') throw new Error(ambiguousLaunchMessage(translator('en'), d.apps));
   throw new Error(
     `No installed Tweakable app found under ${d.appsRoot} for core major ${inp.major}. Install an ` +
       `app there, or pass --app-dir=<path> to select one.`,
@@ -755,9 +757,13 @@ export function resolveAppLocation(inp: AppLocationInputs): AppLocation {
  * The error for a bare launch that finds several installed apps and no starter:
  * name them and point at the app menu (each app has its own entry there).
  */
-export function ambiguousLaunchMessage(apps: string[]): string {
-  return (
-    `Several apps are installed on this Kit (${apps.join(', ')}). Open the one you want from your ` +
-    `app menu.`
+export function ambiguousLaunchMessage(context: Translate, apps: string[]): string {
+  const names = namesList(apps);
+  return context.t(
+    `Several apps are installed on this Kit (${names.comma}). Open the one you want from your app menu.`,
+    `Plusieurs applications sont installées sur ce Kit (${names.comma}). Ouvrez celle que vous voulez depuis votre menu des applications.`,
+    `Auf diesem Kit sind mehrere Apps installiert (${names.comma}). Öffne die gewünschte über dein App-Menü.`,
+    `Hay varias apps instaladas en este Kit (${names.comma}). Abre la que quieras desde tu menú de apps.`,
+    `このKitには複数のアプリがインストールされています（${names.ja}）。目的のアプリをアプリメニューから開いてください。`,
   );
 }

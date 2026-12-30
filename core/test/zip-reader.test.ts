@@ -13,6 +13,7 @@ import { after, test } from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { translator } from '../src/i18n';
 import { isSafeZipName, readZipMembers, resolveInsideZip, unpackZip } from '../src/zip-reader';
 import { SYMLINK_TEST } from './helpers.ts';
 import { makeZip, type FixtureMember } from './zip-fixture';
@@ -39,7 +40,8 @@ function zipFile(dir: string, members: FixtureMember[], opts?: Parameters<typeof
   return file;
 }
 
-const LIMITS = { maxMembers: 100, maxBytes: 10 * 1024 * 1024 };
+const en = translator('en');
+const LIMITS = { maxMembers: 100, maxBytes: 10 * 1024 * 1024, tr: en };
 
 test('stored and deflated members come back byte for byte, with folders and exec bits', async () => {
   const dir = tmp();
@@ -67,7 +69,7 @@ test('stored and deflated members come back byte for byte, with folders and exec
 test('a Windows-made archive has no modes', () => {
   const dir = tmp();
   const file = zipFile(dir, [{ name: 'a.exe', data: 'MZ' }, { name: 'd/' }], { unix: false });
-  const members = readZipMembers(file, 10);
+  const members = readZipMembers(file, 10, en);
   assert.deepEqual(
     members.map((m) => [m.name, m.kind, m.mode]),
     [
@@ -197,7 +199,7 @@ test('refused, nothing written: unsafe names, a name twice, special files', () =
   ];
   for (const [why, members] of bad) {
     const dir = tmp();
-    assert.throws(() => readZipMembers(zipFile(dir, members), 10), why);
+    assert.throws(() => readZipMembers(zipFile(dir, members), 10, en), why);
   }
 });
 
@@ -207,18 +209,18 @@ test('refused: a wrong CRC, ZIP64, not a zip, the limits', async () => {
   await assert.rejects(unpackZip(crc, path.join(dir, 'o1'), LIMITS), /fails its CRC/);
   const dir2 = tmp();
   const z64 = zipFile(dir2, [{ name: 'a', data: 'x' }], { zip64Count: true });
-  assert.throws(() => readZipMembers(z64, 10), /ZIP64/);
+  assert.throws(() => readZipMembers(z64, 10, en), /ZIP64/);
   const notZip = path.join(dir2, 'b.zip');
   fs.writeFileSync(notZip, Buffer.alloc(100, 1));
-  assert.throws(() => readZipMembers(notZip, 10), /not a zip archive/);
+  assert.throws(() => readZipMembers(notZip, 10, en), /not a zip archive/);
   const dir3 = tmp();
   const many = zipFile(
     dir3,
     Array.from({ length: 5 }, (_, i) => ({ name: `f${i}`, data: 'x'.repeat(1000) })),
   );
-  assert.throws(() => readZipMembers(many, 4), /more than 4 members/);
+  assert.throws(() => readZipMembers(many, 4, en), /more than 4 members/);
   await assert.rejects(
-    unpackZip(many, path.join(dir3, 'o'), { maxMembers: 10, maxBytes: 4000 }),
+    unpackZip(many, path.join(dir3, 'o'), { maxMembers: 10, maxBytes: 4000, tr: en }),
     /more than/,
   );
   assert.equal(fs.existsSync(path.join(dir3, 'o')), false);
@@ -232,4 +234,21 @@ test('never overwrites what is in the folder already', async () => {
   const file = zipFile(dir, [{ name: 'a', data: 'theirs' }]);
   await assert.rejects(unpackZip(file, out, LIMITS), /EEXIST/);
   assert.equal(fs.readFileSync(path.join(out, 'a'), 'utf8'), 'mine');
+});
+
+test("a refusal is worded in the install's language (Japanese, German)", async () => {
+  const dir = tmp();
+  const twice = zipFile(dir, [
+    { name: 'a', data: '1' },
+    { name: 'a', data: '2' },
+  ]);
+  assert.throws(
+    () => readZipMembers(twice, 10, translator('ja')),
+    /^Error: 「a」がアーカイブに2回含まれています$/,
+  );
+  const crc = zipFile(tmp(), [{ name: 'b', data: 'hello', crc: 1 }]);
+  await assert.rejects(
+    unpackZip(crc, path.join(dir, 'o'), { ...LIMITS, tr: translator('de') }),
+    /„b“ besteht seine CRC-Prüfung nicht/,
+  );
 });

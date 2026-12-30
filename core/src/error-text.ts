@@ -14,17 +14,30 @@
 // Electron-free + pure so it unit-tests under node --test.
 //==============================================================================
 
+import type { Translate } from './i18n';
+
 const USELESS = '[object Object]';
 
 /**
  * Common provider-error shapes nest the useful text: OpenAI/OpenAI-compatible
  * return `{ error: { message, type, code } }`; the AI SDK's APICallError
  * carries `responseBody` (the raw JSON string) + `data` (parsed) + `cause`.
- * Walk a few levels, preferring the first real `.message`.
+ * Walk a few levels, preferring the first real `.message`. An error with no
+ * text at all gets a fallback sentence: in `context`'s language when the
+ * caller shows it to the user, else English (a log line).
  */
-export function errorText(error: unknown): string {
+export function errorText(error: unknown, context?: Translate): string {
   const found = dig(error, 0);
-  return found || 'The request failed (no error details were returned).';
+  if (found) return found;
+  return context
+    ? context.t(
+        'The request failed (no error details were returned).',
+        "La requête a échoué (aucun détail sur l'erreur n'a été renvoyé).",
+        'Die Anfrage ist fehlgeschlagen (es wurden keine Fehlerdetails zurückgegeben).',
+        'La solicitud falló (no se devolvieron detalles del error).',
+        'リクエストに失敗しました（エラーの詳細は返されませんでした）。',
+      )
+    : 'The request failed (no error details were returned).';
 }
 
 function dig(value: unknown, depth: number): string {

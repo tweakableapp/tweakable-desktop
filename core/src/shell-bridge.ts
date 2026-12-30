@@ -10,6 +10,8 @@
 // returns an unsubscribe.
 //==============================================================================
 
+import type { Lang } from './i18n';
+
 /**
  * Which part of an app copy's version an Apply raises (core copy-version.ts):
  * patch by default, minor or major when the user picks it in the review.
@@ -331,8 +333,8 @@ export interface ShellBridge {
   /**
    * The assistant panel's own interface language (separate from the app's).
    */
-  getAssistantLang(): Promise<'en' | 'fr'>;
-  setAssistantLang(lang: 'en' | 'fr'): Promise<'en' | 'fr'>;
+  getAssistantLang(): Promise<Lang>;
+  setAssistantLang(lang: Lang): Promise<Lang>;
   /**
    * Minimize the assistant window to the taskbar.
    */
@@ -652,7 +654,7 @@ export interface ShellBridge {
    * user's technical level and written in `lang`. One cheap model call, cached
    * per pending state; null = none (no model / nothing).
    */
-  describePendingChanges(lang: 'en' | 'fr'): Promise<string | null>;
+  describePendingChanges(lang: Lang): Promise<string | null>;
   getFileDiff(
     path: string,
     head?: string,

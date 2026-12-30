@@ -28,7 +28,7 @@
     doneHeadline,
     doneTitleLine,
     effectSummary,
-    requesterName,
+    requestHeadline,
     seriesUndoNote,
   } from './data-request-text';
   import { updateFailureText } from './official-update-text';
@@ -167,9 +167,15 @@
       // On success the relaunch clears the banner via onAppCrashed(null); on
       // failure keep the banner up and surface why (the app is still down, so
       // the message must not vanish silently).
-      if (!res.ok) restoreCrashError = res.error || context.t('Restore failed.', 'La restauration a échoué.');
+      if (!res.ok) restoreCrashError = res.error || context.t(
+        'Restore failed.',
+        'La restauration a échoué.',
+        'Wiederherstellen fehlgeschlagen.',
+        'Error al restaurar.',
+        '復元に失敗しました。',
+      );
     } catch {
-      restoreCrashError = context.t('Restore failed.', 'La restauration a échoué.');
+      restoreCrashError = context.t('Restore failed.', 'La restauration a échoué.', 'Wiederherstellen fehlgeschlagen.', 'Error al restaurar.', '復元に失敗しました。');
     } finally {
       restoringCrash = false;
     }
@@ -229,7 +235,7 @@
         </svg>
       </span>
       <div class="a-crash-text">
-        <strong>{context.t('The app is not running', "L'application ne fonctionne pas")}</strong>
+        <strong>{context.t('The app is not running', "L'application ne fonctionne pas", 'Die App läuft nicht', 'La app no está en ejecución', 'アプリが実行されていません')}</strong>
         <span>{crashState.message}</span>
         {#if restoreCrashError}<span class="a-crash-err">{restoreCrashError}</span>{/if}
       </div>
@@ -242,14 +248,23 @@
           disabled={restoringCrash}
           onclick={restoreLastWorkingVersion}>
           {restoringCrash
-            ? context.t('Restoring...', 'Restauration...')
-            : context.t('Restore the last working version', 'Restaurer la dernière version fonctionnelle')}
+            ? context.t('Restoring...', 'Restauration...', 'Wird wiederhergestellt...', 'Restaurando...', '復元しています...')
+            : context.t(
+                'Restore the last working version',
+                'Restaurer la dernière version fonctionnelle',
+                'Letzte funktionierende Version wiederherstellen',
+                'Restaurar la última versión que funcionaba',
+                '最後に動作したバージョンを復元',
+              )}
         </button>
       {:else}
         <span class="a-crash-hint">
           {context.t(
             'No earlier working version is available - open the change history to roll back, or ask the assistant to fix it.',
             "Aucune version fonctionnelle antérieure n'est disponible - ouvrez l'historique des changements pour revenir en arrière, ou demandez à l'assistant de corriger.",
+            'Keine frühere funktionierende Version verfügbar - öffne den Änderungsverlauf, um zurückzusetzen, oder bitte den Assistenten, es zu beheben.',
+            'No hay ninguna versión anterior que funcione - abre el historial de cambios para revertir, o pide al asistente que lo arregle.',
+            '以前の動作していたバージョンがありません。変更履歴を開いて戻すか、アシスタントに修正を依頼してください。',
           )}
         </span>
       {/if}
@@ -278,11 +293,20 @@
         </svg>
       </span>
       <div class="a-setup-text">
-        <strong>{context.t('Restart to finish the update', 'Redémarrez pour terminer la mise à jour')}</strong>
+        <strong>{context.t(
+          'Restart to finish the update',
+          'Redémarrez pour terminer la mise à jour',
+          'Neu starten, um das Update abzuschließen',
+          'Reiniciar para terminar la actualización',
+          '再起動してアップデートを完了',
+        )}</strong>
         <span>
           {context.t(
             'A new version of Tweakable was installed while this one was running. Until you restart, the assistant may fail to run some commands.',
             "Une nouvelle version de Tweakable a été installée pendant que celle-ci était ouverte. Tant que vous ne redémarrez pas, l'assistant risque de ne pas pouvoir exécuter certaines commandes.",
+            'Eine neue Version von Tweakable wurde installiert, während diese lief. Bis du neu startest, kann der Assistent einige Befehle möglicherweise nicht ausführen.',
+            'Se instaló una nueva versión de Tweakable mientras esta estaba en ejecución. Hasta que reinicies, puede que el asistente no logre ejecutar algunos comandos.',
+            '実行中にTweakableの新しいバージョンがインストールされました。再起動するまで、アシスタントが一部のコマンドを実行できないことがあります。',
           )}
         </span>
       </div>
@@ -297,8 +321,8 @@
           void window.shell.restartAfterCoreUpdate();
         }}>
         {restartingCore
-          ? context.t('Restarting...', 'Redémarrage...')
-          : context.t('Restart now', 'Redémarrer maintenant')}
+          ? context.t('Restarting...', 'Redémarrage...', 'Wird neu gestartet...', 'Reiniciando...', '再起動しています...')
+          : context.t('Restart now', 'Redémarrer maintenant', 'Jetzt neu starten', 'Reiniciar ahora', '今すぐ再起動')}
       </button>
     </div>
   </div>
@@ -330,19 +354,36 @@
           {context.t(
             `Version ${officialUpdate.version ?? '?'}: a decision is needed`,
             `Version ${officialUpdate.version ?? '?'} : une décision est nécessaire`,
+            `Version ${officialUpdate.version ?? '?'}: Eine Entscheidung ist nötig`,
+            `Versión ${officialUpdate.version ?? '?'}: hace falta una decisión`,
+            `バージョン${officialUpdate.version ?? '?'}：判断が必要です`,
           )}
         </strong>
         <span>
-          {context.t(
-            `The new version and your changes touch the same places in ${officialUpdate.conflicts.length} file(s). Everything else is combined. Choose how to finish - you review the result before it is applied.`,
-            `La nouvelle version et vos modifications touchent les mêmes endroits dans ${officialUpdate.conflicts.length} fichier(s). Tout le reste est combiné. Choisissez comment terminer - vous vérifiez le résultat avant qu'il soit appliqué.`,
-          )}
+          {officialUpdate.conflicts.length === 1
+            ? context.t(
+                'The new version and your changes touch the same places in 1 file. Everything else is combined. Choose how to finish - you review the result before it is applied.',
+                "La nouvelle version et vos modifications touchent les mêmes endroits dans 1 fichier. Tout le reste est combiné. Choisissez comment terminer - vous vérifiez le résultat avant qu'il soit appliqué.",
+                'Die neue Version und deine Änderungen betreffen dieselben Stellen in 1 Datei. Alles andere wird zusammengeführt. Wähle, wie es abgeschlossen werden soll - du prüfst das Ergebnis, bevor es übernommen wird.',
+                'La nueva versión y tus cambios tocan los mismos lugares en 1 archivo. Todo lo demás se combina. Elige cómo terminar - revisas el resultado antes de que se aplique.',
+                '新しいバージョンとあなたの変更が、1個のファイルで同じ箇所を変更しています。それ以外はすべて統合されました。完了方法を選んでください：結果は適用前に確認できます。',
+              )
+            : context.t(
+                `The new version and your changes touch the same places in ${officialUpdate.conflicts.length} files. Everything else is combined. Choose how to finish - you review the result before it is applied.`,
+                `La nouvelle version et vos modifications touchent les mêmes endroits dans ${officialUpdate.conflicts.length} fichiers. Tout le reste est combiné. Choisissez comment terminer - vous vérifiez le résultat avant qu'il soit appliqué.`,
+                `Die neue Version und deine Änderungen betreffen dieselben Stellen in ${officialUpdate.conflicts.length} Dateien. Alles andere wird zusammengeführt. Wähle, wie es abgeschlossen werden soll - du prüfst das Ergebnis, bevor es übernommen wird.`,
+                `La nueva versión y tus cambios tocan los mismos lugares en ${officialUpdate.conflicts.length} archivos. Todo lo demás se combina. Elige cómo terminar - revisas el resultado antes de que se aplique.`,
+                `新しいバージョンとあなたの変更が、${officialUpdate.conflicts.length}個のファイルで同じ箇所を変更しています。それ以外はすべて統合されました。完了方法を選んでください：結果は適用前に確認できます。`,
+              )}
         </span>
         {#if aiReady !== true && !ai.terminalMode}
           <span>
             {context.t(
               'Connect an AI and the assistant can combine them for you.',
               "Connectez une IA et l'assistant pourra les combiner pour vous.",
+              'Verbinde eine KI, dann kann der Assistent sie für dich zusammenführen.',
+              'Conecta una IA y el asistente puede combinarlos por ti.',
+              'AIを接続すると、アシスタントが統合してくれます。',
             )}
           </span>
         {/if}
@@ -355,7 +396,7 @@
         type="button"
         disabled={updateBusy || (aiReady !== true && !ai.terminalMode)}
         onclick={assistUpdate}>
-        {context.t('Let the assistant combine them', "Laisser l'assistant les combiner")}
+        {context.t('Let the assistant combine them', "Laisser l'assistant les combiner", 'Vom Assistenten zusammenführen lassen', 'Dejar que el asistente los combine', 'アシスタントに統合させる')}
       </button>
       <button
         class="a-btn a-btn-ghost"
@@ -365,10 +406,10 @@
           updateError = '';
           choosingFiles = true;
         }}>
-        {context.t('Choose file by file', 'Choisir fichier par fichier')}
+        {context.t('Choose file by file', 'Choisir fichier par fichier', 'Dateiweise auswählen', 'Elegir archivo por archivo', 'ファイルごとに選択')}
       </button>
       <button class="a-btn a-btn-ghost" type="button" disabled={updateBusy} onclick={cancelUpdate}>
-        {context.t('Cancel the update', 'Annuler la mise à jour')}
+        {context.t('Cancel the update', 'Annuler la mise à jour', 'Update abbrechen', 'Cancelar la actualización', 'アップデートをキャンセル')}
       </button>
     </div>
   </div>
@@ -409,7 +450,7 @@
     </div>
     <div class="a-setup-actions">
       <button class="a-btn" type="button" disabled={reviewBusy} onclick={() => onreview?.()}>
-        {context.t('Review changes', 'Examiner les changements')}
+        {context.t('Review changes', 'Examiner les changements', 'Änderungen prüfen', 'Revisar cambios', '変更を確認')}
       </button>
     </div>
   </div>
@@ -438,20 +479,11 @@
       </span>
       <div class="a-setup-text">
         <strong>
-          {dataRequests.pending.kind === 'read'
-            ? context.t(
-                `${requesterName(context, dataRequests.pending.agent)} asks to see some of your data`,
-                `${requesterName(context, dataRequests.pending.agent)} demande à voir une partie de vos données`,
-              )
-            : context.t(
-                `${requesterName(context, dataRequests.pending.agent)} asks to change your data`,
-                `${requesterName(context, dataRequests.pending.agent)} demande à modifier vos données`,
-              )}
+          {requestHeadline(context, dataRequests.pending)}
         </strong>
         <span>
           {context.t(
-            `"${dataRequests.pending.title}"`,
-            `« ${dataRequests.pending.title} »`,
+            `"${dataRequests.pending.title}"`, `« ${dataRequests.pending.title} »`, `„${dataRequests.pending.title}“`, `“${dataRequests.pending.title}”`, `「${dataRequests.pending.title}」`,
           )}
         </span>
         <span>
@@ -459,17 +491,23 @@
             ? context.t(
                 'Nothing is shared until you decide.',
                 "Rien n'est partagé tant que vous n'avez pas décidé.",
+                'Nichts wird geteilt, bis du entscheidest.',
+                'Nada se comparte hasta que tú lo decidas.',
+                '決めるまでは何も共有されません。',
               )
             : context.t(
                 'Nothing changes until you decide.',
                 "Rien ne change tant que vous n'avez pas décidé.",
+                'Nichts ändert sich, bis du entscheidest.',
+                'Nada cambia hasta que tú lo decidas.',
+                '決めるまでは何も変わりません。',
               )}
         </span>
       </div>
     </div>
     <div class="a-setup-actions">
       <button class="a-btn" type="button" onclick={() => (dataDialog = 'request')}>
-        {context.t('Review the request', 'Voir la demande')}
+        {context.t('Review the request', 'Voir la demande', 'Anfrage prüfen', 'Revisar la solicitud', 'リクエストを確認')}
       </button>
     </div>
   </div>
@@ -504,7 +542,7 @@
     </div>
     <div class="a-setup-actions">
       <button class="a-btn a-btn-ghost" type="button" onclick={() => (dataDialog = 'undo')}>
-        {context.t('Undo...', 'Annuler...')}
+        {context.t('Undo...', 'Annuler...', 'Rückgängig...', 'Deshacer...', '元に戻す...')}
       </button>
       <button
         class="a-btn a-btn-ghost"
@@ -512,7 +550,7 @@
         onclick={() => {
           if (dataRequests.done) void window.shell.hideDataRequestDone(dataRequests.done.id);
         }}>
-        {context.t('OK', 'OK')}
+        {context.t('OK', 'OK', 'OK', 'Aceptar', 'OK')}
       </button>
     </div>
   </div>
@@ -542,13 +580,13 @@
         </svg>
       </span>
       <div class="a-setup-text">
-        <strong>{context.t('Update done', 'Mise à jour effectuée')}</strong>
+        <strong>{context.t('Update done', 'Mise à jour effectuée', 'Update abgeschlossen', 'Actualización completada', 'アップデート完了')}</strong>
         <span>{updateRecorded}</span>
       </div>
     </div>
     <div class="a-setup-actions">
       <button class="a-btn a-btn-ghost" type="button" onclick={() => (updateRecorded = '')}>
-        {context.t('OK', 'OK')}
+        {context.t('OK', 'OK', 'OK', 'Aceptar', 'OK')}
       </button>
     </div>
   </div>
@@ -585,20 +623,32 @@
               ? context.t(
                   'Your Claude Code trial is on hold',
                   'Votre essai de Claude Code est en pause',
+                  'Deine Claude-Code-Testphase ist pausiert',
+                  'Tu prueba de Claude Code está en pausa',
+                  'Claude Codeの試用期間は一時停止中です',
                 )
               : context.t(
                   'Your Claude Code trial has ended',
                   'Votre essai de Claude Code est terminé',
+                  'Deine Claude-Code-Testphase ist beendet',
+                  'Tu prueba de Claude Code terminó',
+                  'Claude Codeの試用期間が終了しました',
                 )}</strong>
           <span>
             {panel.config?.claudeCode.clockBehind
               ? context.t(
                   "This computer's date is set before the last time the Claude Code terminal ran: set the right date to get its remaining days back, or register your Pro serial in the License settings.",
                   "La date de cet ordinateur est antérieure à la dernière utilisation du terminal Claude Code : remettez la bonne date pour retrouver ses jours restants, ou enregistrez votre numéro de série Pro dans les paramètres de licence.",
+                  'Das Datum dieses Computers liegt vor dem letzten Start des Claude-Code-Terminals: Stelle das richtige Datum ein, um die verbleibenden Tage zurückzubekommen, oder registriere deine Pro-Seriennummer in den Lizenz-Einstellungen.',
+                  'La fecha de este equipo es anterior a la última vez que se ejecutó la terminal de Claude Code: pon la fecha correcta para recuperar los días que le quedan, o registra tu número de serie Pro en los ajustes de Licencia.',
+                  'このコンピューターの日付が、Claude Codeのターミナルを最後に実行した日時より前に設定されています：正しい日付に設定すると残り日数が戻ります。または、ライセンス設定でProシリアル番号を登録してください。',
                 )
               : context.t(
                   'To keep using the Claude Code terminal, register your Pro serial in the License settings. Without Pro, the assistant can use OpenAI, Claude with an API key or Google Gemini: pick one in the AI settings.',
                   "Pour continuer à utiliser le terminal Claude Code, enregistrez votre numéro de série Pro dans les paramètres de licence. Sans Pro, l'assistant peut utiliser OpenAI, Claude avec une clé API ou Google Gemini : choisissez-en un dans les paramètres de l'IA.",
+                  'Um das Claude-Code-Terminal weiter zu nutzen, registriere deine Pro-Seriennummer in den Lizenz-Einstellungen. Ohne Pro kann der Assistent OpenAI, Claude mit einem API-Schlüssel oder Google Gemini nutzen: Wähle eines davon in den KI-Einstellungen.',
+                  'Para seguir usando la terminal de Claude Code, registra tu número de serie Pro en los ajustes de Licencia. Sin Pro, el asistente puede usar OpenAI, Claude con una clave de API o Google Gemini: elige uno en los ajustes de IA.',
+                  'Claude Codeのターミナルを使い続けるには、ライセンス設定でProシリアル番号を登録してください。Proがない場合、アシスタントはOpenAI、APIキーを使ったClaude、またはGoogle Geminiを使えます：AI設定で1つ選んでください。',
                 )}
           </span>
         {:else if ai.aiLocked}
@@ -608,19 +658,34 @@
             >{context.t(
               'This AI option needs Tweakable Pro',
               "Cette option d'IA demande Tweakable Pro",
+              'Diese KI-Option erfordert Tweakable Pro',
+              'Esta opción de IA requiere Tweakable Pro',
+              'このAIオプションにはTweakable Proが必要です',
             )}</strong>
           <span>
             {context.t(
               'Without Pro, the assistant can use OpenAI, Claude with an API key or Google Gemini: pick one in the AI settings, or register your Pro serial in the License settings.',
               "Sans Pro, l'assistant peut utiliser OpenAI, Claude avec une clé API ou Google Gemini : choisissez-en un dans les paramètres de l'IA, ou enregistrez votre numéro de série Pro dans les paramètres de licence.",
+              'Ohne Pro kann der Assistent OpenAI, Claude mit API-Schlüssel oder Google Gemini verwenden: Wähle eines davon in den KI-Einstellungen oder registriere deine Pro-Seriennummer in den Lizenz-Einstellungen.',
+              'Sin Pro, el asistente puede usar OpenAI, Claude con una clave de API o Google Gemini: elige uno en los ajustes de IA, o registra tu número de serie Pro en los ajustes de Licencia.',
+              'Proがない場合、アシスタントはOpenAI、APIキーを使ったClaude、またはGoogle Geminiを使えます：AI設定で1つ選ぶか、ライセンス設定でProシリアル番号を登録してください。',
             )}
           </span>
         {:else}
-          <strong>{context.t('Configure the AI to get started', "Configurez l'IA pour commencer")}</strong>
+          <strong>{context.t(
+            'Configure the AI to get started',
+            "Configurez l'IA pour commencer",
+            'Richte die KI ein, um loszulegen',
+            'Configura la IA para empezar',
+            'AIを設定して始めましょう',
+          )}</strong>
           <span>
             {context.t(
               'The selected AI model is not set up yet. Choose a provider and add an API key before you can chat with the assistant.',
               "Le modèle d'IA sélectionné n'est pas encore configuré. Choisissez un fournisseur et ajoutez une clé API avant de pouvoir discuter avec l'assistant.",
+              'Das ausgewählte KI-Modell ist noch nicht eingerichtet. Wähle einen Anbieter und füge einen API-Schlüssel hinzu, bevor du mit dem Assistenten chatten kannst.',
+              'El modelo de IA seleccionado aún no está configurado. Elige un proveedor y añade una clave de API para poder chatear con el asistente.',
+              '選択したAIモデルはまだ設定されていません。アシスタントとチャットするには、プロバイダーを選んでAPIキーを追加してください。',
             )}
           </span>
         {/if}
@@ -628,10 +693,10 @@
     </div>
     <div class="a-setup-actions">
       <button class="a-btn" type="button" onclick={onaisettings}>
-        {context.t('Configure the AI', "Configurer l'IA")}
+        {context.t('Configure the AI', "Configurer l'IA", 'KI einrichten', 'Configurar la IA', 'AIを設定')}
       </button>
       <button class="a-btn a-btn-ghost" type="button" onclick={onguidedsetup}>
-        {context.t('Guided setup', 'Configuration guidée')}
+        {context.t('Guided setup', 'Configuration guidée', 'Geführte Einrichtung', 'Configuración guiada', 'ガイド付きセットアップ')}
       </button>
     </div>
   </div>
@@ -646,7 +711,7 @@
   <div
     class="a-setup a-setup-info"
     role="group"
-    aria-label={context.t('Technical level', 'Niveau technique')}>
+    aria-label={context.t('Technical level', 'Niveau technique', 'Technisches Niveau', 'Nivel técnico', '技術レベル')}>
     <div class="a-setup-head">
       <span class="a-setup-icon" aria-hidden="true">
         <svg
@@ -660,24 +725,33 @@
         </svg>
       </span>
       <div class="a-setup-text">
-        <strong>{context.t('How comfortable are you with code?', 'Êtes-vous à l’aise avec le code ?')}</strong>
+        <strong>{context.t(
+          'How comfortable are you with code?',
+          'Êtes-vous à l’aise avec le code ?',
+          'Wie vertraut bist du mit Code?',
+          '¿Cuánto sabes de código?',
+          'コードにはどのくらい慣れていますか？',
+        )}</strong>
         <span>
           {context.t(
             'So the assistant explains things in words that suit you. You can change it anytime in Settings > Assistant.',
             "Pour que l'assistant vous explique les choses avec des mots qui vous conviennent. Vous pouvez le changer à tout moment dans Paramètres > Assistant.",
+            'Damit der Assistent dir Dinge mit Worten erklärt, die zu dir passen. Du kannst das jederzeit unter Einstellungen > Assistent ändern.',
+            'Para que el asistente te explique las cosas con palabras adecuadas para ti. Puedes cambiarlo cuando quieras en Ajustes > Asistente.',
+            'アシスタントがあなたに合った言葉で説明するためです。設定 > アシスタントでいつでも変更できます。',
           )}
         </span>
       </div>
     </div>
     <div class="a-setup-actions">
       <button class="a-btn a-btn-ghost" type="button" onclick={() => saveConfig(context, { techLevel: 'beginner' }, false)}>
-        {context.t('Not at all', 'Pas du tout')}
+        {context.t('Not at all', 'Pas du tout', 'Gar nicht', 'Nada', 'まったく慣れていない')}
       </button>
       <button class="a-btn a-btn-ghost" type="button" onclick={() => saveConfig(context, { techLevel: 'standard' }, false)}>
-        {context.t('A little', 'Un peu')}
+        {context.t('A little', 'Un peu', 'Ein wenig', 'Un poco', '少し')}
       </button>
       <button class="a-btn a-btn-ghost" type="button" onclick={() => saveConfig(context, { techLevel: 'developer' }, false)}>
-        {context.t('I write code', 'Je programme')}
+        {context.t('I write code', 'Je programme', 'Ich programmiere', 'Escribo código', 'コードを書く')}
       </button>
     </div>
   </div>

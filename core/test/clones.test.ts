@@ -26,6 +26,7 @@ import {
   uniquifySlug,
 } from '../src/clones.ts';
 import { isValidCloneSlug } from '../src/app-location.ts';
+import { translator } from '../src/i18n.ts';
 
 /**
  * A throwaway app-major dir with a template/ seed. Returns { base, templateDir,
@@ -159,6 +160,17 @@ test('createCloneFromTemplate: refuses to overwrite a stray dir squatting the sl
   assert.throws(
     () => createCloneFromTemplate({ templateDir, userAppsRoot, displayName: 'Copy' }),
     /already exists/,
+  );
+  // In the user's language when it reaches them (the launch's error box).
+  assert.throws(
+    () =>
+      createCloneFromTemplate({
+        templateDir,
+        userAppsRoot,
+        displayName: 'Copy',
+        context: translator('fr'),
+      }),
+    /^Error: Impossible de créer une copie : .+ existe déjà$/,
   );
 });
 

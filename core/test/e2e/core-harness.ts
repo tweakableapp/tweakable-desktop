@@ -215,6 +215,9 @@ export function coreLaunchEnv(
     env.APPDATA = path.join(home, 'AppData', 'Roaming');
     env.LOCALAPPDATA = path.join(home, 'AppData', 'Local');
   }
+  // A new core.db starts in the system's language (src/first-config.ts): the
+  // specs look up English labels, whatever this machine's language.
+  env.TWEAKABLE_FIRST_LANG = 'en';
   env.XDG_CONFIG_HOME = path.join(home, '.config');
   env.XDG_CACHE_HOME = path.join(home, '.cache');
   env.KIT_APP_DIR = appDir;

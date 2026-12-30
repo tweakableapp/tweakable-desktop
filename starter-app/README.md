@@ -6,15 +6,15 @@ also change it by hand like any SvelteKit project.
 
 It is a full-stack app in one folder:
 
-| Path                | What                                                                         |
-| ------------------- | ---------------------------------------------------------------------------- |
-| `src/routes/`       | The pages and the `/api/*` endpoints                                         |
-| `src/lib/client/`   | The UI components (titlebar, notes list, board, editor, settings...)        |
-| `src/lib/server/`   | The backend: the database (`node:sqlite`), repositories and services         |
-| `src/lib/common/`   | Code shared by both sides (the `t(en, fr)` language context, note types)     |
-| `electron/`         | The app's own Electron main process and preload: window, tray, menus         |
-| `tweakable.json`    | The manifest: identity, the Kit it targets, and how to build and run it      |
-| `AGENTS.md`         | The instructions the assistant reads about this app                          |
+| Path              | What                                                                                 |
+| ----------------- | ------------------------------------------------------------------------------------ |
+| `src/routes/`     | The pages and the `/api/*` endpoints                                                 |
+| `src/lib/client/` | The UI components (titlebar, notes list, board, editor, settings...)                 |
+| `src/lib/server/` | The backend: the database (`node:sqlite`), repositories and services                 |
+| `src/lib/common/` | Code shared by both sides (the `t(en, fr, de, es, ja)` language context, note types) |
+| `electron/`       | The app's own Electron main process and preload: window, tray, menus                 |
+| `tweakable.json`  | The manifest: identity, the Kit it targets, and how to build and run it              |
+| `AGENTS.md`       | The instructions the assistant reads about this app                                  |
 
 The manifest tells the core how to run the app: `build.command` (`npm run build`), `server.entry`
 (`build/index.js`, the adapter-node server) and `dev.command` (`vite dev`, used in edit mode so applied

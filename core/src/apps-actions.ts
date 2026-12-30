@@ -127,6 +127,7 @@ export type NewAppFrom = 'installed' | 'current';
  * Throws when the history cannot be read.
  */
 export async function stageApprovedVersion(
+  context: ContextServer,
   appSlug: string,
   copy: string,
   copyDir: string,
@@ -145,9 +146,17 @@ export async function stageApprovedVersion(
   try {
     await promoteTreeToDir({ dir: copyDir, gitdir }, null, appliedOid, destDir);
   } catch (err) {
-    throw new Error(`The approved version of the app could not be read (${errorText(err)}).`, {
-      cause: err,
-    });
+    const why = errorText(err, context);
+    throw new Error(
+      context.t(
+        `The approved version of the app could not be read (${why}).`,
+        `La version approuvée de l'application n'a pas pu être lue (${why}).`,
+        `Die genehmigte Version der App konnte nicht gelesen werden (${why}).`,
+        `No se pudo leer la versión aprobada de la app (${why}).`,
+        `アプリの承認済みバージョンを読み取れませんでした（${why}）。`,
+      ),
+      { cause: err },
+    );
   }
   return true;
 }
@@ -274,11 +283,19 @@ export async function exportAppAction(
   );
   const copy = pickAppCopy(listCloneSlugs(userAppsRoot));
   if (!copy || !fs.existsSync(path.join(templateDir, 'tweakable.json')))
-    throw new Error(`No installed app "${appSlug}" to export.`);
+    throw new Error(
+      context.t(
+        `No installed app "${appSlug}" to export.`,
+        `Aucune application installée « ${appSlug} » à exporter.`,
+        `Keine installierte App „${appSlug}“ zum Exportieren.`,
+        `No hay ninguna app instalada “${appSlug}” para exportar.`,
+        `エクスポートするインストール済みアプリ「${appSlug}」がありません。`,
+      ),
+    );
   const cloneDir = path.join(userAppsRoot, copy);
   const staging = fs.mkdtempSync(path.join(os.tmpdir(), 'twk-export-src-'));
   try {
-    const sourceAppDir = (await stageApprovedVersion(appSlug, copy, cloneDir, staging))
+    const sourceAppDir = (await stageApprovedVersion(context, appSlug, copy, cloneDir, staging))
       ? staging
       : templateDir;
     return await exportAppFrom(
@@ -353,7 +370,7 @@ export async function exportAppFrom(
     !appSlug.startsWith('local-') &&
     !!templateManifest.name?.trim() &&
     appName === templateManifest.name.trim();
-  const mine = officialName ? `-${context.t('mine', 'perso')}` : '';
+  const mine = officialName ? `-${context.t('mine', 'perso', 'eigene', 'mía', '自分用')}` : '';
   const defaultName = `${exportFileBaseName(appName)}${mine}-${version}${appPayloadExtension(KIT_SLUG)}`;
   // Default to the folder used for the LAST export (like most apps), falling
   // back to ~/Downloads on the first export or if that folder is missing, then
@@ -366,14 +383,35 @@ export async function exportAppFrom(
     os.homedir(),
   );
   const opts = {
-    title: context.t('Export app', "Exporter l'application"),
+    title: context.t(
+      'Export app',
+      "Exporter l'application",
+      'App exportieren',
+      'Exportar app',
+      'アプリをエクスポート',
+    ),
     defaultPath: path.join(defaultDir, defaultName),
     filters: [
       {
-        name: context.t(`App for ${KIT_SLUG}`, `Application pour ${KIT_SLUG}`),
+        name: context.t(
+          `App for ${KIT_SLUG}`,
+          `Application pour ${KIT_SLUG}`,
+          `App für ${KIT_SLUG}`,
+          `App para ${KIT_SLUG}`,
+          `${KIT_SLUG}用アプリ`,
+        ),
         extensions: [appPayloadExtension(KIT_SLUG).slice(1)],
       },
-      { name: context.t('All files', 'Tous les fichiers'), extensions: ['*'] },
+      {
+        name: context.t(
+          'All files',
+          'Tous les fichiers',
+          'Alle Dateien',
+          'Todos los archivos',
+          'すべてのファイル',
+        ),
+        extensions: ['*'],
+      },
     ],
   };
   const picked = fixedOutPath
@@ -482,7 +520,15 @@ export async function exportAppFrom(
  */
 function systemName(context: ContextServer, target: WithKitTarget): string {
   if (target.os === 'win') {
-    return target.arch === 'arm64' ? context.t('Windows on ARM', 'Windows sur ARM') : 'Windows';
+    return target.arch === 'arm64'
+      ? context.t(
+          'Windows on ARM',
+          'Windows sur ARM',
+          'Windows on ARM',
+          'Windows en ARM',
+          'Windows on ARM',
+        )
+      : 'Windows';
   }
   return target.os === 'macos' ? 'macOS' : 'Linux';
 }
@@ -501,12 +547,18 @@ function installerFailureText(
       return context.t(
         `${KIT_NAME}'s installer for ${system} could not be downloaded from tweakable.app. Check your connection and try again.`,
         `L'installateur de ${KIT_NAME} pour ${system} n'a pas pu être téléchargé depuis tweakable.app. Vérifiez votre connexion et réessayez.`,
+        `Das Installationsprogramm von ${KIT_NAME} für ${system} konnte nicht von tweakable.app heruntergeladen werden. Prüfe deine Verbindung und versuche es erneut.`,
+        `No se pudo descargar el instalador de ${KIT_NAME} para ${system} desde tweakable.app. Comprueba tu conexión y vuelve a intentarlo.`,
+        `${system}用の${KIT_NAME}インストーラーをtweakable.appからダウンロードできませんでした。接続を確認して、もう一度お試しください。`,
       );
     case 'not-found':
     case 'wrong-major':
       return context.t(
         `tweakable.app has no ${KIT_NAME} ${CORE_MAJOR} installer for ${system}.`,
         `tweakable.app n'a pas d'installateur de ${KIT_NAME} ${CORE_MAJOR} pour ${system}.`,
+        `tweakable.app hat kein Installationsprogramm von ${KIT_NAME} ${CORE_MAJOR} für ${system}.`,
+        `tweakable.app no tiene instalador de ${KIT_NAME} ${CORE_MAJOR} para ${system}.`,
+        `tweakable.appには${system}用の${KIT_NAME} ${CORE_MAJOR}インストーラーがありません。`,
       );
     default:
       // bad-answer, not-signed, wrong-bytes: the file is not the one Tweakable
@@ -514,6 +566,9 @@ function installerFailureText(
       return context.t(
         `${KIT_NAME}'s installer for ${system} could not be verified as the one Tweakable published, so nothing was exported.`,
         `L'installateur de ${KIT_NAME} pour ${system} n'a pas pu être vérifié comme celui publié par Tweakable : rien n'a été exporté.`,
+        `Das Installationsprogramm von ${KIT_NAME} für ${system} konnte nicht als das von Tweakable veröffentlichte bestätigt werden, daher wurde nichts exportiert.`,
+        `No se pudo verificar que el instalador de ${KIT_NAME} para ${system} sea el que publicó Tweakable, así que no se exportó nada.`,
+        `${system}用の${KIT_NAME}インストーラーがTweakableの公開したものであることを確認できなかったため、何もエクスポートされませんでした。`,
       );
   }
 }
@@ -523,23 +578,32 @@ function installerFailureText(
  * beside the Export form).
  */
 function withKitProgressText(context: ContextServer, progress: WithKitProgress): string {
-  switch (progress.step) {
-    case 'asking':
-      return context.t(
-        `Looking for ${KIT_NAME}'s installer...`,
-        `Recherche de l'installateur de ${KIT_NAME}...`,
-      );
-    case 'downloading':
-      return context.t(
-        `Downloading ${KIT_NAME} for ${systemName(context, progress.target)}... ${progress.percent}%`,
-        `Téléchargement de ${KIT_NAME} pour ${systemName(context, progress.target)}... ${progress.percent} %`,
-      );
-    case 'composing':
-      return context.t(
-        `Writing the file for ${systemName(context, progress.target)}...`,
-        `Écriture du fichier pour ${systemName(context, progress.target)}...`,
-      );
+  if (progress.step === 'asking') {
+    return context.t(
+      `Looking for ${KIT_NAME}'s installer...`,
+      `Recherche de l'installateur de ${KIT_NAME}...`,
+      `Installationsprogramm von ${KIT_NAME} wird gesucht...`,
+      `Buscando el instalador de ${KIT_NAME}...`,
+      `${KIT_NAME}のインストーラーを探しています...`,
+    );
   }
+  const system = systemName(context, progress.target);
+  if (progress.step === 'downloading') {
+    return context.t(
+      `Downloading ${KIT_NAME} for ${system}... ${progress.percent}%`,
+      `Téléchargement de ${KIT_NAME} pour ${system}... ${progress.percent} %`,
+      `${KIT_NAME} für ${system} wird heruntergeladen... ${progress.percent} %`,
+      `Descargando ${KIT_NAME} para ${system}... ${progress.percent}%`,
+      `${system}用の${KIT_NAME}をダウンロードしています...${progress.percent}%`,
+    );
+  }
+  return context.t(
+    `Writing the file for ${system}...`,
+    `Écriture du fichier pour ${system}...`,
+    `Datei für ${system} wird geschrieben...`,
+    `Escribiendo el archivo para ${system}...`,
+    `${system}用のファイルを書き込んでいます...`,
+  );
 }
 
 /**
@@ -551,24 +615,59 @@ async function confirmKitDownload(
   win: BrowserWindow | null,
   downloads: { target: WithKitTarget; info: KitInstallerInfo }[],
 ): Promise<boolean> {
-  const lines = downloads.map(
-    (d) => `${systemName(context, d.target)}: ${megabytes(d.info.manifest.size)} MB`,
-  );
+  const sizes = downloads
+    .map((d) => {
+      const system = systemName(context, d.target);
+      const mb = megabytes(d.info.manifest.size);
+      return context.t(
+        `${system}: ${mb} MB`,
+        `${system} : ${mb} Mo`,
+        `${system}: ${mb} MB`,
+        `${system}: ${mb} MB`,
+        `${system}：${mb} MB`,
+      );
+    })
+    .join('\n');
   const box: Electron.MessageBoxOptions = {
     type: 'question',
-    buttons: [context.t('Download', 'Télécharger'), context.t('Cancel', 'Annuler')],
+    buttons: [
+      context.t('Download', 'Télécharger', 'Herunterladen', 'Descargar', 'ダウンロード'),
+      context.t('Cancel', 'Annuler', 'Abbrechen', 'Cancelar', 'キャンセル'),
+    ],
     defaultId: 0,
     cancelId: 1,
     noLink: true,
     // Named: without a title, Windows shows the program's own name.
-    title: context.t(`Export with ${KIT_NAME}`, `Exporter avec ${KIT_NAME}`),
+    title: context.t(
+      `Export with ${KIT_NAME}`,
+      `Exporter avec ${KIT_NAME}`,
+      `Mit ${KIT_NAME} exportieren`,
+      `Exportar con ${KIT_NAME}`,
+      `${KIT_NAME}と一緒にエクスポート`,
+    ),
     message: context.t(
       `Download ${KIT_NAME}'s installer from tweakable.app?`,
       `Télécharger l'installateur de ${KIT_NAME} depuis tweakable.app ?`,
+      `Installationsprogramm von ${KIT_NAME} von tweakable.app herunterladen?`,
+      `¿Descargar el instalador de ${KIT_NAME} desde tweakable.app?`,
+      `tweakable.appから${KIT_NAME}のインストーラーをダウンロードしますか？`,
     ),
     detail: context.t(
-      `It goes into the exported file, so that whoever receives it needs nothing else. It is downloaded once and kept for your next exports.\n\n${lines.join('\n')}`,
-      `Il est mis dans le fichier exporté : la personne qui le reçoit n'a besoin de rien d'autre. Il est téléchargé une seule fois et conservé pour vos prochains exports.\n\n${lines.join('\n')}`,
+      `It goes into the exported file, so that whoever receives it needs nothing else. It is downloaded once and kept for your next exports.
+
+${sizes}`,
+      `Il est mis dans le fichier exporté : la personne qui le reçoit n'a besoin de rien d'autre. Il est téléchargé une seule fois et conservé pour vos prochains exports.
+
+${sizes}`,
+      `Es kommt in die exportierte Datei, damit der Empfänger nichts anderes braucht. Es wird einmal heruntergeladen und für deine nächsten Exporte aufbewahrt.
+
+${sizes}`,
+      `Va dentro del archivo exportado, para que quien lo reciba no necesite nada más. Se descarga una vez y se conserva para tus próximas exportaciones.
+
+${sizes}`,
+      `エクスポートしたファイルに含まれるため、受け取った人はほかに何も必要ありません。ダウンロードは一度だけで、次回以降のエクスポートのために保持されます。
+
+${sizes}`,
     ),
   };
   const answer = win ? await dialog.showMessageBox(win, box) : await dialog.showMessageBox(box);
@@ -601,6 +700,9 @@ export async function exportAppWithKitAction(
     title: context.t(
       `Export with ${KIT_NAME}: choose a folder`,
       `Exporter avec ${KIT_NAME} : choisissez un dossier`,
+      `Mit ${KIT_NAME} exportieren: Wähle einen Ordner`,
+      `Exportar con ${KIT_NAME}: elige una carpeta`,
+      `${KIT_NAME}と一緒にエクスポート：フォルダーを選択`,
     ),
     defaultPath: exportDefaultDir(
       readConfig().lastExportDir,
@@ -608,7 +710,13 @@ export async function exportAppWithKitAction(
       () => app.getPath('downloads'),
       os.homedir(),
     ),
-    buttonLabel: context.t('Export here', 'Exporter ici'),
+    buttonLabel: context.t(
+      'Export here',
+      'Exporter ici',
+      'Hierhin exportieren',
+      'Exportar aquí',
+      'ここにエクスポート',
+    ),
     properties: ['openDirectory', 'createDirectory'],
   };
   const picked = win
@@ -636,7 +744,15 @@ export async function exportAppWithKitAction(
       path.join(staging, `app${appPayloadExtension(KIT_SLUG)}`),
     );
     if (!exported.ok || !exported.path || !exported.appName || !exported.version) {
-      throw new Error(`Could not export "${appSlug}".`);
+      throw new Error(
+        context.t(
+          `Could not export "${appSlug}".`,
+          `Impossible d'exporter « ${appSlug} ».`,
+          `„${appSlug}“ konnte nicht exportiert werden.`,
+          `No se pudo exportar “${appSlug}”.`,
+          `「${appSlug}」をエクスポートできませんでした。`,
+        ),
+      );
     }
     const res = await exportWithKit(
       {
@@ -703,11 +819,29 @@ type ImportAppResult =
 export async function importAppAction(context: ContextServer): Promise<ImportAppResult> {
   const lang = context.getCurrentLang();
   const labels = {
-    app: context.t(`App for ${KIT_SLUG}`, `Application pour ${KIT_SLUG}`),
-    all: context.t('All files', 'Tous les fichiers'),
+    app: context.t(
+      `App for ${KIT_SLUG}`,
+      `Application pour ${KIT_SLUG}`,
+      `App für ${KIT_SLUG}`,
+      `App para ${KIT_SLUG}`,
+      `${KIT_SLUG}用アプリ`,
+    ),
+    all: context.t(
+      'All files',
+      'Tous les fichiers',
+      'Alle Dateien',
+      'Todos los archivos',
+      'すべてのファイル',
+    ),
   };
   const opts = {
-    title: context.t('Import an app', 'Importer une application'),
+    title: context.t(
+      'Import an app',
+      'Importer une application',
+      'App importieren',
+      'Importar una app',
+      'アプリをインポート',
+    ),
     properties: ['openFile' as const],
     filters: appPayloadDialogFilters(KIT_SLUG, labels),
   };
@@ -874,9 +1008,18 @@ export function listInstalledAppsForUi(): {
  * running) - the same gesture as its menu launcher: re-exec this Core detached
  * with `--app=<slug>`. Shell-gated by the IPC handler.
  */
-export function openInstalledAppAction(appSlug: string): { ok: true } {
+export function openInstalledAppAction(context: ContextServer, appSlug: string): { ok: true } {
   if (!isValidCloneSlug(appSlug)) throw new Error(`Invalid app name: ${appSlug}`);
-  if (appSlug === currentAppSegment()) throw new Error('That app is already open.');
+  if (appSlug === currentAppSegment())
+    throw new Error(
+      context.t(
+        'That app is already open.',
+        'Cette application est déjà ouverte.',
+        'Diese App ist bereits geöffnet.',
+        'Esa app ya está abierta.',
+        'そのアプリはすでに開いています。',
+      ),
+    );
   const templateDir = tweakableKitAppTemplateDir(
     KIT_SLUG,
     appSlug,
@@ -922,7 +1065,15 @@ export async function uninstallAppFromUiAction(
 ): Promise<{ ok: true; keptCopies: number }> {
   if (!isValidCloneSlug(appSlug)) throw new Error(`Invalid app name: ${appSlug}`);
   if (appSlug === currentAppSegment()) {
-    throw new Error('You cannot remove the app that is currently running.');
+    throw new Error(
+      context.t(
+        'You cannot remove the app that is currently running.',
+        "Vous ne pouvez pas retirer l'application en cours d'exécution.",
+        'Du kannst die App, die gerade läuft, nicht entfernen.',
+        'No puedes quitar la app que se está ejecutando.',
+        '実行中のアプリは削除できません。',
+      ),
+    );
   }
   const { keptCopies } = uninstallAppBySlug(appSlug);
   console.log(
@@ -961,20 +1112,21 @@ export function registerAppsIpc(): void {
   ipcMain.handle('apps:list', () => listInstalledAppsForUi());
   ipcMain.handle('apps:open', (e, slug: unknown) => {
     if (!isShellSender(e)) throw new Error('an app can only be opened from the shell');
-    return openInstalledAppAction(String(slug ?? ''));
+    return openInstalledAppAction(ContextServer.createBasic(), String(slug ?? ''));
   });
   // "New app": a new personal app started from an installed app (as installed,
   // or as it is now), then opened in its own window (the user just asked for
   // it). Shell-gated like import.
   ipcMain.handle('apps:new', async (e, sourceSlug: unknown, name: unknown, from: unknown) => {
     if (!isShellSender(e)) throw new Error('an app can only be created from the shell');
+    const context = ContextServer.createBasic();
     const slug = await createNewApp(
-      ContextServer.createBasic(),
+      context,
       String(sourceSlug ?? ''),
       String(name ?? ''),
       from === 'current' ? 'current' : 'installed',
     );
-    openInstalledAppAction(slug);
+    openInstalledAppAction(context, slug);
     return { ok: true, slug };
   });
   // Export an installed app to a shareable file. Shell-gated: the

@@ -15,6 +15,9 @@ import {
   fetchCodexChannelVersion,
   type CodexPackument,
 } from '../src/codex-updates.ts';
+import { translator } from '../src/i18n.ts';
+
+const en = translator('en');
 
 const DAY = 24 * 60 * 60 * 1000;
 const NOW = Date.parse('2026-10-11T12:00:00Z');
@@ -125,12 +128,12 @@ test('fetchCodexChannelVersion reads the package document', async () => {
       },
     );
   }) as unknown as typeof fetch;
-  assert.equal(await fetchCodexChannelVersion(fake, NOW), '1.1.0');
+  assert.equal(await fetchCodexChannelVersion(en, fake, NOW), '1.1.0');
   assert.equal(asked, CODEX_PACKUMENT_URL);
   assert.equal(CODEX_PACKUMENT_URL, 'https://registry.npmjs.org/@openai/codex');
   const status = (async () => new Response('', { status: 503 })) as unknown as typeof fetch;
-  await assert.rejects(fetchCodexChannelVersion(status, NOW), /answered 503/);
+  await assert.rejects(fetchCodexChannelVersion(en, status, NOW), /answered 503/);
   const none = (async () =>
     new Response(JSON.stringify(doc('1.0.0', [['1.0.0', 1]])))) as unknown as typeof fetch;
-  await assert.rejects(fetchCodexChannelVersion(none, NOW), /no Codex release out for a week/);
+  await assert.rejects(fetchCodexChannelVersion(en, none, NOW), /no Codex release out for a week/);
 });

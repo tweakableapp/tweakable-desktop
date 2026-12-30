@@ -54,6 +54,7 @@ import {
 } from './data-dump';
 import { stagePendingData, type PendingDataInfo } from './data-replace';
 import { errorText } from './error-text';
+import { translator, type Translate } from './i18n';
 import { manifestSkipTables, readAppManifestSafe } from './manifest';
 
 export const DATA_WARN_FILE_BYTES = 50 * 1024 * 1024;
@@ -130,6 +131,10 @@ export async function syncLinkedData(opts: {
    */
   snapshot: (dbPath: string) => Promise<string | null>;
   info: { appVersion: string | null; appliedCommit: string | null; machine: string | null };
+  /**
+   * The language of the errors the user sees.
+   */
+  context: Translate;
 }): Promise<LinkedDataResult> {
   const out = dataDumpDirOf(opts.folder);
   if (!opts.enabled) {
@@ -140,7 +145,7 @@ export async function syncLinkedData(opts: {
   const dbPath = path.join(opts.dataDir, 'data.db');
   if (!fs.existsSync(dbPath)) return { action: 'no-db' };
   if (!opts.force) {
-    const there = readFolderData(opts.folder);
+    const there = readFolderData(opts.folder, opts.context);
     if (there && (!there.ok || there.meta.hash !== opts.knownHash)) return { action: 'foreign' };
   }
   const fingerprint = dataFingerprint(opts.appDir, opts.dataDir);
@@ -158,6 +163,7 @@ export async function syncLinkedData(opts: {
       ...opts.info,
       appPrefsPath: path.join(opts.dataDir, 'app-prefs.json'),
       skipTables,
+      context: opts.context,
     });
     if (!meta) return { action: 'no-db' };
     const unknown = skipTables.filter(
@@ -192,7 +198,8 @@ export function linkedDataPending(opts: {
   knownHash: string | null;
 }): boolean {
   if (!opts.enabled || !fs.existsSync(path.join(opts.dataDir, 'data.db'))) return false;
-  const there = readFolderData(opts.folder);
+  // Only whether it reads and its hash count here, never its error's words.
+  const there = readFolderData(opts.folder, translator('en'));
   if (there && (!there.ok || there.meta.hash !== opts.knownHash)) return false;
   return !there || opts.lastFingerprint !== dataFingerprint(opts.appDir, opts.dataDir);
 }
@@ -241,11 +248,11 @@ export type FolderData =
  * none. Cheap: only meta.json is read - the data files are read and checked
  * when they are restored.
  */
-export function readFolderData(folder: string): FolderData | null {
+export function readFolderData(folder: string, context: Translate): FolderData | null {
   const dir = dataDumpDirOf(folder);
   if (!fs.existsSync(dir)) return null;
   try {
-    return { ok: true, meta: readDataDumpMeta(dir) };
+    return { ok: true, meta: readDataDumpMeta(dir, context) };
   } catch (err) {
     const error = errorText(err);
     return {
@@ -357,10 +364,15 @@ export function planDataImport(inp: {
 export async function stageFolderData(
   folder: string,
   storeDir: string,
+  context: Translate,
 ): Promise<{ meta: DataDumpMeta; hash: string; staged: PendingDataInfo }> {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'twk-import-data-'));
   try {
-    const restored = await restoreDataDump(dataDumpDirOf(folder), path.join(tmp, 'data.db'));
+    const restored = await restoreDataDump(
+      dataDumpDirOf(folder),
+      path.join(tmp, 'data.db'),
+      context,
+    );
     if (restored.appPrefs)
       fs.writeFileSync(path.join(tmp, DATA_DUMP_PREFS_FILE), restored.appPrefs);
     const staged = stagePendingData(

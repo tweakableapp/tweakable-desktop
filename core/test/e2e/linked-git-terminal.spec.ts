@@ -158,13 +158,13 @@ test('terminal mode: a toolbar button commits + pushes the approved change in th
     });
     await expect(barBtn).toBeVisible({ timeout: 15_000 });
     await barBtn.click();
-    const importBtn = dlg.getByRole('button', { name: 'Import 1 change(s)', exact: true });
+    const importBtn = dlg.getByRole('button', { name: 'Import 1 change', exact: true });
     await expect(importBtn).toBeVisible({ timeout: 15_000 });
     await expect(commitPush).toHaveCount(0); // committed already: only the import is left
     await importBtn.click();
     // Next: review and apply it (manual apply mode).
     // The import's result shows in the review step's card, as step 1 done.
-    await expect(dlg.locator('.a-gitc-prev')).toContainText('Imported 1 file change(s)', {
+    await expect(dlg.locator('.a-gitc-prev')).toContainText('Imported 1 file change', {
       timeout: 30_000,
     });
     await expect(
@@ -172,7 +172,7 @@ test('terminal mode: a toolbar button commits + pushes the approved change in th
     ).toBeVisible();
     await dlg.getByRole('button', { name: 'Close' }).click();
     await expect(dlg).toHaveCount(0);
-    await expect(barNote).toContainText('Imported 1 file change(s)');
+    await expect(barNote).toContainText('Imported 1 file change');
     expect(fs.readFileSync(path.join(stagedAppDir(home), EDITED), 'utf8')).toContain(
       'committed outside the Core',
     );

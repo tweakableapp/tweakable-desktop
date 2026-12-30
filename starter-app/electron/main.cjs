@@ -29,7 +29,8 @@
 //                         --library-path ...)
 //   TWEAKABLE_NODE_ENV  - JSON object of extra env the bundled node needs
 //                         (OPENSSL_CONF, ...)
-//   TWEAKABLE_DEFAULT_LANG - 'en' | 'fr', the language a new app starts in
+//   TWEAKABLE_DEFAULT_LANG - a language code ('en', 'fr', 'de'...), the
+//                            language a new app starts in when the app has it
 //                            (read by the backend's getLang, and by currentLang
 //                            below until the page reports the app's own)
 // (TWEAKABLE_RUNTIME, TWEAKABLE_CORE_VERSION and TWEAKABLE_LICENSE are
@@ -371,7 +372,8 @@ function savePrefs() {
  *
  *   globalShortcuts.define({
  *     id: 'new-note',
- *     label: () => t('New note', 'Nouvelle note'),
+ *     label: () => t('New note', 'Nouvelle note', 'Neue Notiz',
+ *       'Nueva nota', '新しいメモ'),
  *     key: 'Control+Alt+N',
  *     run: () => { ... },   // optional: what it does in the main process
  *   });
@@ -523,29 +525,38 @@ function setTrayIconVisible(v) {
 }
 
 /**
- * The app's language (en | fr) for the native strings this process draws: the
- * tray menu, the application menu and the recovery dialog. The app saves its
- * language in its own database, which only the backend reads, so the page
- * reports it (window.tweakable.setLang, at load and on every change) and it is
- * kept in app-prefs.json: the recovery dialog then speaks the app's language
- * even when the page never loads. Before the first report: the language a new
- * app starts in.
+ * Whether `lang` is one of the app's languages (the same as LANGS in the
+ * page's i18n.ts).
  */
-function currentLang() {
-  if (prefs.lang === 'en' || prefs.lang === 'fr') return prefs.lang;
-  return process.env.TWEAKABLE_DEFAULT_LANG === 'fr' ? 'fr' : 'en';
+function isAppLang(lang) {
+  return ['en', 'fr', 'de', 'es', 'ja'].includes(lang);
 }
 
 /**
- * Inline translation, English first: the same t(en, fr) shape as the page's
- * context.
+ * The app's language for the native strings this process draws: the tray menu,
+ * the application menu and the recovery dialog. The app saves its language in
+ * its own database, which only the backend reads, so the page reports it
+ * (window.tweakable.setLang, at load and on every change) and it is kept in
+ * app-prefs.json: the recovery dialog then speaks the app's language even when
+ * the page never loads. Before the first report: the language a new app starts
+ * in.
  */
-function t(en, fr) {
-  return currentLang() === 'fr' ? fr : en;
+function currentLang() {
+  if (isAppLang(prefs.lang)) return prefs.lang;
+  const fallback = process.env.TWEAKABLE_DEFAULT_LANG;
+  return isAppLang(fallback) ? fallback : 'en';
+}
+
+/**
+ * Inline translation, one text per language: the same t(en, fr, de, es, ja)
+ * as the page's context, each value inline in its text.
+ */
+function t(en, fr, de, es, ja) {
+  return { en, fr, de, es, ja }[currentLang()] ?? en;
 }
 
 function setLang(next) {
-  const lang = next === 'fr' ? 'fr' : 'en';
+  const lang = isAppLang(next) ? next : 'en';
   if (prefs.lang === lang) return;
   prefs.lang = lang;
   savePrefs();
@@ -1328,7 +1339,13 @@ function toggleDevTools() {
     width: 1000,
     height: 700,
     icon,
-    title: `${APP_NAME} - ${t('DevTools', 'Outils de développement')}`,
+    title: t(
+      `${APP_NAME} - DevTools`,
+      `${APP_NAME} - Outils de développement`,
+      `${APP_NAME} - Entwicklerwerkzeuge`,
+      `${APP_NAME} - DevTools`,
+      `${APP_NAME}：DevTools`,
+    ),
     backgroundColor: '#ffffff',
   });
   devToolsWin.on('closed', () => {
@@ -1633,13 +1650,25 @@ async function showWatchdogRecovery(message, detail) {
     const res = await dialog.showMessageBox(mainWindow, {
       type: 'warning',
       ...(icon ? { icon } : {}),
-      title: `${APP_NAME} - ${t('recovery', 'récupération')}`,
+      title: t(
+        `${APP_NAME} - recovery`,
+        `${APP_NAME} - récupération`,
+        `${APP_NAME} - Wiederherstellung`,
+        `${APP_NAME} - recuperación`,
+        `${APP_NAME}：復旧`,
+      ),
       message,
       detail,
       buttons: [
-        t('Reload', 'Recharger'),
-        t('Open assistant', "Ouvrir l'assistant"),
-        t('Quit', 'Quitter'),
+        t('Reload', 'Recharger', 'Neu laden', 'Recargar', '再読み込み'),
+        t(
+          'Open assistant',
+          "Ouvrir l'assistant",
+          'Assistent öffnen',
+          'Abrir el asistente',
+          'アシスタントを開く',
+        ),
+        t('Quit', 'Quitter', 'Beenden', 'Salir', '終了'),
       ],
       defaultId: 0,
       cancelId: 0,
@@ -1697,13 +1726,19 @@ function installWatchdog(win) {
     if (watchdogSuspended()) return;
     console.error(`[app] renderer process gone (${reason})`);
     void showWatchdogRecovery(
-      t('The app stopped working', "L'application a cessé de fonctionner"),
       t(
-        `The app's page crashed (${reason}). Your data is safe.\n\n` +
-          'Reload to restart it, or open the assistant to fix it or restore a working version.',
-        `La page de l'application a planté (${reason}). Vos données sont intactes.\n\n` +
-          "Rechargez-la pour la redémarrer, ou ouvrez l'assistant pour la réparer ou restaurer une " +
-          'version qui fonctionne.',
+        'The app stopped working',
+        "L'application a cessé de fonctionner",
+        'Die App funktioniert nicht mehr',
+        'La app dejó de funcionar',
+        'アプリが動作しなくなりました',
+      ),
+      t(
+        `The app's page crashed (${reason}). Your data is safe.\n\nReload to restart it, or open the assistant to fix it or restore a working version.`,
+        `La page de l'application a planté (${reason}). Vos données sont intactes.\n\nRechargez-la pour la redémarrer, ou ouvrez l'assistant pour la réparer ou restaurer une version qui fonctionne.`,
+        `Die Seite der App ist abgestürzt (${reason}). Deine Daten sind sicher.\n\nLade neu, um sie neu zu starten, oder öffne den Assistenten, um sie zu reparieren oder eine funktionierende Version wiederherzustellen.`,
+        `La página de la app falló (${reason}). Tus datos están a salvo.\n\nRecarga para reiniciarla, o abre el asistente para arreglarla o restaurar una versión que funcione.`,
+        `アプリのページがクラッシュしました（${reason}）。データは安全です。\n\n再読み込みして再起動するか、アシスタントを開いて修正するか、動作するバージョンに戻してください。`,
       ),
     );
   });
@@ -1721,12 +1756,19 @@ function installWatchdog(win) {
       if (!wc.isDestroyed() && wc.isCrashed()) return; // a real crash is render-process-gone's job
       console.error('[app] renderer unresponsive');
       void showWatchdogRecovery(
-        t('The app is not responding', "L'application ne répond pas"),
         t(
-          'The app has stopped responding. You can wait for it to recover, reload it, ' +
-            'or open the assistant to fix it or restore a working version.',
-          "L'application a cessé de répondre. Vous pouvez attendre qu'elle se rétablisse, la " +
-            "recharger, ou ouvrir l'assistant pour la réparer ou restaurer une version qui fonctionne.",
+          'The app is not responding',
+          "L'application ne répond pas",
+          'Die App reagiert nicht',
+          'La app no responde',
+          'アプリが応答していません',
+        ),
+        t(
+          'The app has stopped responding. You can wait for it to recover, reload it, or open the assistant to fix it or restore a working version.',
+          "L'application a cessé de répondre. Vous pouvez attendre qu'elle se rétablisse, la recharger, ou ouvrir l'assistant pour la réparer ou restaurer une version qui fonctionne.",
+          'Die App reagiert nicht mehr. Du kannst warten, bis sie sich erholt, sie neu laden oder den Assistenten öffnen, um sie zu reparieren oder eine funktionierende Version wiederherzustellen.',
+          'La app dejó de responder. Puedes esperar a que se recupere, recargarla o abrir el asistente para arreglarla o restaurar una versión que funcione.',
+          'アプリが応答しなくなりました。回復するまで待つか、再読み込みするか、アシスタントを開いて修正するか、動作するバージョンに戻せます。',
         ),
       );
     }, UNRESPONSIVE_GRACE_MS);
@@ -1757,14 +1799,21 @@ function installWatchdog(win) {
     }
     console.error(`[app] page failed to load (${errorCode} ${errorDescription}); giving up`);
     loadRetries = 0; // let a manual Reload from the dialog get a fresh round of retries
+    const cause = errorDescription || errorCode;
     void showWatchdogRecovery(
-      t('The app could not be loaded', "L'application n'a pas pu être chargée"),
       t(
-        `The app's page failed to load (${errorDescription || errorCode}).\n\n` +
-          'Reload to try again, or open the assistant to fix it or restore a working version.',
-        `La page de l'application n'a pas pu se charger (${errorDescription || errorCode}).\n\n` +
-          "Rechargez pour réessayer, ou ouvrez l'assistant pour la réparer ou restaurer une " +
-          'version qui fonctionne.',
+        'The app could not be loaded',
+        "L'application n'a pas pu être chargée",
+        'Die App konnte nicht geladen werden',
+        'No se pudo cargar la app',
+        'アプリを読み込めませんでした',
+      ),
+      t(
+        `The app's page failed to load (${cause}).\n\nReload to try again, or open the assistant to fix it or restore a working version.`,
+        `La page de l'application n'a pas pu se charger (${cause}).\n\nRechargez pour réessayer, ou ouvrez l'assistant pour la réparer ou restaurer une version qui fonctionne.`,
+        `Die Seite der App konnte nicht geladen werden (${cause}).\n\nLade neu, um es erneut zu versuchen, oder öffne den Assistenten, um sie zu reparieren oder eine funktionierende Version wiederherzustellen.`,
+        `La página de la app no se pudo cargar (${cause}).\n\nRecarga para volver a intentarlo, o abre el asistente para arreglarla o restaurar una versión que funcione.`,
+        `アプリのページを読み込めませんでした（${cause}）。\n\n再読み込みしてもう一度試すか、アシスタントを開いて修正するか、動作するバージョンに戻してください。`,
       ),
     );
   });
@@ -1797,13 +1846,19 @@ function installWatchdog(win) {
       if (!wc.isDestroyed() && wc.isCrashed()) return; // a crash is render-process-gone's job
       console.error('[app] page loaded but never signalled ready');
       void showWatchdogRecovery(
-        t('The app did not finish starting', "L'application n'a pas fini de démarrer"),
         t(
-          'The app loaded but did not finish starting up (its screen may be blank).\n\n' +
-            'Reload to try again, or open the assistant to fix it or restore a working version.',
-          "L'application s'est chargée mais n'a pas fini de démarrer (son écran est peut-être " +
-            "vide).\n\nRechargez pour réessayer, ou ouvrez l'assistant pour la réparer ou " +
-            'restaurer une version qui fonctionne.',
+          'The app did not finish starting',
+          "L'application n'a pas fini de démarrer",
+          'Die App ist nicht fertig gestartet',
+          'La app no terminó de iniciarse',
+          'アプリの起動が完了しませんでした',
+        ),
+        t(
+          'The app loaded but did not finish starting up (its screen may be blank).\n\nReload to try again, or open the assistant to fix it or restore a working version.',
+          "L'application s'est chargée mais n'a pas fini de démarrer (son écran est peut-être vide).\n\nRechargez pour réessayer, ou ouvrez l'assistant pour la réparer ou restaurer une version qui fonctionne.",
+          'Die App wurde geladen, ist aber nicht fertig gestartet (ihr Bildschirm ist eventuell leer).\n\nLade neu, um es erneut zu versuchen, oder öffne den Assistenten, um sie zu reparieren oder eine funktionierende Version wiederherzustellen.',
+          'La app se cargó pero no terminó de iniciarse (puede que su pantalla esté en blanco).\n\nRecarga para volver a intentarlo, o abre el asistente para arreglarla o restaurar una versión que funcione.',
+          'アプリは読み込まれましたが、起動が完了しませんでした（画面が空白になっている可能性があります）。\n\n再読み込みしてもう一度試すか、アシスタントを開いて修正するか、動作するバージョンに戻してください。',
         ),
       );
     }, READY_TIMEOUT_MS);
@@ -2456,10 +2511,22 @@ function contextMarker(text) {
 
 function buildTrayMenu() {
   return Menu.buildFromTemplate([
-    { label: t(`Show ${APP_NAME}`, `Afficher ${APP_NAME}`), click: () => showWindow() },
+    {
+      label: t(
+        `Show ${APP_NAME}`,
+        `Afficher ${APP_NAME}`,
+        `${APP_NAME} anzeigen`,
+        `Mostrar ${APP_NAME}`,
+        `${APP_NAME}を表示`,
+      ),
+      click: () => showWindow(),
+    },
     // Summon the Tweakable assistant (same stdout marker the titlebar button
     // uses).
-    { label: t('Assistant', 'Assistant'), click: () => console.log(summonMarker()) },
+    {
+      label: t('Assistant', 'Assistant', 'Assistent', 'Asistente', 'アシスタント'),
+      click: () => console.log(summonMarker()),
+    },
     { type: 'separator' },
     { role: 'quit', label: quitLabel() },
   ]);
@@ -2470,8 +2537,17 @@ function buildTrayMenu() {
  * quit role, which is English only).
  */
 function quitLabel() {
-  if (process.platform === 'darwin') return t(`Quit ${APP_NAME}`, `Quitter ${APP_NAME}`);
-  return process.platform === 'win32' ? t('Exit', 'Quitter') : t('Quit', 'Quitter');
+  if (process.platform === 'darwin')
+    return t(
+      `Quit ${APP_NAME}`,
+      `Quitter ${APP_NAME}`,
+      `${APP_NAME} beenden`,
+      `Salir de ${APP_NAME}`,
+      `${APP_NAME}を終了`,
+    );
+  return process.platform === 'win32'
+    ? t('Exit', 'Quitter', 'Beenden', 'Salir', '終了')
+    : t('Quit', 'Quitter', 'Beenden', 'Salir', '終了');
 }
 
 /**
@@ -2490,13 +2566,43 @@ function buildAppMenu() {
     {
       role: 'appMenu',
       submenu: [
-        { role: 'about', label: t(`About ${APP_NAME}`, `À propos de ${APP_NAME}`) },
+        {
+          role: 'about',
+          label: t(
+            `About ${APP_NAME}`,
+            `À propos de ${APP_NAME}`,
+            `Über ${APP_NAME}`,
+            `Acerca de ${APP_NAME}`,
+            `${APP_NAME}について`,
+          ),
+        },
         separator,
-        { role: 'services', label: t('Services', 'Services') },
+        { role: 'services', label: t('Services', 'Services', 'Dienste', 'Servicios', 'サービス') },
         separator,
-        { role: 'hide', label: t(`Hide ${APP_NAME}`, `Masquer ${APP_NAME}`) },
-        { role: 'hideOthers', label: t('Hide Others', 'Masquer les autres') },
-        { role: 'unhide', label: t('Show All', 'Tout afficher') },
+        {
+          role: 'hide',
+          label: t(
+            `Hide ${APP_NAME}`,
+            `Masquer ${APP_NAME}`,
+            `${APP_NAME} ausblenden`,
+            `Ocultar ${APP_NAME}`,
+            `${APP_NAME}を非表示`,
+          ),
+        },
+        {
+          role: 'hideOthers',
+          label: t(
+            'Hide Others',
+            'Masquer les autres',
+            'Andere ausblenden',
+            'Ocultar otros',
+            'ほかを非表示',
+          ),
+        },
+        {
+          role: 'unhide',
+          label: t('Show All', 'Tout afficher', 'Alle einblenden', 'Mostrar todo', 'すべてを表示'),
+        },
         separator,
         { role: 'quit', label: quitLabel() },
       ],
@@ -2508,90 +2614,167 @@ function buildAppMenu() {
       ? [
           {
             role: 'fileMenu',
-            label: t('File', 'Fichier'),
-            submenu: [{ role: 'close', label: t('Close Window', 'Fermer la fenêtre') }],
+            label: t('File', 'Fichier', 'Datei', 'Archivo', 'ファイル'),
+            submenu: [
+              {
+                role: 'close',
+                label: t(
+                  'Close Window',
+                  'Fermer la fenêtre',
+                  'Fenster schließen',
+                  'Cerrar ventana',
+                  'ウィンドウを閉じる',
+                ),
+              },
+            ],
           },
         ]
       : []),
     {
       role: 'editMenu',
-      label: t('Edit', 'Édition'),
+      label: t('Edit', 'Édition', 'Bearbeiten', 'Edición', '編集'),
       submenu: [
-        { role: 'undo', label: t('Undo', 'Annuler') },
-        { role: 'redo', label: t('Redo', 'Rétablir') },
+        { role: 'undo', label: t('Undo', 'Annuler', 'Rückgängig machen', 'Deshacer', '元に戻す') },
+        { role: 'redo', label: t('Redo', 'Rétablir', 'Wiederholen', 'Rehacer', 'やり直す') },
         separator,
-        { role: 'cut', label: t('Cut', 'Couper') },
-        { role: 'copy', label: t('Copy', 'Copier') },
-        { role: 'paste', label: t('Paste', 'Coller') },
+        { role: 'cut', label: t('Cut', 'Couper', 'Ausschneiden', 'Cortar', '切り取り') },
+        { role: 'copy', label: t('Copy', 'Copier', 'Kopieren', 'Copiar', 'コピー') },
+        { role: 'paste', label: t('Paste', 'Coller', 'Einfügen', 'Pegar', '貼り付け') },
         ...(mac
           ? [
               {
                 role: 'pasteAndMatchStyle',
-                label: t('Paste and Match Style', 'Coller et adapter le style'),
+                label: t(
+                  'Paste and Match Style',
+                  'Coller et adapter le style',
+                  'Einfügen und Stil anpassen',
+                  'Pegar con el mismo estilo',
+                  '貼り付けてスタイルを合わせる',
+                ),
               },
-              { role: 'delete', label: t('Delete', 'Supprimer') },
-              { role: 'selectAll', label: t('Select All', 'Tout sélectionner') },
+              { role: 'delete', label: t('Delete', 'Supprimer', 'Löschen', 'Eliminar', '削除') },
+              {
+                role: 'selectAll',
+                label: t(
+                  'Select All',
+                  'Tout sélectionner',
+                  'Alles auswählen',
+                  'Seleccionar todo',
+                  'すべてを選択',
+                ),
+              },
               separator,
               {
-                label: t('Speech', 'Parole'),
+                label: t('Speech', 'Parole', 'Sprachausgabe', 'Voz', 'スピーチ'),
                 submenu: [
-                  { role: 'startSpeaking', label: t('Start Speaking', 'Commencer la lecture') },
-                  { role: 'stopSpeaking', label: t('Stop Speaking', 'Arrêter la lecture') },
+                  {
+                    role: 'startSpeaking',
+                    label: t(
+                      'Start Speaking',
+                      'Commencer la lecture',
+                      'Sprachausgabe starten',
+                      'Iniciar locución',
+                      '読み上げを開始',
+                    ),
+                  },
+                  {
+                    role: 'stopSpeaking',
+                    label: t(
+                      'Stop Speaking',
+                      'Arrêter la lecture',
+                      'Sprachausgabe beenden',
+                      'Detener locución',
+                      '読み上げを停止',
+                    ),
+                  },
                 ],
               },
             ]
           : [
-              { role: 'delete', label: t('Delete', 'Supprimer') },
+              { role: 'delete', label: t('Delete', 'Supprimer', 'Löschen', 'Eliminar', '削除') },
               separator,
-              { role: 'selectAll', label: t('Select All', 'Tout sélectionner') },
+              {
+                role: 'selectAll',
+                label: t(
+                  'Select All',
+                  'Tout sélectionner',
+                  'Alles auswählen',
+                  'Seleccionar todo',
+                  'すべてを選択',
+                ),
+              },
             ]),
       ],
     },
     {
-      label: t('View', 'Présentation'),
+      label: t('View', 'Présentation', 'Ansicht', 'Ver', '表示'),
       submenu: [
-        { role: 'reload', label: t('Reload', 'Recharger') },
+        { role: 'reload', label: t('Reload', 'Recharger', 'Neu laden', 'Recargar', '再読み込み') },
         // Route through our own toggleDevTools (custom host window) rather than
         // the built-in role, so there is a SINGLE DevTools mechanism - the
         // built-in role opens a separate default window that would collide with
         // the assistant button's custom host.
         {
-          label: t('Toggle Developer Tools', 'Afficher/masquer les outils de développement'),
+          label: t(
+            'Toggle Developer Tools',
+            'Afficher/masquer les outils de développement',
+            'Entwicklerwerkzeuge ein/aus',
+            'Alternar herramientas de desarrollo',
+            '開発者ツールの切り替え',
+          ),
           accelerator: mac ? 'Alt+Cmd+I' : 'Ctrl+Shift+I',
           click: () => toggleDevTools(),
         },
         separator,
         {
-          label: t('Actual Size', 'Taille réelle'),
+          label: t('Actual Size', 'Taille réelle', 'Originalgröße', 'Tamaño real', '実際のサイズ'),
           accelerator: 'CmdOrCtrl+0',
           click: () => setZoom(1),
         },
         {
-          label: t('Zoom In', 'Zoom avant'),
+          label: t('Zoom In', 'Zoom avant', 'Vergrößern', 'Acercar', '拡大'),
           accelerator: 'CmdOrCtrl+Plus',
           click: () => setZoom(currentZoom() + 0.1),
         },
         {
-          label: t('Zoom Out', 'Zoom arrière'),
+          label: t('Zoom Out', 'Zoom arrière', 'Verkleinern', 'Alejar', '縮小'),
           accelerator: 'CmdOrCtrl+-',
           click: () => setZoom(currentZoom() - 0.1),
         },
         separator,
-        { role: 'togglefullscreen', label: t('Toggle Full Screen', 'Plein écran') },
+        {
+          role: 'togglefullscreen',
+          label: t(
+            'Toggle Full Screen',
+            'Plein écran',
+            'Vollbild ein/aus',
+            'Alternar pantalla completa',
+            '全画面表示の切り替え',
+          ),
+        },
       ],
     },
     {
       role: 'windowMenu',
-      label: t('Window', 'Fenêtre'),
+      label: t('Window', 'Fenêtre', 'Fenster', 'Ventana', 'ウィンドウ'),
       submenu: [
-        { role: 'minimize', label: t('Minimize', 'Réduire') },
-        { role: 'zoom', label: t('Zoom', 'Zoom') },
+        { role: 'minimize', label: t('Minimize', 'Réduire', 'Minimieren', 'Minimizar', '最小化') },
+        { role: 'zoom', label: t('Zoom', 'Zoom', 'Zoom', 'Zoom', 'ズーム') },
         ...(mac
           ? [
               separator,
-              { role: 'front', label: t('Bring All to Front', 'Tout ramener au premier plan') },
+              {
+                role: 'front',
+                label: t(
+                  'Bring All to Front',
+                  'Tout ramener au premier plan',
+                  'Alle nach vorne bringen',
+                  'Traer todo al frente',
+                  'すべてを手前に移動',
+                ),
+              },
             ]
-          : [{ role: 'close', label: t('Close', 'Fermer') }]),
+          : [{ role: 'close', label: t('Close', 'Fermer', 'Schließen', 'Cerrar', '閉じる') }]),
       ],
     },
   ]);

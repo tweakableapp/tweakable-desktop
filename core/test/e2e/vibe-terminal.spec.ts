@@ -98,6 +98,7 @@ import {
 import { SIGN_IN_OPEN_INTERVAL_MS, macAgentDeveloperBin } from '../../src/agent-cli';
 import { macDeveloperDir } from '../../src/linked-git';
 import { vibeDownloadSize } from '../../shell/src/ai-text';
+import { translator } from '../../src/i18n';
 import {
   BAD_DEVICE_URLS,
   DEVICE_CODE,
@@ -119,7 +120,7 @@ const mac = process.platform === 'darwin';
 /**
  * The panel's texts in English (shell/src/ai-text.ts takes a translator).
  */
-const EN = { t: (en: string) => en };
+const EN = translator('en');
 
 /**
  * A hooks.toml table as the user (or a stale start of ours) left it.

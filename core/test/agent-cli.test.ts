@@ -18,6 +18,9 @@ import {
   parseDistinguishedName,
   plainHttpsUrl,
 } from '../src/agent-cli.ts';
+import { translator } from '../src/i18n.ts';
+
+const en = translator('en');
 
 /**
  * A tools folder with a finished install staged beside its place.
@@ -38,7 +41,7 @@ function staged(t: { after: (fn: () => void) => void }) {
 
 test('commitStagedInstall: the staged install moved into place', (t) => {
   const { installDir, staging, find } = staged(t);
-  const r = commitStagedInstall(staging, installDir, find, 'agent');
+  const r = commitStagedInstall(staging, installDir, find, 'agent', en);
   assert.deepEqual(r, { ok: true, binary: path.join(installDir, 'agent') });
   assert.equal(fs.readFileSync(path.join(installDir, 'agent'), 'utf8'), 'ours');
   assert.equal(fs.existsSync(staging), false);
@@ -48,7 +51,7 @@ test("commitStagedInstall: another core's install already there is kept, ours dr
   const { installDir, staging, find } = staged(t);
   fs.mkdirSync(installDir);
   fs.writeFileSync(path.join(installDir, 'agent'), 'theirs');
-  assert.deepEqual(commitStagedInstall(staging, installDir, find, 'agent'), {
+  assert.deepEqual(commitStagedInstall(staging, installDir, find, 'agent', en), {
     ok: true,
     binary: path.join(installDir, 'agent'),
   });
@@ -59,7 +62,7 @@ test("commitStagedInstall: another core's install already there is kept, ours dr
 test('commitStagedInstall: a move that fails with no install in place is an error', (t) => {
   const { installDir, staging, find } = staged(t);
   fs.rmSync(staging, { recursive: true });
-  const r = commitStagedInstall(staging, installDir, find, 'agent');
+  const r = commitStagedInstall(staging, installDir, find, 'agent', en);
   assert.equal(r.ok, false);
   assert.match(r.error ?? '', /could not move the install into place/);
 });

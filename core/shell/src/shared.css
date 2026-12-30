@@ -105,6 +105,14 @@ html[data-theme='dark'] {
 }
 
 /*
+ * Japanese wraps between phrases, not between any two characters (Chromium
+ * reads the page's lang, set from the current language).
+ */
+html:lang(ja) body {
+  word-break: auto-phrase;
+}
+
+/*
  * The toggle switch (ToggleRow.svelte and the other on/off settings), matching
  * the app window's.
  */

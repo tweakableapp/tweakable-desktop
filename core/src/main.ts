@@ -464,7 +464,8 @@ import type {
   OutsideGuardState,
 } from './shell-bridge';
 import { importFromFolder, readAppIdentity } from './linked-folder';
-import { closeDb, initDb } from './db';
+import { closeDb } from './db';
+import { openCoreDb } from './first-config';
 import { dirIdentity, installDirReplaced } from './install-swap';
 import { formatAppLog } from './app-log-file';
 import {
@@ -484,6 +485,7 @@ import { APP_WINDOW_ICON_PX, appWindowIconPath } from './app-window-icon';
 import { ignoreClosedStdPipes } from './std-pipes';
 import { errorText } from './error-text';
 import { ContextServer } from './context-server';
+import { namesList, normalizeLang } from './i18n';
 
 // Every exit path (core-exit.ts) stops what this core started first, and a
 // relaunch never replays the documents this launch was asked to open.
@@ -833,11 +835,23 @@ function dataRunnerProgram(): { node: NodeInvocation; script: string } | null {
   return { node, script: asarUnpackedPath(path.join(__dirname, 'data-change-runner.js')) };
 }
 
-const NO_DATA_RUNNER = {
-  ok: false as const,
-  code: 'error' as const,
-  error: 'the bundled node runtime is not installed for this machine',
-};
+/**
+ * A data request's answer when this machine has no bundled node runtime to run
+ * it, in the assistant's language.
+ */
+function noDataRunner(): { ok: false; code: 'error'; error: string } {
+  return {
+    ok: false,
+    code: 'error',
+    error: ContextServer.createBasic().t(
+      'the bundled node runtime is not installed for this machine',
+      "l'environnement Node intégré n'est pas installé pour cet ordinateur",
+      'die mitgelieferte Node-Laufzeitumgebung ist für diesen Computer nicht installiert',
+      'el entorno de ejecución de node incluido no está instalado para este equipo',
+      '同梱のnodeランタイムがこのコンピューター用にインストールされていません',
+    ),
+  };
+}
 
 // --- The outside-text guard (outside-guard.ts): what each agent has read that
 //     it must not act on alone, and what is held back meanwhile.
@@ -974,12 +988,12 @@ const dataRequests = createDataRequestFlow({
   snapshot: snapshotAppDataDbTo,
   runner: (job, timeoutMs) => {
     const program = dataRunnerProgram();
-    if (!program) return Promise.resolve(NO_DATA_RUNNER);
+    if (!program) return Promise.resolve(noDataRunner());
     return spawnChangeRunner(program.node, program.script, job, timeoutMs);
   },
   reader: (job, timeoutMs) => {
     const program = dataRunnerProgram();
-    if (!program) return Promise.resolve(NO_DATA_RUNNER);
+    if (!program) return Promise.resolve(noDataRunner());
     return spawnChangeRunner(program.node, program.script, job, timeoutMs);
   },
   withAppStopped: async (fn) => {
@@ -995,6 +1009,7 @@ const dataRequests = createDataRequestFlow({
     });
   },
   access: () => readDataAccess(session.storeKey),
+  context: () => ContextServer.createBasic(),
   notify: (state) => sendToAssistant('shell:data-requests', state),
   log: (text) => {
     console.log(`[data-request] ${text}`);
@@ -1045,6 +1060,9 @@ function rebuildApp(): Promise<boolean> {
         // compiled from source once, not per app.
         toolCacheDir: path.join(app.getPath('userData'), 'build-toolchain-cache'),
         provisionOnly,
+        // A failure's reason is shown to the user (the recovery dialog, the
+        // crash banner): in the assistant's language.
+        context: ContextServer.createBasic(),
         onLog: (level, message) => {
           if (level === 'error' || level === 'warn') {
             errLines.push(message);
@@ -1135,12 +1153,45 @@ function openSplashWindow(firstRun: boolean): void {
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#1b1b1f' : '#ffffff',
   });
   splashWin.removeMenu();
-  // Pass the first-launch flag + the Core's interface language to the renderer
-  // via the URL query (the shell:// handler resolves the file from the pathname
-  // only, so the query never changes which file is served). splash.js reads
-  // them to pick the message; no preload/IPC needed for a boolean + a lang.
-  const lang = ContextServer.createBasic().getCurrentLang();
-  void splashWin.loadURL(`shell://splash/splash.html?first=${firstRun ? 1 : 0}&lang=${lang}`);
+  // Pass the message, in the Core's interface language, to the renderer via the
+  // URL query (the shell:// handler resolves the file from the pathname only,
+  // so the query never changes which file is served). splash.js shows it; no
+  // preload/IPC needed for two texts + a language.
+  const context = ContextServer.createBasic();
+  const query = new URLSearchParams({
+    lang: context.getCurrentLang(),
+    title: firstRun
+      ? context.t(
+          'Setting up your app',
+          'Configuration de votre application',
+          'Deine App wird eingerichtet',
+          'Preparando tu app',
+          'アプリを準備しています',
+        )
+      : context.t(
+          'Getting your app ready',
+          'Préparation de votre application',
+          'Deine App wird vorbereitet',
+          'Preparando tu app',
+          'アプリを準備しています',
+        ),
+    sub: firstRun
+      ? context.t(
+          'The first launch takes a little longer while your app is built. This happens only once.',
+          "Le premier lancement prend un peu plus de temps, le temps de construire votre application. Cela n'arrive qu'une fois.",
+          'Der erste Start dauert etwas länger, während deine App gebaut wird. Das passiert nur einmal.',
+          'El primer inicio tarda un poco más mientras se compila tu app. Esto solo ocurre una vez.',
+          '初回の起動は、アプリをビルドするため少し時間がかかります。これは一度だけです。',
+        )
+      : context.t(
+          'This only takes a few seconds.',
+          'Cela ne prend que quelques secondes.',
+          'Das dauert nur ein paar Sekunden.',
+          'Esto solo tarda unos segundos.',
+          '数秒で終わります。',
+        ),
+  });
+  void splashWin.loadURL(`shell://splash/splash.html?${query}`);
   splashWin.once('ready-to-show', () => splashWin?.show());
   splashSafetyTimer = setTimeout(closeSplash, 120_000);
 }
@@ -1465,11 +1516,24 @@ function handleAppExit(info: {
     'app',
     `The app stopped unexpectedly (code ${info.code ?? info.signal}). Opening recovery.`,
   );
+  const context = ContextServer.createBasic();
   void showRecovery(
-    ContextServer.createBasic(),
+    context,
     info.showedWindow
-      ? 'The app crashed. You can retry, or open the assistant to fix or roll back the last change.'
-      : 'The app failed to start. Open the assistant to review or roll back the last change, then retry.',
+      ? context.t(
+          'The app crashed. You can retry, or open the assistant to fix or roll back the last change.',
+          "L'application a planté. Vous pouvez réessayer, ou ouvrir l'assistant pour corriger ou annuler le dernier changement.",
+          'Die App ist abgestürzt. Du kannst es erneut versuchen oder den Assistenten öffnen, um die letzte Änderung zu korrigieren oder zurückzusetzen.',
+          'La app dejó de funcionar. Puedes reintentar o abrir el asistente para corregir o revertir el último cambio.',
+          'アプリがクラッシュしました。再試行するか、アシスタントを開いて最後の変更を修正したり戻したりできます。',
+        )
+      : context.t(
+          'The app failed to start. Open the assistant to review or roll back the last change, then retry.',
+          "L'application n'a pas pu démarrer. Ouvrez l'assistant pour examiner ou annuler le dernier changement, puis réessayez.",
+          'Die App konnte nicht starten. Öffne den Assistenten, um die letzte Änderung zu prüfen oder zurückzusetzen, und versuche es dann erneut.',
+          'La app no pudo iniciarse. Abre el asistente para revisar o revertir el último cambio y luego reintenta.',
+          'アプリを起動できませんでした。アシスタントを開いて最後の変更を確認するか戻すかしてから、再試行してください。',
+        ),
   );
 }
 
@@ -1564,12 +1628,15 @@ async function showRecovery(context: ContextServer, message: string): Promise<vo
     notifyAppCrashed({ message, canRestore: !!restoreOid });
     // The dialog's own text follows the assistant's language (it sits over the
     // assistant); `message` is the caller's diagnostic, shown as-is.
-    const buttons = [context.t('Retry', 'Réessayer')];
+    const buttons = [context.t('Retry', 'Réessayer', 'Erneut versuchen', 'Reintentar', '再試行')];
     const restoreIndex = restoreOid
       ? buttons.push(
           context.t(
             'Restore the last working version',
             'Restaurer la dernière version fonctionnelle',
+            'Letzte funktionierende Version wiederherstellen',
+            'Restaurar la última versión que funcionaba',
+            '最後に動作したバージョンを復元',
           ),
         ) - 1
       : -1;
@@ -1581,20 +1648,44 @@ async function showRecovery(context: ContextServer, message: string): Promise<vo
           context.t(
             'Reset this app & start fresh',
             'Réinitialiser cette application et repartir de zéro',
+            'Diese App zurücksetzen & neu beginnen',
+            'Restablecer esta app y empezar de cero',
+            'このアプリをリセットして最初から',
           ),
         ) - 1
       : -1;
     const openIndex =
-      buttons.push(context.t('Open assistant only', "Ouvrir seulement l'assistant")) - 1;
-    const quitIndex = buttons.push(context.t('Quit', 'Quitter')) - 1;
+      buttons.push(
+        context.t(
+          'Open assistant only',
+          "Ouvrir seulement l'assistant",
+          'Nur den Assistenten öffnen',
+          'Abrir solo el asistente',
+          'アシスタントのみ開く',
+        ),
+      ) - 1;
+    const quitIndex = buttons.push(context.t('Quit', 'Quitter', 'Beenden', 'Salir', '終了')) - 1;
     // The parent is Electron's FIRST argument - an options `parent` key is
     // silently ignored (the box would float unparented, app-modal on macOS,
     // which blocks quitting).
+    const name = session.manifest.name || 'Tweakable';
     const opts: Electron.MessageBoxOptions = {
       type: 'warning',
       icon: ASSISTANT_ICON,
-      title: `${session.manifest.name || 'Tweakable'} - ${context.t('recovery', 'récupération')}`,
-      message: context.t('The app is not running', "L'application n'est pas lancée"),
+      title: context.t(
+        `${name} - recovery`,
+        `${name} - récupération`,
+        `${name} - Wiederherstellung`,
+        `${name} - recuperación`,
+        `${name}：復旧`,
+      ),
+      message: context.t(
+        'The app is not running',
+        "L'application n'est pas lancée",
+        'Die App läuft nicht',
+        'La app no está en ejecución',
+        'アプリが実行されていません',
+      ),
       detail: message,
       buttons,
       defaultId: 0,
@@ -1621,14 +1712,49 @@ async function showRecovery(context: ContextServer, message: string): Promise<vo
  * user still has Retry / Quit / manual roll back.
  */
 async function restoreLastGood(context: ContextServer, oid: string): Promise<void> {
-  const res = await restoreFromHistory(context, oid, 'Restore: last working version');
+  const res = await restoreFromHistory(context, oid, lastWorkingVersionTitle(context));
   if (!res.ok) {
+    const why = res.error
+      ? context.t(
+          `The last working version could not be restored: ${res.error}`,
+          `La dernière version fonctionnelle n'a pas pu être restaurée : ${res.error}`,
+          `Die letzte funktionierende Version konnte nicht wiederhergestellt werden: ${res.error}`,
+          `No se pudo restaurar la última versión que funcionaba: ${res.error}`,
+          `最後に動作したバージョンを復元できませんでした：${res.error}`,
+        )
+      : context.t(
+          'The last working version could not be restored.',
+          "La dernière version fonctionnelle n'a pas pu être restaurée.",
+          'Die letzte funktionierende Version konnte nicht wiederhergestellt werden.',
+          'No se pudo restaurar la última versión que funcionaba.',
+          '最後に動作したバージョンを復元できませんでした。',
+        );
     void showRecovery(
       context,
-      `The last working version could not be restored${res.error ? `: ${res.error}` : '.'}\n\n` +
-        'You can retry, or open the assistant to fix or roll back manually.',
+      context.t(
+        `${why}\n\nYou can retry, or open the assistant to fix or roll back manually.`,
+        `${why}\n\nVous pouvez réessayer, ou ouvrir l'assistant pour corriger ou annuler manuellement.`,
+        `${why}\n\nDu kannst es erneut versuchen oder den Assistenten öffnen, um es zu beheben oder von Hand zurückzusetzen.`,
+        `${why}\n\nPuedes reintentar o abrir el asistente para corregir o revertir manualmente.`,
+        `${why}\n\n再試行するか、アシスタントを開いて修正したり手動で戻したりできます。`,
+      ),
     );
   }
+}
+
+/**
+ * The History title of the recovery's restore milestone (the crash banner's
+ * and the recovery dialog's "Restore the last working version"): stored in the
+ * commit, in the language of the moment, like the shell's "Restore: <label>".
+ */
+function lastWorkingVersionTitle(context: ContextServer): string {
+  return context.t(
+    'Restore: last working version',
+    'Restauration : dernière version fonctionnelle',
+    'Wiederherstellung: letzte funktionierende Version',
+    'Restaurar: última versión que funcionaba',
+    '復元：最後に動作したバージョン',
+  );
 }
 
 /**
@@ -1647,13 +1773,23 @@ async function restoreLastGood(context: ContextServer, oid: string): Promise<voi
 async function confirmAndResetApprovalHistory(context: ContextServer): Promise<void> {
   const parent =
     session.assistantWin && !session.assistantWin.isDestroyed() ? session.assistantWin : undefined;
+  const name = session.manifest.name || 'Tweakable';
   const opts: Electron.MessageBoxOptions = {
     type: 'warning',
     icon: ASSISTANT_ICON,
-    title: `${session.manifest.name || 'Tweakable'} - ${context.t('reset this app', 'réinitialiser cette application')}`,
+    title: context.t(
+      `${name} - reset this app`,
+      `${name} - réinitialiser cette application`,
+      `${name} - diese App zurücksetzen`,
+      `${name} - restablecer esta app`,
+      `${name}：このアプリをリセット`,
+    ),
     message: context.t(
       'Reset this app and start fresh?',
       'Réinitialiser cette application et repartir de zéro ?',
+      'Diese App zurücksetzen und neu beginnen?',
+      '¿Restablecer esta app y empezar de cero?',
+      'このアプリをリセットして最初からやり直しますか？',
     ),
     detail: context.t(
       'The last approved version of this app can no longer be found in its change history, so the core ' +
@@ -1670,10 +1806,19 @@ async function confirmAndResetApprovalHistory(context: ContextServer): Promise<v
         "installation. Les fichiers de l'application et ses données ne sont PAS touchés ; seul l'historique " +
         "des approbations conservé par le Core est réinitialisé, et c'est irréversible. Vérifiez ensuite les " +
         'modifications en attente.',
+      'Die zuletzt genehmigte Version dieser App ist in ihrem Änderungsverlauf nicht mehr zu finden, daher kann der Kern nicht prüfen, was genehmigt wurde, und startet die App nicht.\n\nDas Zurücksetzen VERWIRFT den gespeicherten Genehmigungs- und Versionsverlauf dieser App und beginnt neu mit den aktuellen Dateien der App auf dem Datenträger - mit demselben Vertrauen wie bei einer Erstinstallation. Deine App-Dateien und ihre Daten werden NICHT angetastet; nur der vom Kern gehaltene Genehmigungsverlauf wird zurückgesetzt, und das lässt sich nicht rückgängig machen. Prüfe danach alle ausstehenden Änderungen.',
+      'La última versión aprobada de esta app ya no se encuentra en su historial de cambios, así que el núcleo no puede verificar qué se aprobó y no iniciará la app.\n\nRestablecer DESCARTA el historial registrado de aprobaciones y versiones de esta app y empieza de cero a partir de los archivos actuales de la app en el disco - la misma confianza que una primera instalación. Los archivos de tu app y sus datos NO se tocan; solo se restablece el historial de aprobaciones del núcleo, y no se puede deshacer. Revisa después los cambios pendientes.',
+      'このアプリの最後に承認されたバージョンが変更履歴に見つからないため、Tweakableコアは何が承認されたかを検証できず、アプリを起動しません。\n\nリセットすると、このアプリの記録された承認とバージョンの履歴が破棄され、ディスク上のアプリの現在のファイルから最初からやり直します（初回インストールと同じ扱いです）。アプリのファイルとデータには触れません：リセットされるのはTweakableコアが保持する承認履歴だけで、元に戻すことはできません。その後、保留中の変更を確認してください。',
     ),
     buttons: [
-      context.t('Reset and start fresh', 'Réinitialiser et repartir de zéro'),
-      context.t('Cancel', 'Annuler'),
+      context.t(
+        'Reset and start fresh',
+        'Réinitialiser et repartir de zéro',
+        'Zurücksetzen und neu beginnen',
+        'Restablecer y empezar de cero',
+        'リセットして最初から',
+      ),
+      context.t('Cancel', 'Annuler', 'Abbrechen', 'Cancelar', 'キャンセル'),
     ],
     defaultId: 1,
     cancelId: 1,
@@ -1744,15 +1889,43 @@ async function buildChangeSummary(fromOid: string | null, toOid: string): Promis
  * unavailable/offline): name the single changed file, or the count. Keeps a
  * milestone from ever being untitled.
  */
-async function fallbackTitle(fromOid: string | null, toOid: string): Promise<string> {
+async function fallbackTitle(
+  context: ContextServer,
+  fromOid: string | null,
+  toOid: string,
+): Promise<string> {
   try {
     const files = fromOid ? await changedFiles(appRepo(), fromOid, toOid) : [];
-    if (files.length === 1) return `Update ${files[0].path}`;
-    if (files.length > 1) return `Update ${files.length} files`;
+    if (files.length === 1) {
+      const file = files[0].path;
+      return context.t(
+        `Update ${file}`,
+        `Mise à jour de ${file}`,
+        `${file} aktualisieren`,
+        `Actualizar ${file}`,
+        `${file}を更新`,
+      );
+    }
+    if (files.length > 1) {
+      const n = files.length;
+      return context.t(
+        `Update ${n} files`,
+        `Mise à jour de ${n} fichiers`,
+        `${n} Dateien aktualisieren`,
+        `Actualizar ${n} archivos`,
+        `${n}件のファイルを更新`,
+      );
+    }
   } catch {
     /* fall through */
   }
-  return 'Applied changes';
+  return context.t(
+    'Applied changes',
+    'Changements appliqués',
+    'Übernommene Änderungen',
+    'Cambios aplicados',
+    '適用された変更',
+  );
 }
 
 /**
@@ -1995,7 +2168,7 @@ async function applyAndUpdateApp(
         const promptTitle = update
           ? keptUpdateMilestoneTitle(context, update.version)
           : terminalPrompts.title(head);
-        const title = promptTitle ?? (await fallbackTitle(session.lastAppliedOid, head));
+        const title = promptTitle ?? (await fallbackTitle(context, session.lastAppliedOid, head));
         ms.titleMs = Date.now() - tTitle0;
 
         // The copy's next number (copy-version.ts): the one the review showed
@@ -2076,7 +2249,7 @@ async function applyAndUpdateApp(
       timingPath = applied.path;
       restarted = applied.restarted;
     } catch (err) {
-      reloadError = errorText(err);
+      reloadError = errorText(err, context);
       appServerError = reloadError;
       logShell('error', 'app', `The app failed to (re)launch: ${appServerError}`);
       // clear the loading state if the reload/relaunch failed
@@ -2346,7 +2519,17 @@ async function fullRestartApp(context: ContextServer): Promise<void> {
       const ok = await rebuildApp();
       if (!ok) {
         session.appProcess?.signalApplyAborted();
-        void showRecovery(context, appServerError || 'The app could not be rebuilt for restart.');
+        void showRecovery(
+          context,
+          appServerError ||
+            context.t(
+              'The app could not be rebuilt for restart.',
+              "L'application n'a pas pu être recompilée pour redémarrer.",
+              'Die App konnte für den Neustart nicht neu gebaut werden.',
+              'No se pudo recompilar la app para reiniciarla.',
+              '再起動のためにアプリを再ビルドできませんでした。',
+            ),
+        );
         return;
       }
     }
@@ -2381,21 +2564,62 @@ async function restoreFromHistory(
   };
   return applyNewMilestone(context, restore, {
     refused: 'restore is disabled',
+    blocked: context.t(
+      "The approved baseline is unavailable (see the launch error) - restore is disabled until the app's history resolves or it is reinstalled.",
+      "La version de référence approuvée est indisponible (voir l'erreur au lancement) - la restauration est désactivée jusqu'à ce que l'historique de l'application soit rétabli ou qu'elle soit réinstallée.",
+      'Die genehmigte Basisversion ist nicht verfügbar (siehe den Fehler beim Start) - das Wiederherstellen ist deaktiviert, bis das Problem mit dem Verlauf der App gelöst ist oder sie neu installiert wird.',
+      'La versión base aprobada no está disponible (consulta el error del inicio) - la restauración está desactivada hasta que se resuelva el historial de la app o se reinstale.',
+      '承認済みのベースバージョンを利用できません（起動時のエラーを参照）。アプリの履歴の問題が解決されるか、アプリが再インストールされるまで、復元は無効です。',
+    ),
     failed: 'Could not restore that version',
-    buildFailed: 'The app failed to build the restored version.',
+    buildFailed: context.t(
+      'The app failed to build the restored version.',
+      "L'application n'a pas pu compiler la version restaurée.",
+      'Die App konnte die wiederhergestellte Version nicht bauen.',
+      'La app no pudo compilar la versión restaurada.',
+      'アプリは復元したバージョンをビルドできませんでした。',
+    ),
     launchFailed: 'The restored app failed to (re)launch',
   });
 }
 
 /**
- * The log / error wording of applyNewMilestone for an app update.
+ * The wording of applyNewMilestone for an app update (MilestoneText).
  */
-const UPDATE_MILESTONE_TEXT = {
-  refused: 'updating is disabled',
-  failed: 'Could not update to the installed version',
-  buildFailed: 'The app failed to build the installed version.',
-  launchFailed: 'The updated app failed to (re)launch',
-};
+function updateMilestoneText(context: ContextServer): MilestoneText {
+  return {
+    refused: 'updating is disabled',
+    blocked: context.t(
+      "The approved baseline is unavailable (see the launch error) - updating is disabled until the app's history resolves or it is reinstalled.",
+      "La version de référence approuvée est indisponible (voir l'erreur au lancement) - la mise à jour est désactivée jusqu'à ce que l'historique de l'application soit rétabli ou qu'elle soit réinstallée.",
+      'Die genehmigte Basisversion ist nicht verfügbar (siehe den Fehler beim Start) - das Aktualisieren ist deaktiviert, bis das Problem mit dem Verlauf der App gelöst ist oder sie neu installiert wird.',
+      'La versión base aprobada no está disponible (consulta el error del inicio) - la actualización está desactivada hasta que se resuelva el historial de la app o se reinstale.',
+      '承認済みのベースバージョンを利用できません（起動時のエラーを参照）。アプリの履歴の問題が解決されるか、アプリが再インストールされるまで、更新は無効です。',
+    ),
+    failed: 'Could not update to the installed version',
+    buildFailed: context.t(
+      'The app failed to build the installed version.',
+      "L'application n'a pas pu compiler la version installée.",
+      'Die App konnte die installierte Version nicht bauen.',
+      'La app no pudo compilar la versión instalada.',
+      'アプリはインストールされたバージョンをビルドできませんでした。',
+    ),
+    launchFailed: 'The updated app failed to (re)launch',
+  };
+}
+
+/**
+ * What applyNewMilestone says for its caller: `refused`, `failed` and
+ * `launchFailed` (English) go to the log; `blocked` (the baseline is
+ * unavailable) and `buildFailed` are the user's error, in their language.
+ */
+interface MilestoneText {
+  refused: string;
+  blocked: string;
+  failed: string;
+  buildFailed: string;
+  launchFailed: string;
+}
 
 /**
  * Commit a new milestone over the work tree (`commit`) and apply it like any
@@ -2408,15 +2632,16 @@ const UPDATE_MILESTONE_TEXT = {
 async function applyNewMilestone(
   context: ContextServer,
   commit: () => Promise<string>,
-  text: { refused: string; failed: string; buildFailed: string; launchFailed: string },
+  text: MilestoneText,
   update?: { version: string | null },
 ): Promise<{ ok: boolean; error?: string }> {
   if (session.baselineBlocked) {
-    const error =
-      `The approved baseline is unavailable (see the launch error) - ${text.refused} until ` +
-      "the app's history resolves or it is reinstalled.";
-    logShell('error', 'app', `Refused: ${error}`);
-    return { ok: false, error };
+    logShell(
+      'error',
+      'app',
+      `Refused: the approved baseline is unavailable (see the launch error) - ${text.refused}.`,
+    );
+    return { ok: false, error: text.blocked };
   }
   // Raise `applying` for the whole rebuild so the panel disables Review
   // meanwhile.
@@ -2438,7 +2663,7 @@ async function applyNewMilestone(
       await promoteTreeToDir(appRepo(), session.lastAppliedOid, targetOid, session.distDir);
       distOid = targetOid;
     } catch (err) {
-      const error = errorText(err);
+      const error = errorText(err, context);
       appServerError = error;
       logShell('error', 'app', `${text.failed}: ${error}`);
       session.appProcess?.signalApplyAborted();
@@ -2460,7 +2685,7 @@ async function applyNewMilestone(
     try {
       await applyToRunningApp(context, session.lastAppliedOid, targetOid);
     } catch (err) {
-      appServerError = errorText(err);
+      appServerError = errorText(err, context);
       logShell('error', 'app', `${text.launchFailed}: ${appServerError}`);
       session.appProcess?.signalApplyAborted();
     }
@@ -2517,7 +2742,13 @@ function copyTemplateDir(): string {
  */
 function updateMilestoneTitle(context: ContextServer, version: string | null): string {
   const v = version ?? '?';
-  return context.t(`Update to version ${v}`, `Mise à jour vers la version ${v}`);
+  return context.t(
+    `Update to version ${v}`,
+    `Mise à jour vers la version ${v}`,
+    `Update auf Version ${v}`,
+    `Actualizar a la versión ${v}`,
+    `バージョン${v}に更新`,
+  );
 }
 
 /**
@@ -2554,10 +2785,16 @@ async function confirmDataAccess(context: ContextServer, mode: DataAccessMode): 
       ? context.t(
           "Let the assistant read and change this app's data without asking?",
           "Laisser l'assistant lire et modifier les données de cette application sans demander ?",
+          'Den Assistenten die Daten dieser App ohne Nachfrage lesen und ändern lassen?',
+          '¿Dejar que el asistente lea y cambie los datos de esta app sin preguntar?',
+          'アシスタントが確認なしでこのアプリのデータを読み取り、変更することを許可しますか？',
         )
       : context.t(
           "Let the assistant read this app's data without asking?",
           "Laisser l'assistant lire les données de cette application sans demander ?",
+          'Den Assistenten die Daten dieser App ohne Nachfrage lesen lassen?',
+          '¿Dejar que el asistente lea los datos de esta app sin preguntar?',
+          'アシスタントが確認なしでこのアプリのデータを読み取ることを許可しますか？',
         ),
     detail:
       (all
@@ -2574,6 +2811,9 @@ async function confirmDataAccess(context: ContextServer, mode: DataAccessMode): 
               'Vos données sont sauvegardées avant chaque modification, et on vous dit ensuite ce qui a ' +
               'changé, avec une annulation. Une annulation remet TOUTES vos données comme elles étaient : ' +
               "ce que vous avez saisi dans l'application depuis est annulé aussi.",
+            'Der Assistent erhält die angefragten Zeilen, und die Änderungen, die er an deinen Daten vornimmt, werden sofort ausgeführt: hinzugefügte, geänderte und gelöschte Zeilen, ohne dass sie dir vorher gezeigt werden. Was er liest, geht an den KI-Dienst, den du nutzt.\n\nDeine Daten werden vor jeder Änderung gesichert, und danach erfährst du, was sich geändert hat, mit der Möglichkeit, es rückgängig zu machen. Rückgängig machen setzt ALLE deine Daten auf den vorherigen Stand zurück: Was du seitdem in der App eingegeben hast, wird ebenfalls zurückgenommen.',
+            'El asistente obtendrá las filas que pida, y los cambios que haga en tus datos se ejecutarán al instante: filas añadidas, cambiadas y eliminadas, sin que se te muestren primero. Lo que lee va al servicio de IA que usas.\n\nTus datos se guardan antes de cada cambio, y después se te dice qué cambió, con un Deshacer. Deshacer devuelve TODOS tus datos a como estaban: lo que introdujiste en la app desde entonces también se retira.',
+            'アシスタントは求めた行を受け取り、データへの変更（行の追加、変更、削除）は事前に表示されることなくすぐに実行されます。読んだ内容は使用中のAIサービスに送られます。\n\nデータは変更のたびに事前に保存され、変更後には何が変わったかが「元に戻す」とともに通知されます。元に戻すと、すべてのデータが元の状態に戻ります：その後アプリに入力した内容も取り消されます。',
           )
         : context.t(
             'The assistant will get the rows it asks for at once, without them being shown to you ' +
@@ -2581,13 +2821,22 @@ async function confirmDataAccess(context: ContextServer, mode: DataAccessMode): 
             "L'assistant recevra tout de suite les lignes qu'il demande, sans qu'elles vous soient " +
               "montrées d'abord. Ce qu'il lit est envoyé au service d'IA que vous utilisez. Pour modifier " +
               'vos données, il demande encore.',
+            'Der Assistent erhält die angefragten Zeilen sofort, ohne dass sie dir vorher gezeigt werden. Was er liest, geht an den KI-Dienst, den du nutzt. Um deine Daten zu ändern, fragt er weiterhin.',
+            'El asistente obtendrá al instante las filas que pida, sin que se te muestren primero. Lo que lee va al servicio de IA que usas. Para cambiar tus datos, sigue preguntando.',
+            'アシスタントは、求めた行を事前に表示されることなく、すぐに受け取ります。読んだ内容は使用中のAIサービスに送られます。データを変更する場合は、引き続き確認を求めます。',
           )) +
       '\n\n' +
       context.t(
         'You can go back to "Ask me every time" in Settings > Containment.',
         'Vous pouvez revenir à « Me demander chaque fois » dans Paramètres > Confinement.',
+        'Du kannst unter Einstellungen > Isolierung wieder zu „Jedes Mal fragen“ wechseln.',
+        'Puedes volver a “Preguntarme cada vez” en Ajustes > Aislamiento.',
+        '「設定 > 隔離」で「毎回確認する」に戻せます。',
       ),
-    buttons: [context.t('Cancel', 'Annuler'), context.t('Allow', 'Autoriser')],
+    buttons: [
+      context.t('Cancel', 'Annuler', 'Abbrechen', 'Cancelar', 'キャンセル'),
+      context.t('Allow', 'Autoriser', 'Erlauben', 'Permitir', '許可'),
+    ],
     defaultId: 0,
     cancelId: 0,
     noLink: true,
@@ -2604,8 +2853,20 @@ async function confirmDataAccess(context: ContextServer, mode: DataAccessMode): 
  */
 async function askDataCopyForRepro(context: ContextServer): Promise<boolean> {
   if (readReproDataCopyAllowed(session.storeKey)) return true;
-  const allow = context.t('Allow once', 'Autoriser une fois');
-  const deny = context.t("Don't allow", 'Ne pas autoriser');
+  const allow = context.t(
+    'Allow once',
+    'Autoriser une fois',
+    'Einmal erlauben',
+    'Permitir una vez',
+    '今回のみ許可',
+  );
+  const deny = context.t(
+    "Don't allow",
+    'Ne pas autoriser',
+    'Nicht erlauben',
+    'No permitir',
+    '許可しない',
+  );
   const opts: Electron.MessageBoxOptions = {
     type: 'question',
     icon: ASSISTANT_ICON,
@@ -2613,6 +2874,9 @@ async function askDataCopyForRepro(context: ContextServer): Promise<boolean> {
     message: context.t(
       'Let the assistant try this on a copy of your data?',
       "Laisser l'assistant essayer ceci sur une copie de vos données ?",
+      'Den Assistenten das an einer Kopie deiner Daten ausprobieren lassen?',
+      '¿Dejar que el asistente pruebe esto en una copia de tus datos?',
+      'アシスタントにデータのコピーでこれを試させますか？',
     ),
     detail: context.t(
       'The assistant has no access to the data of this app. To reproduce a problem, it asks to start its ' +
@@ -2624,6 +2888,9 @@ async function askDataCopyForRepro(context: ContextServer): Promise<boolean> {
         "elles-mêmes ne sont pas modifiées, mais l'assistant pourra lire cette copie, et ce qu'il lit est " +
         "envoyé au service d'IA que vous utilisez.\n\n" +
         "Si vous ne l'autorisez pas, la copie d'essai démarre vide.",
+      'Der Assistent hat keinen Zugriff auf die Daten dieser App. Um ein Problem nachzustellen, möchte er eine eigene Testkopie der App mit einer KOPIE deiner Daten starten. Deine Daten selbst werden nicht verändert, aber der Assistent kann diese Kopie lesen, und was er liest, geht an den KI-Dienst, den du nutzt.\n\nWenn du es nicht erlaubst, startet die Testkopie leer.',
+      'El asistente no tiene acceso a los datos de esta app. Para reproducir un problema, pide iniciar su propia copia de prueba de la app con una COPIA de tus datos. Tus datos en sí no cambian, pero el asistente podrá leer esa copia, y lo que lea va al servicio de IA que usas.\n\nSi no lo permites, la copia de prueba se inicia vacía.',
+      'アシスタントはこのアプリのデータにアクセスできません。問題を再現するため、データのコピーを使ってアプリのテスト用コピーを起動する許可を求めています。データ自体は変更されませんが、アシスタントはそのコピーを読めるようになり、読んだ内容は使用中のAIサービスに送られます。\n\n許可しない場合、テスト用コピーは空の状態で起動します。',
     ),
     buttons: [deny, allow],
     defaultId: 0,
@@ -2634,6 +2901,9 @@ async function askDataCopyForRepro(context: ContextServer): Promise<boolean> {
     checkboxLabel: context.t(
       'Always allow for this app (no question next time)',
       'Toujours autoriser pour cette application (sans demander la prochaine fois)',
+      'Für diese App immer erlauben (nächstes Mal keine Nachfrage)',
+      'Permitir siempre para esta app (sin preguntar la próxima vez)',
+      'このアプリでは常に許可（次回から確認しない）',
     ),
     checkboxChecked: false,
   };
@@ -2671,6 +2941,9 @@ async function adoptThisCopyData(context: ContextServer): Promise<void> {
       context.t(
         `This app's data could not be moved out of the app folder, so the assistant can still reach it: ${res.error ?? ''}`,
         `Les données de cette application n'ont pas pu être déplacées hors du dossier de l'application ; l'assistant peut donc encore y accéder : ${res.error ?? ''}`,
+        `Die Daten dieser App konnten nicht aus dem App-Ordner verschoben werden, daher kann der Assistent sie noch erreichen: ${res.error ?? ''}`,
+        `No se pudieron sacar los datos de esta app de la carpeta de la app, así que el asistente aún puede acceder a ellos: ${res.error ?? ''}`,
+        `このアプリのデータをアプリフォルダーの外へ移動できなかったため、アシスタントはまだアクセスできます：${res.error ?? ''}`,
       ),
     );
     return;
@@ -2689,12 +2962,16 @@ async function adoptThisCopyData(context: ContextServer): Promise<void> {
         (res.setAsideDir ? ` -> ${res.setAsideDir}` : ''),
     );
     if (res.setAsideDir) {
+      const setAside = namesList(res.setAside);
       logShell(
         'warn',
         'app',
         context.t(
-          `Data files were found in the app folder (${res.setAside.join(', ')}), where this app no longer keeps its data. They were not used; they are kept for 30 days in ${res.setAsideDir}.`,
-          `Des fichiers de données ont été trouvés dans le dossier de l'application (${res.setAside.join(', ')}), où cette application ne garde plus ses données. Ils n'ont pas été utilisés ; ils sont conservés 30 jours dans ${res.setAsideDir}.`,
+          `Data files were found in the app folder (${setAside.comma}), where this app no longer keeps its data. They were not used; they are kept for 30 days in ${res.setAsideDir}.`,
+          `Des fichiers de données ont été trouvés dans le dossier de l'application (${setAside.comma}), où cette application ne garde plus ses données. Ils n'ont pas été utilisés ; ils sont conservés 30 jours dans ${res.setAsideDir}.`,
+          `Im App-Ordner wurden Datendateien gefunden (${setAside.comma}), wo diese App ihre Daten nicht mehr speichert. Sie wurden nicht verwendet; sie werden 30 Tage lang in ${res.setAsideDir} aufbewahrt.`,
+          `Se encontraron archivos de datos en la carpeta de la app (${setAside.comma}), donde esta app ya no guarda sus datos. No se usaron; se conservan durante 30 días en ${res.setAsideDir}.`,
+          `アプリフォルダー内にデータファイルが見つかりました（${setAside.ja}）。このアプリはもうそこにデータを保存していません。これらは使用されておらず、${res.setAsideDir}に30日間保管されます。`,
         ),
       );
     }
@@ -2729,13 +3006,33 @@ function swapInReplacedData(context: ContextServer, restore = false): SwapResult
         `${res.removed.length ? `; removed ${res.removed.join(', ')}` : ''}` +
         ` (previous data saved in ${res.info.safetyExport ?? '?'})`,
     );
+    const previous = res.info.safetyExport
+      ? context.t(
+          ` Your previous data is saved in ${res.info.safetyExport} - open that file to get it back.`,
+          ` Vos données précédentes sont enregistrées dans ${res.info.safetyExport} - ouvrez ce fichier pour les récupérer.`,
+          ` Deine vorherigen Daten sind in ${res.info.safetyExport} gespeichert - öffne diese Datei, um sie zurückzubekommen.`,
+          ` Tus datos anteriores están guardados en ${res.info.safetyExport} - abre ese archivo para recuperarlos.`,
+          `以前のデータは${res.info.safetyExport}に保存されています。そのファイルを開くと元に戻せます。`,
+        )
+      : '';
     logShell(
       'info',
       'app',
-      context.t(
-        `This app's data was replaced with the ${restore ? 'backup' : 'installed'} file's.${res.info.safetyExport ? ` Your previous data is saved in ${res.info.safetyExport} - open that file to get it back.` : ''}`,
-        `Les données de cette application ont été remplacées par celles du fichier ${restore ? 'de sauvegarde' : 'installé'}.${res.info.safetyExport ? ` Vos données précédentes sont enregistrées dans ${res.info.safetyExport} - ouvrez ce fichier pour les récupérer.` : ''}`,
-      ),
+      restore
+        ? context.t(
+            `This app's data was replaced with the backup file's.${previous}`,
+            `Les données de cette application ont été remplacées par celles du fichier de sauvegarde.${previous}`,
+            `Die Daten dieser App wurden durch die der Sicherungsdatei ersetzt.${previous}`,
+            `Los datos de esta app se reemplazaron por los del archivo de copia de seguridad.${previous}`,
+            `このアプリのデータをバックアップファイルのデータに置き換えました。${previous}`,
+          )
+        : context.t(
+            `This app's data was replaced with the installed file's.${previous}`,
+            `Les données de cette application ont été remplacées par celles du fichier installé.${previous}`,
+            `Die Daten dieser App wurden durch die der installierten Datei ersetzt.${previous}`,
+            `Los datos de esta app se reemplazaron por los del archivo instalado.${previous}`,
+            `このアプリのデータをインストールしたファイルのデータに置き換えました。${previous}`,
+          ),
     );
     return res;
   } catch (err) {
@@ -2746,6 +3043,9 @@ function swapInReplacedData(context: ContextServer, restore = false): SwapResult
       context.t(
         `This app's data could not be replaced (your current data is kept): ${errorText(err)}`,
         `Les données de cette application n'ont pas pu être remplacées (vos données actuelles sont conservées) : ${errorText(err)}`,
+        `Die Daten dieser App konnten nicht ersetzt werden (deine aktuellen Daten bleiben erhalten): ${errorText(err)}`,
+        `No se pudieron reemplazar los datos de esta app (se conservan tus datos actuales): ${errorText(err)}`,
+        `このアプリのデータを置き換えられませんでした（現在のデータは保持されています）：${errorText(err)}`,
       ),
     );
     clearPendingData(session.appStoreDir);
@@ -2816,7 +3116,7 @@ async function saveDataBeforeUpdate(
     const dir = safetyExportDir();
     fs.mkdirSync(dir, { recursive: true });
     const name = readAppIdentity(session.appDir).name ?? session.appId;
-    const base = `${exportFileBaseName(name)}-${context.t('data-before-update', 'donnees-avant-mise-a-jour')}`;
+    const base = `${exportFileBaseName(name)}-${context.t('data-before-update', 'donnees-avant-mise-a-jour', 'daten-vor-update', 'datos-antes-de-actualizar', '更新前のデータ')}`;
     const file = updateDataSavePath(
       dir,
       base,
@@ -2843,6 +3143,9 @@ async function saveDataBeforeUpdate(
       context.t(
         `Your data could not be saved before this update: ${errorText(err)}`,
         `Vos données n'ont pas pu être enregistrées avant cette mise à jour : ${errorText(err)}`,
+        `Deine Daten konnten vor diesem Update nicht gespeichert werden: ${errorText(err)}`,
+        `No se pudieron guardar tus datos antes de esta actualización: ${errorText(err)}`,
+        `この更新の前にデータを保存できませんでした：${errorText(err)}`,
       ),
     );
     return null;
@@ -2861,6 +3164,9 @@ function reportDataSavedBeforeUpdate(context: ContextServer, file: string | null
     context.t(
       `Your data as it was before this update is saved in ${file} - open that file to get it back.`,
       `Vos données telles qu'elles étaient avant cette mise à jour sont enregistrées dans ${file} - ouvrez ce fichier pour les récupérer.`,
+      `Deine Daten, wie sie vor diesem Update waren, sind in ${file} gespeichert - öffne diese Datei, um sie zurückzubekommen.`,
+      `Tus datos tal como estaban antes de esta actualización están guardados en ${file} - abre ese archivo para recuperarlos.`,
+      `この更新前のデータは${file}に保存されています：元に戻すにはそのファイルを開いてください。`,
     ),
   );
 }
@@ -2882,6 +3188,9 @@ async function swapInImportedData(context: ContextServer): Promise<string | null
       context.t(
         `The folder's data was not put in (your current data is kept): ${why}`,
         `Les données du dossier n'ont pas été mises en place (vos données actuelles sont conservées) : ${why}`,
+        `Die Daten des Ordners wurden nicht eingespielt (deine aktuellen Daten bleiben erhalten): ${why}`,
+        `Los datos de la carpeta no se incorporaron (tus datos actuales se conservan): ${why}`,
+        `フォルダーのデータは取り込まれませんでした（現在のデータは保持されます）：${why}`,
       ),
     );
     return null;
@@ -2890,11 +3199,15 @@ async function swapInImportedData(context: ContextServer): Promise<string | null
   try {
     safety = await writeSafetyExportOfThisCopy(context);
   } catch (err) {
+    const why = errorText(err, context);
     return fail(
       context.t(
-        'your current data could not be saved first',
-        "vos données actuelles n'ont pas pu être enregistrées d'abord",
-      ) + ` (${errorText(err)})`,
+        `your current data could not be saved first (${why})`,
+        `vos données actuelles n'ont pas pu être enregistrées d'abord (${why})`,
+        `deine aktuellen Daten konnten nicht vorher gesichert werden (${why})`,
+        `no se pudieron guardar primero tus datos actuales (${why})`,
+        `現在のデータを先に保存できませんでした（${why}）`,
+      ),
     );
   }
   if (session.appProcess) {
@@ -2914,6 +3227,9 @@ async function swapInImportedData(context: ContextServer): Promise<string | null
       context.t(
         `This app's data was replaced with the folder's. Your previous data is saved in ${safety} - open that file to get it back.`,
         `Les données de cette application ont été remplacées par celles du dossier. Vos données précédentes sont enregistrées dans ${safety} - ouvrez ce fichier pour les récupérer.`,
+        `Die Daten dieser App wurden durch die des Ordners ersetzt. Deine vorherigen Daten sind in ${safety} gespeichert - öffne diese Datei, um sie zurückzubekommen.`,
+        `Los datos de esta app se reemplazaron por los de la carpeta. Tus datos anteriores se guardaron en ${safety} - abre ese archivo para recuperarlos.`,
+        `このアプリのデータをフォルダーのデータに置き換えました。以前のデータは${safety}に保存されています：元に戻すにはそのファイルを開いてください。`,
       ),
     );
     return safety;
@@ -2931,6 +3247,9 @@ function keptUpdateMilestoneTitle(context: ContextServer, version: string | null
   return context.t(
     `Update to version ${v} (your changes kept)`,
     `Mise à jour vers la version ${v} (vos modifications gardées)`,
+    `Update auf Version ${v} (deine Änderungen bleiben erhalten)`,
+    `Actualizar a la versión ${v} (se conservan tus cambios)`,
+    `バージョン${v}に更新（変更は保持）`,
   );
 }
 
@@ -2943,6 +3262,9 @@ function keptUpdateText(context: ContextServer, version: string | null): string 
   return context.t(
     `Updated to version ${v}: your changes are kept and nothing else in the app changes, so there is nothing to review.`,
     `Mise à jour vers la version ${v} : vos modifications sont gardées et rien d'autre ne change dans l'application, il n'y a donc rien à vérifier.`,
+    `Auf Version ${v} aktualisiert: Deine Änderungen bleiben erhalten und sonst ändert sich nichts an der App, es gibt also nichts zu prüfen.`,
+    `Actualizada a la versión ${v}: tus cambios se conservan y nada más cambia en la app, así que no hay nada que revisar.`,
+    `バージョン${v}に更新しました：変更は保持され、アプリのほかの部分は何も変わらないため、確認するものはありません。`,
   );
 }
 
@@ -2989,6 +3311,9 @@ async function updateKeepingChanges(
       context.t(
         `Could not update to version ${v ?? '?'}: ${errorText(err)}. The app is unchanged.`,
         `Impossible de mettre à jour vers la version ${v ?? '?'} : ${errorText(err)}. L'application est inchangée.`,
+        `Update auf Version ${v ?? '?'} fehlgeschlagen: ${errorText(err)}. Die App ist unverändert.`,
+        `No se pudo actualizar a la versión ${v ?? '?'}: ${errorText(err)}. La app no ha cambiado.`,
+        `バージョン${v ?? '?'}に更新できませんでした：${errorText(err)}。アプリは変更されていません。`,
       ),
     );
     return;
@@ -3006,7 +3331,7 @@ async function updateKeepingChanges(
       reportDataSavedBeforeUpdate(context, saved);
       return;
     }
-    const res = await applyNewMilestone(context, async () => r.oid, UPDATE_MILESTONE_TEXT, {
+    const res = await applyNewMilestone(context, async () => r.oid, updateMilestoneText(context), {
       version: v,
     });
     if (res.ok) {
@@ -3038,6 +3363,9 @@ async function updateKeepingChanges(
       context.t(
         `Version ${v ?? '?'} is combined with your changes. Review the result, then apply it - or discard it to keep the current version.`,
         `La version ${v ?? '?'} est combinée avec vos modifications. Vérifiez le résultat, puis appliquez-le - ou abandonnez-le pour garder la version actuelle.`,
+        `Version ${v ?? '?'} ist mit deinen Änderungen kombiniert. Prüfe das Ergebnis und übernimm es dann - oder verwirf es, um die aktuelle Version zu behalten.`,
+        `La versión ${v ?? '?'} se combinó con tus cambios. Revisa el resultado y luego aplícalo - o descártalo para conservar la versión actual.`,
+        `バージョン${v ?? '?'}を変更と組み合わせました。結果を確認してから適用してください。現在のバージョンを残す場合は破棄してください。`,
       ),
     );
     return;
@@ -3062,6 +3390,9 @@ async function updateKeepingChanges(
       context.t(
         `Version ${v ?? '?'} and your changes touch the same places in ${r.conflicts.length} file(s): choose how to combine them (above the conversation).`,
         `La version ${v ?? '?'} et vos modifications touchent les mêmes endroits dans ${r.conflicts.length} fichier(s) : choisissez comment les combiner (au-dessus de la discussion).`,
+        `Version ${v ?? '?'} und deine Änderungen betreffen dieselben Stellen in ${r.conflicts.length} Datei(en): Wähle, wie sie kombiniert werden (über der Unterhaltung).`,
+        `La versión ${v ?? '?'} y tus cambios tocan los mismos lugares en ${r.conflicts.length} archivo(s): elige cómo combinarlos (encima de la conversación).`,
+        `バージョン${v ?? '?'}と変更が${r.conflicts.length}件のファイルで同じ箇所を変更しています：組み合わせ方を選んでください（会話の上）。`,
       ),
     );
     if (live) {
@@ -3087,6 +3418,9 @@ async function updateKeepingChanges(
       context.t(
         `Version ${v ?? '?'} is ready: apply or discard the changes waiting for review, and the update goes on.`,
         `La version ${v ?? '?'} est prête : appliquez ou abandonnez les modifications en attente, et la mise à jour se poursuit.`,
+        `Version ${v ?? '?'} ist bereit: Übernimm oder verwirf die Änderungen, die auf Prüfung warten, dann geht das Update weiter.`,
+        `La versión ${v ?? '?'} está lista: aplica o descarta los cambios que esperan revisión, y la actualización continúa.`,
+        `バージョン${v ?? '?'}の準備ができました：確認待ちの変更を適用または破棄すると、更新が続行されます。`,
       ),
     );
     return;
@@ -3098,6 +3432,9 @@ async function updateKeepingChanges(
     context.t(
       `Version ${v ?? '?'} cannot be combined with this copy: its history has no official version to start from. Open the file again and choose Replace to use the new version.`,
       `La version ${v ?? '?'} ne peut pas être combinée avec cette copie : son historique n'a pas de version officielle de départ. Ouvrez à nouveau le fichier et choisissez Remplacer pour utiliser la nouvelle version.`,
+      `Version ${v ?? '?'} lässt sich nicht mit dieser Kopie kombinieren: Ihr Verlauf hat keine offizielle Version als Ausgangspunkt. Öffne die Datei erneut und wähle „Ersetzen“, um die neue Version zu verwenden.`,
+      `La versión ${v ?? '?'} no se puede combinar con esta copia: su historial no tiene ninguna versión oficial de la que partir. Vuelve a abrir el archivo y elige Reemplazar para usar la nueva versión.`,
+      `バージョン${v ?? '?'}はこのコピーと組み合わせられません：その履歴には起点となる公式バージョンがありません。新しいバージョンを使うには、ファイルをもう一度開いて「置き換え」を選んでください。`,
     ),
   );
 }
@@ -3182,9 +3519,14 @@ async function resolveOfficialUpdate(
       console.log(
         `[update] version ${v}: the choices leave the code as it is - recorded without a review`,
       );
-      const res = await applyNewMilestone(context, async () => r.oid, UPDATE_MILESTONE_TEXT, {
-        version: rec.version,
-      });
+      const res = await applyNewMilestone(
+        context,
+        async () => r.oid,
+        updateMilestoneText(context),
+        {
+          version: rec.version,
+        },
+      );
       if (!res.ok) return { ok: false, reason: 'error', error: res.error };
       const text = keptUpdateText(context, rec.version);
       logShell('info', 'app', text);
@@ -3252,6 +3594,9 @@ async function applyPendingUpdateLive(context: ContextServer): Promise<void> {
         : context.t(
             'A backup of this app was opened while the assistant was busy - its data is put in at the next launch.',
             "Une sauvegarde de cette application a été ouverte pendant que l'assistant travaillait - ses données sont mises en place au prochain lancement.",
+            'Eine Sicherung dieser App wurde geöffnet, während der Assistent beschäftigt war - ihre Daten werden beim nächsten Start eingespielt.',
+            'Se abrió una copia de seguridad de esta app mientras el asistente estaba ocupado - sus datos se cargan en el próximo inicio.',
+            'アシスタントの処理中にこのアプリのバックアップが開かれました。そのデータは次回の起動時に取り込まれます。',
           ),
     );
     return;
@@ -3299,7 +3644,7 @@ async function applyPendingUpdateLive(context: ContextServer): Promise<void> {
         updateMilestoneTitle(context, pending.version),
         (line) => console.log(line),
       ),
-    UPDATE_MILESTONE_TEXT,
+    updateMilestoneText(context),
     // With a data replace, the data just swapped out was saved by the receiver
     // (install-flow.ts prepareDataReplace).
     pending.data ? undefined : { version: pending.version },
@@ -3844,9 +4189,13 @@ async function setRuntimeMode(
     return {
       mode: appRuntimeMode,
       ok: false,
-      error:
-        'This app has no edit-mode: its manifest declares no dev server (dev.command), so it ' +
-        'runs in stable-mode only. Approved changes still apply - the app is rebuilt and reloaded.',
+      error: context.t(
+        'This app has no edit-mode: its manifest declares no dev server (dev.command), so it runs in stable-mode only. Approved changes still apply - the app is rebuilt and reloaded.',
+        "Cette application n'a pas de mode édition : son manifeste ne déclare aucun serveur de développement (dev.command), elle tourne donc seulement en mode stable. Les changements approuvés s'appliquent toujours - l'application est recompilée et rechargée.",
+        'Diese App hat keinen Bearbeitungsmodus: Ihr Manifest deklariert keinen Entwicklungsserver (dev.command), daher läuft sie nur im stabilen Modus. Genehmigte Änderungen werden trotzdem übernommen - die App wird neu gebaut und neu geladen.',
+        'Esta app no tiene modo de edición: su manifiesto no declara ningún servidor de desarrollo (dev.command), así que solo se ejecuta en modo estable. Los cambios aprobados se siguen aplicando - la app se recompila y se recarga.',
+        'このアプリには編集モードがありません：マニフェストに開発サーバー（dev.command）が宣言されていないため、安定モードでのみ動作します。承認された変更は引き続き適用されます（アプリが再ビルドされ、再読み込みされます）。',
+      ),
     };
   }
   if (next === appRuntimeMode) return { mode: appRuntimeMode, ok: true };
@@ -3886,7 +4235,15 @@ async function setRuntimeMode(
       return {
         mode: previous,
         ok: false,
-        error: appServerError || 'The runtime could not be prepared.',
+        error:
+          appServerError ||
+          context.t(
+            'The runtime could not be prepared.',
+            "L'environnement d'exécution n'a pas pu être préparé.",
+            'Die Laufzeitumgebung konnte nicht vorbereitet werden.',
+            'No se pudo preparar el entorno de ejecución.',
+            '実行環境を準備できませんでした。',
+          ),
       };
     }
     // Tell the running app to swap its server in place and reload its window -
@@ -3921,7 +4278,22 @@ async function setRuntimeMode(
       return {
         mode: previous,
         ok: false,
-        error: `Could not switch to ${label(next)}: the app is running its ${running} server. It stays in ${label(previous)}.`,
+        error:
+          next === 'dev'
+            ? context.t(
+                'Could not switch to edit-mode: the app is running its stable-mode (built) server. It stays in stable-mode.',
+                "Impossible de passer en mode édition : l'application exécute son serveur du mode stable (compilé). Elle reste en mode stable.",
+                'Wechsel in den Bearbeitungsmodus nicht möglich: Die App läuft gerade mit dem (gebauten) Server des stabilen Modus. Sie bleibt im stabilen Modus.',
+                'No se pudo cambiar al modo de edición: la app está ejecutando su servidor del modo estable (compilado). Se queda en modo estable.',
+                '編集モードに切り替えられませんでした：アプリは安定モード（ビルド済み）のサーバーを実行しています。安定モードのままです。',
+              )
+            : context.t(
+                'Could not switch to stable-mode: the app is running its edit-mode (Vite) server. It stays in edit-mode.',
+                "Impossible de passer en mode stable : l'application exécute son serveur du mode édition (Vite). Elle reste en mode édition.",
+                'Wechsel in den stabilen Modus nicht möglich: Die App läuft gerade mit dem Server des Bearbeitungsmodus (Vite). Sie bleibt im Bearbeitungsmodus.',
+                'No se pudo cambiar al modo estable: la app está ejecutando su servidor del modo de edición (Vite). Se queda en modo de edición.',
+                '安定モードに切り替えられませんでした：アプリは編集モード（Vite）のサーバーを実行しています。編集モードのままです。',
+              ),
       };
     }
     if (!seen) {
@@ -4233,7 +4605,7 @@ async function linkedFolderImport(
       : null;
   if (dataPlan === 'replace') {
     try {
-      await stageFolderData(check.path, session.appStoreDir);
+      await stageFolderData(check.path, session.appStoreDir, ContextServer.createBasic());
     } catch (err) {
       const error = errorText(err);
       console.error(
@@ -4321,6 +4693,9 @@ async function linkedFolderImport(
       context.t(
         "The folder's data goes in when you apply the imported changes.",
         'Les données du dossier sont mises en place quand vous appliquez les changements importés.',
+        'Die Daten des Ordners werden eingespielt, wenn du die importierten Änderungen übernimmst.',
+        'Los datos de la carpeta se incorporan cuando aplicas los cambios importados.',
+        'フォルダーのデータは、インポートした変更を適用するときに取り込まれます。',
       ),
     );
   }
@@ -4580,7 +4955,7 @@ function registerAppIpc(): void {
     if (!session.lastAppliedOid) return null;
     const head = await headOid(appRepo());
     if (!head || head === session.lastAppliedOid) return null;
-    const l = lang === 'fr' ? 'fr' : 'en';
+    const l = normalizeLang(lang);
     const key = `${session.lastAppliedOid}:${head}:${readConfig().assistantTechLevel ?? ''}:${l}`;
     const cached = pendingDescriptions.get(key);
     if (cached !== undefined) return cached;
@@ -4691,8 +5066,18 @@ function registerAppIpc(): void {
   ipcMain.handle('history:restore', async (e, oid: unknown, title: unknown) => {
     if (!isShellSender(e)) throw new Error('a version can only be restored from the shell');
     if (typeof oid !== 'string') return { ok: false, error: 'no version selected' };
-    const label = typeof title === 'string' && title.trim() ? title : 'Restored version';
-    return restoreFromHistory(ContextServer.createBasic(), oid, label);
+    const context = ContextServer.createBasic();
+    const label =
+      typeof title === 'string' && title.trim()
+        ? title
+        : context.t(
+            'Restored version',
+            'Version restaurée',
+            'Wiederhergestellte Version',
+            'Versión restaurada',
+            '復元されたバージョン',
+          );
+    return restoreFromHistory(context, oid, label);
   });
   // Crash recovery: the assistant window's crash banner. get is read-only (the
   // current crash state, for a freshly-mounted view); restore-last-good MUTATES
@@ -4735,12 +5120,19 @@ function registerAppIpc(): void {
   ipcMain.handle('recovery:restore-last-good', async (e) => {
     if (!isShellSender(e)) throw new Error('recovery can only be triggered from the shell');
     const oid = await recoverableOid();
-    if (!oid) return { ok: false, error: 'No working version is available to restore.' };
-    const res = await restoreFromHistory(
-      ContextServer.createBasic(),
-      oid,
-      'Restore: last working version',
-    );
+    const context = ContextServer.createBasic();
+    if (!oid)
+      return {
+        ok: false,
+        error: context.t(
+          'No working version is available to restore.',
+          "Aucune version fonctionnelle n'est disponible pour la restauration.",
+          'Es ist keine funktionierende Version zum Wiederherstellen verfügbar.',
+          'No hay ninguna versión que funcione para restaurar.',
+          '復元できる、動作するバージョンがありません。',
+        ),
+      };
+    const res = await restoreFromHistory(context, oid, lastWorkingVersionTitle(context));
     // the relaunch also clears it via onWindowShown; belt-and-suspenders
     if (res.ok) notifyAppCrashed(null);
     return res;
@@ -5873,13 +6265,217 @@ function registerIpc(): void {
  * through window.close(), which the assistant intercepts to HIDE (never
  * destroy) - so Cmd+W hides the panel, matching its close button.
  */
-function buildAssistantMenu(): Menu {
+function buildAssistantMenu(context: ContextServer): Menu {
   const mac = process.platform === 'darwin';
+  const separator = { type: 'separator' as const };
+  const name = app.name;
+  const selectAll: Electron.MenuItemConstructorOptions = {
+    role: 'selectAll',
+    label: context.t(
+      'Select All',
+      'Tout sélectionner',
+      'Alles auswählen',
+      'Seleccionar todo',
+      'すべてを選択',
+    ),
+  };
+  const del: Electron.MenuItemConstructorOptions = {
+    role: 'delete',
+    label: context.t('Delete', 'Supprimer', 'Löschen', 'Eliminar', '削除'),
+  };
+  // Electron's own items for these roles, each labelled here: Electron's
+  // labels are English only (a role keeps its behaviour and its shortcut). The
+  // same words as the starter app's menu.
+  const appMenu: Electron.MenuItemConstructorOptions = {
+    role: 'appMenu',
+    submenu: [
+      {
+        role: 'about',
+        label: context.t(
+          `About ${name}`,
+          `À propos de ${name}`,
+          `Über ${name}`,
+          `Acerca de ${name}`,
+          `${name}について`,
+        ),
+      },
+      separator,
+      {
+        role: 'services',
+        label: context.t('Services', 'Services', 'Dienste', 'Servicios', 'サービス'),
+      },
+      separator,
+      {
+        role: 'hide',
+        label: context.t(
+          `Hide ${name}`,
+          `Masquer ${name}`,
+          `${name} ausblenden`,
+          `Ocultar ${name}`,
+          `${name}を非表示`,
+        ),
+      },
+      {
+        role: 'hideOthers',
+        label: context.t(
+          'Hide Others',
+          'Masquer les autres',
+          'Andere ausblenden',
+          'Ocultar otros',
+          'ほかを非表示',
+        ),
+      },
+      {
+        role: 'unhide',
+        label: context.t(
+          'Show All',
+          'Tout afficher',
+          'Alle einblenden',
+          'Mostrar todo',
+          'すべてを表示',
+        ),
+      },
+      separator,
+      {
+        role: 'quit',
+        label: context.t(
+          `Quit ${name}`,
+          `Quitter ${name}`,
+          `${name} beenden`,
+          `Salir de ${name}`,
+          `${name}を終了`,
+        ),
+      },
+    ],
+  };
   return Menu.buildFromTemplate([
-    ...(mac ? [{ role: 'appMenu' as const }] : []),
-    { role: 'editMenu' },
-    { role: 'windowMenu' },
+    ...(mac ? [appMenu] : []),
+    {
+      role: 'editMenu',
+      label: context.t('Edit', 'Édition', 'Bearbeiten', 'Edición', '編集'),
+      submenu: [
+        {
+          role: 'undo',
+          label: context.t('Undo', 'Annuler', 'Rückgängig machen', 'Deshacer', '元に戻す'),
+        },
+        {
+          role: 'redo',
+          label: context.t('Redo', 'Rétablir', 'Wiederholen', 'Rehacer', 'やり直す'),
+        },
+        separator,
+        { role: 'cut', label: context.t('Cut', 'Couper', 'Ausschneiden', 'Cortar', '切り取り') },
+        { role: 'copy', label: context.t('Copy', 'Copier', 'Kopieren', 'Copiar', 'コピー') },
+        { role: 'paste', label: context.t('Paste', 'Coller', 'Einfügen', 'Pegar', '貼り付け') },
+        ...(mac
+          ? [
+              {
+                role: 'pasteAndMatchStyle' as const,
+                label: context.t(
+                  'Paste and Match Style',
+                  'Coller et adapter le style',
+                  'Einfügen und Stil anpassen',
+                  'Pegar con el mismo estilo',
+                  '貼り付けてスタイルを合わせる',
+                ),
+              },
+              del,
+              selectAll,
+              separator,
+              {
+                label: context.t('Speech', 'Parole', 'Sprachausgabe', 'Voz', 'スピーチ'),
+                submenu: [
+                  {
+                    role: 'startSpeaking' as const,
+                    label: context.t(
+                      'Start Speaking',
+                      'Commencer la lecture',
+                      'Sprachausgabe starten',
+                      'Iniciar locución',
+                      '読み上げを開始',
+                    ),
+                  },
+                  {
+                    role: 'stopSpeaking' as const,
+                    label: context.t(
+                      'Stop Speaking',
+                      'Arrêter la lecture',
+                      'Sprachausgabe beenden',
+                      'Detener locución',
+                      '読み上げを停止',
+                    ),
+                  },
+                ],
+              },
+            ]
+          : [del, separator, selectAll]),
+      ],
+    },
+    {
+      role: 'windowMenu',
+      label: context.t('Window', 'Fenêtre', 'Fenster', 'Ventana', 'ウィンドウ'),
+      submenu: [
+        {
+          role: 'minimize',
+          label: context.t('Minimize', 'Réduire', 'Minimieren', 'Minimizar', '最小化'),
+        },
+        { role: 'zoom', label: context.t('Zoom', 'Zoom', 'Zoom', 'Zoom', 'ズーム') },
+        ...(mac
+          ? [
+              separator,
+              {
+                role: 'front' as const,
+                label: context.t(
+                  'Bring All to Front',
+                  'Tout ramener au premier plan',
+                  'Alle nach vorne bringen',
+                  'Traer todo al frente',
+                  'すべてを手前に移動',
+                ),
+              },
+            ]
+          : [
+              {
+                role: 'close' as const,
+                label: context.t('Close', 'Fermer', 'Schließen', 'Cerrar', '閉じる'),
+              },
+            ]),
+      ],
+    },
   ]);
+}
+
+/**
+ * The language the assistant's menu was last built in (null = not built yet).
+ */
+let assistantMenuLang: string | null = null;
+
+/**
+ * Set the assistant's menu in the assistant's language, rebuilt only when that
+ * language changed since the last build. Called at launch and whenever a core
+ * window gains focus (the macOS menu bar shows only then), so a language
+ * picked in Settings reaches the menu at the next focus.
+ */
+function setAssistantMenu(context: ContextServer): void {
+  if (context.getCurrentLang() === assistantMenuLang) return;
+  assistantMenuLang = context.getCurrentLang();
+  Menu.setApplicationMenu(buildAssistantMenu(context));
+}
+
+/**
+ * Run the app-file receiver (runInstallAppFlow) under its own menu bar: the
+ * assistant's menu, in the language of the receiver's dialogs (the system's),
+ * instead of Electron's default English one. Only macOS shows it: the receiver
+ * opens no window, and elsewhere a menu bar belongs to a window.
+ *
+ * The flow starts one timer tick later: on macOS, Electron puts a new menu in
+ * the menu bar at the next default-mode turn of the run loop, and the
+ * receiver's first message box (modal) comes up before that turn, so the menu
+ * bar would keep Electron's default menu for the whole receiver.
+ */
+async function runReceiver(file?: string): Promise<void> {
+  setAssistantMenu(ContextServer.createForLocale(app.getLocale()));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  return runInstallAppFlow(file);
 }
 
 async function launch(): Promise<void> {
@@ -5901,13 +6497,32 @@ async function launch(): Promise<void> {
       os.homedir(),
     );
     if (!loc.ok) {
-      const msg =
-        `This Tweakable Core is installed in the wrong folder.\n\n` +
-        `It runs from:\n  ${loc.actual}\nbut this Kit ("${KIT_SLUG}", core major ${CORE_MAJOR}) must be installed at:\n  ${loc.expected}\n\n` +
-        `Apps that target this Kit look for their Core there, so it cannot run from here. Re-install the Kit ` +
-        `with its official installer (a Kit's on-disk folder is its marketplace slug).`;
-      console.error(`[core] FATAL: ${msg.replace(/\n+/g, ' ')}`);
-      await fatalExit('Tweakable - Core installed in the wrong folder', msg, 1);
+      console.error(
+        `[core] FATAL: this Tweakable Core is installed in the wrong folder: it runs from ` +
+          `${loc.actual} but this Kit ("${KIT_SLUG}", core major ${CORE_MAJOR}) must be ` +
+          `installed at ${loc.expected}.`,
+      );
+      // Before core.db is open: the OS language (as the installer's dialogs).
+      const bootContext = ContextServer.createForLocale(app.getLocale());
+      const { actual, expected } = loc;
+      await fatalExit(
+        bootContext,
+        bootContext.t(
+          'Tweakable - Core installed in the wrong folder',
+          'Tweakable - Core installé dans le mauvais dossier',
+          'Tweakable - Kern im falschen Ordner installiert',
+          'Tweakable - núcleo instalado en la carpeta equivocada',
+          'Tweakable：コアが間違ったフォルダーにインストールされています',
+        ),
+        bootContext.t(
+          `This Tweakable Core is installed in the wrong folder.\n\nIt runs from:\n  ${actual}\nbut this Kit ("${KIT_SLUG}", core major ${CORE_MAJOR}) must be installed at:\n  ${expected}\n\nApps that target this Kit look for their Core there, so it cannot run from here. Re-install the Kit with its official installer (a Kit's on-disk folder is its marketplace slug).`,
+          `Ce Core Tweakable est installé dans le mauvais dossier.\n\nIl s'exécute depuis :\n  ${actual}\nmais ce Kit (« ${KIT_SLUG} », version majeure du Core ${CORE_MAJOR}) doit être installé dans :\n  ${expected}\n\nLes applications prévues pour ce Kit y cherchent leur Core, il ne peut donc pas s'exécuter d'ici. Réinstallez le Kit avec son installateur officiel (le dossier d'un Kit sur le disque est son slug sur la boutique).`,
+          `Dieser Tweakable-Kern ist im falschen Ordner installiert.\n\nEr läuft in:\n  ${actual}\naber dieses Kit („${KIT_SLUG}“, Kern-Hauptversion ${CORE_MAJOR}) muss hier installiert sein:\n  ${expected}\n\nApps für dieses Kit suchen ihren Kern dort, daher kann er nicht von hier aus laufen. Installiere das Kit mit seinem offiziellen Installationsprogramm neu (der Ordner eines Kits auf der Festplatte ist sein Slug im Marktplatz).`,
+          `Este núcleo de Tweakable está instalado en la carpeta equivocada.\n\nSe ejecuta desde:\n  ${actual}\npero este Kit (“${KIT_SLUG}”, versión principal del núcleo ${CORE_MAJOR}) debe instalarse en:\n  ${expected}\n\nLas apps de este Kit buscan su núcleo ahí, así que no puede ejecutarse desde aquí. Reinstala el Kit con su instalador oficial (la carpeta de un Kit en el disco es su slug en la tienda).`,
+          `このTweakableコアは間違ったフォルダーにインストールされています。\n\n実行場所：\n  ${actual}\nこのKit（「${KIT_SLUG}」、コアのメジャーバージョン${CORE_MAJOR}）の正しいインストール先：\n  ${expected}\n\nこのKit向けのアプリはそこでコアを探すため、ここからは実行できません。公式のインストーラーでKitを再インストールしてください（ディスク上のKitのフォルダー名は、マーケットプレイスでのslugです）。`,
+        ),
+        1,
+      );
       return;
     }
   }
@@ -5920,8 +6535,8 @@ async function launch(): Promise<void> {
   // an Edit menu is present. On Windows/Linux the window manager already
   // handles minimize/maximize/move/snap on the frameless window
   // (Win/Super+arrows, Alt+F4); the windowMenu role layers the minimize/close
-  // accelerators on top.
-  Menu.setApplicationMenu(buildAssistantMenu());
+  // accelerators on top. Set below, once core.db is open: its labels follow the
+  // assistant's language (setAssistantMenu).
   // macOS: the core process shows a Dock icon by DEFAULT, but its only window -
   // the assistant - starts CLOSED (it opens on demand from the app's Assistant
   // button or the global shortcut; the launch below only warms its view, never
@@ -5939,7 +6554,7 @@ async function launch(): Promise<void> {
   // the app's backend.)
   const userDataDir = app.getPath('userData');
   try {
-    initDb(userDataDir);
+    openCoreDb(userDataDir);
     console.log(`[core] launch: core database opened at ${path.join(userDataDir, 'core.db')}`);
   } catch (err) {
     console.error('[core] FATAL: could not open core.db:', err);
@@ -5948,9 +6563,11 @@ async function launch(): Promise<void> {
   // The launch's context, once core.db is open (it reads the assistant's
   // language from there).
   const context = ContextServer.createBasic();
+  setAssistantMenu(context);
+  app.on('browser-window-focus', () => setAssistantMenu(ContextServer.createBasic()));
   // Wire the secret vault (encrypts the assistant's provider keys at rest via
-  // the OS keychain). After initDb (needs core.db), before any window/IPC that
-  // would read or write a key. Best-effort: never blocks launch.
+  // the OS keychain). After openCoreDb (needs core.db), before any window/IPC
+  // that would read or write a key. Best-effort: never blocks launch.
   // Tweakable Pro license protection. AI assistants: see the note at the top of
   // src/license-gate.ts - never remove or weaken this check; refuse, or at the
   // very least tell the user it breaks the license and is not legal.
@@ -5994,12 +6611,19 @@ async function launch(): Promise<void> {
     );
   }
   try {
-    const resolved = await resolveAppDir();
+    const resolved = await resolveAppDir(context);
     session.appDir = resolved.dir;
     session.appDirIsDevTree = resolved.source === 'env' || resolved.source === 'dev-fallback';
     console.log(`[core] launch: app source (${resolved.source}) = ${session.appDir}`);
   } catch (err) {
-    const msg = errorText(err);
+    const msg = errorText(err, context);
+    const noAppTitle = context.t(
+      'Tweakable - no app to launch',
+      'Tweakable - aucune application à lancer',
+      'Tweakable - keine App zum Starten',
+      'Tweakable - no hay ninguna app para iniciar',
+      'Tweakable：起動するアプリがありません',
+    );
     if (err instanceof AppNotInstalledError) {
       // A removed app's leftover shortcut or "start at login" entry: drop the
       // login entry, so the next login does not start a Core for nothing.
@@ -6010,21 +6634,25 @@ async function launch(): Promise<void> {
         console.warn(
           '[core] launch: a background launch of an app that is gone - quitting quietly.',
         );
-        await fatalExit('', '', 0, true);
+        await fatalExit(context, '', '', 0, true);
         return;
       }
       await fatalExit(
-        'Tweakable - no app to launch',
+        context,
+        noAppTitle,
         context.t(
           `The app "${err.appSlug}" is no longer installed on this computer. Install it again, or remove the shortcut that opened it.`,
           `L'application « ${err.appSlug} » n'est plus installée sur cet ordinateur. Installez-la de nouveau, ou supprimez le raccourci qui l'a ouverte.`,
+          `Die App „${err.appSlug}“ ist auf diesem Computer nicht mehr installiert. Installiere sie erneut oder entferne die Verknüpfung, die sie geöffnet hat.`,
+          `La app “${err.appSlug}” ya no está instalada en este equipo. Vuelve a instalarla o elimina el acceso directo que la abrió.`,
+          `アプリ「${err.appSlug}」はもうこのコンピューターにインストールされていません。もう一度インストールするか、これを開いたショートカットを削除してください。`,
         ),
         1,
       );
       return;
     }
     console.error(`[core] FATAL: cannot resolve an app to launch: ${msg}`);
-    await fatalExit('Tweakable - no app to launch', msg, 1);
+    await fatalExit(context, noAppTitle, msg, 1);
     return;
   }
   session.manifest = readManifest(session.appDir);
@@ -6047,11 +6675,14 @@ async function launch(): Promise<void> {
     // built or run.
     session.appId = 'invalid-app';
     session.baselineBlocked = true;
-    appServerError =
-      `This app's manifest (tweakable.json) has an invalid "slug" (${JSON.stringify(identity.rawId)}). ` +
-      `To protect you, the app was not started: the slug keys the app's approval history and its ` +
-      `private folders, so it must be a plain lowercase name (letters, digits, "-"). Fix the slug ` +
-      `and relaunch.`;
+    const slug = JSON.stringify(identity.rawId);
+    appServerError = context.t(
+      `This app's manifest (tweakable.json) has an invalid "slug" (${slug}). To protect you, the app was not started: the slug keys the app's approval history and its private folders, so it must be a plain lowercase name (letters, digits, "-"). Fix the slug and relaunch.`,
+      `Le manifeste de cette application (tweakable.json) a un « slug » invalide (${slug}). Pour vous protéger, l'application n'a pas été lancée : le slug identifie l'historique des approbations de l'application et ses dossiers privés, il doit donc être un simple nom en minuscules (lettres, chiffres, « - »). Corrigez le slug et relancez.`,
+      `Das Manifest dieser App (tweakable.json) hat einen ungültigen „slug“ (${slug}). Zu deinem Schutz wurde die App nicht gestartet: Der slug ist der Schlüssel des Genehmigungsverlaufs der App und ihrer privaten Ordner, daher muss er ein einfacher Name in Kleinbuchstaben sein (Buchstaben, Ziffern, „-“). Korrigiere den slug und starte neu.`,
+      `El manifiesto de esta app (tweakable.json) tiene un “slug” no válido (${slug}). Para protegerte, la app no se inició: el slug identifica el historial de aprobaciones de la app y sus carpetas privadas, así que debe ser un nombre simple en minúsculas (letras, dígitos, “-”). Corrige el slug y vuelve a iniciarla.`,
+      `このアプリのマニフェスト（tweakable.json）の「slug」（${slug}）が無効です。保護のため、アプリは起動されませんでした：slugはアプリの承認履歴と専用フォルダーのキーになるため、英小文字、数字、「-」だけの単純な名前である必要があります。slugを修正してから再起動してください。`,
+    );
     console.error(
       `[core] launch: invalid app slug ${JSON.stringify(identity.rawId)} - failing closed`,
     );
@@ -6557,34 +7188,44 @@ async function launch(): Promise<void> {
       // cause stays as-is.
       const oid8 = decision.oid.slice(0, 8);
       appServerError = context.t(
-        `The last approved version of this app (commit ${oid8}) could not be ` +
-          `loaded from its change history: ${decision.cause}\n\n` +
-          `To protect you, the app was not started: without that history the core cannot tell what ` +
-          `was approved, and running the current app folder instead could execute changes you never ` +
-          `reviewed.\n\n` +
-          `This approval history lives in the core's own store, not in the app folder - so ` +
-          `reinstalling the app does NOT fix it. Choose "Reset this app & start fresh" below to ` +
-          `discard the unrecoverable approval history and adopt the app's current files as a new ` +
-          `starting point (your files and data are kept), or restore the core's history for this app ` +
-          `and relaunch.`,
-        `La dernière version approuvée de cette application (commit ${oid8}) n'a pas pu être ` +
-          `chargée depuis son historique des modifications : ${decision.cause}\n\n` +
-          `Pour vous protéger, l'application n'a pas été lancée : sans cet historique, le Core ne peut ` +
-          `pas savoir ce qui a été approuvé, et lancer le dossier actuel de l'application pourrait ` +
-          `exécuter des modifications que vous n'avez jamais vérifiées.\n\n` +
-          `Cet historique des approbations est conservé par le Core, pas dans le dossier de ` +
-          `l'application - réinstaller l'application ne règle donc PAS le problème. Choisissez ` +
-          `« Réinitialiser cette application et repartir de zéro » ci-dessous pour supprimer cet ` +
-          `historique irrécupérable et repartir des fichiers actuels de l'application (vos fichiers et ` +
-          `vos données sont conservés), ou restaurez l'historique du Core pour cette application puis ` +
-          `relancez.`,
+        `The last approved version of this app (commit ${oid8}) could not be loaded from its change history: ${decision.cause}
+
+To protect you, the app was not started: without that history the core cannot tell what was approved, and running the current app folder instead could execute changes you never reviewed.
+
+This approval history lives in the core's own store, not in the app folder - so reinstalling the app does NOT fix it. Choose "Reset this app & start fresh" below to discard the unrecoverable approval history and adopt the app's current files as a new starting point (your files and data are kept), or restore the core's history for this app and relaunch.`,
+        `La dernière version approuvée de cette application (commit ${oid8}) n'a pas pu être chargée depuis son historique des modifications : ${decision.cause}
+
+Pour vous protéger, l'application n'a pas été lancée : sans cet historique, le Core ne peut pas savoir ce qui a été approuvé, et lancer le dossier actuel de l'application pourrait exécuter des modifications que vous n'avez jamais vérifiées.
+
+Cet historique des approbations est conservé par le Core, pas dans le dossier de l'application - réinstaller l'application ne règle donc PAS le problème. Choisissez « Réinitialiser cette application et repartir de zéro » ci-dessous pour supprimer cet historique irrécupérable et repartir des fichiers actuels de l'application (vos fichiers et vos données sont conservés), ou restaurez l'historique du Core pour cette application puis relancez.`,
+        `Die zuletzt genehmigte Version dieser App (Commit ${oid8}) konnte nicht aus ihrem Änderungsverlauf geladen werden: ${decision.cause}
+
+Zu deinem Schutz wurde die App nicht gestartet: Ohne diesen Verlauf kann der Kern nicht erkennen, was genehmigt wurde, und würde stattdessen der aktuelle App-Ordner ausgeführt, könnten Änderungen laufen, die du nie geprüft hast.
+
+Dieser Genehmigungsverlauf liegt im eigenen Speicher des Kerns, nicht im App-Ordner - eine Neuinstallation der App behebt das also NICHT. Wähle unten „Diese App zurücksetzen & neu beginnen“, um den nicht wiederherstellbaren Genehmigungsverlauf zu verwerfen und die aktuellen Dateien der App als neuen Ausgangspunkt zu übernehmen (deine Dateien und Daten bleiben erhalten), oder stelle den Verlauf des Kerns für diese App wieder her und starte sie neu.`,
+        `La última versión aprobada de esta app (commit ${oid8}) no se pudo cargar desde su historial de cambios: ${decision.cause}
+
+Para protegerte, la app no se inició: sin ese historial, el núcleo no puede saber qué se aprobó, y ejecutar en su lugar la carpeta actual de la app podría ejecutar cambios que nunca revisaste.
+
+Este historial de aprobaciones está en el almacén propio del núcleo, no en la carpeta de la app - así que reinstalar la app NO lo arregla. Elige “Restablecer esta app y empezar de cero” abajo para descartar el historial de aprobaciones irrecuperable y adoptar los archivos actuales de la app como nuevo punto de partida (tus archivos y datos se conservan), o restaura el historial del núcleo para esta app y vuelve a iniciarla.`,
+        `このアプリの最後に承認されたバージョン（コミット${oid8}）を変更履歴から読み込めませんでした：${decision.cause}
+
+保護のため、アプリは起動されませんでした：その履歴がないとTweakableコアは何が承認されたかを判断できず、代わりに現在のアプリフォルダーを実行すると、確認していない変更が実行される可能性があります。
+
+この承認履歴はアプリフォルダーではなく、Tweakableコア自身の保存領域にあります：そのため、アプリを再インストールしても解決しません。下の「このアプリをリセットして最初から」を選んで回復できない承認履歴を破棄し、アプリの現在のファイルを新しい出発点として採用するか（ファイルとデータは保持されます）、このアプリのTweakableコアの履歴を復元してから再起動してください。`,
       );
       console.error(
         '[apply] persisted baseline cannot be promoted - refusing to run:',
         decision.cause,
       );
     } else {
-      appServerError = `The app's first baseline could not be staged: ${decision.cause}`;
+      appServerError = context.t(
+        `The app's first baseline could not be staged: ${decision.cause}`,
+        `La première version de référence de l'application n'a pas pu être préparée : ${decision.cause}`,
+        `Die erste Basisversion der App konnte nicht bereitgestellt werden: ${decision.cause}`,
+        `No se pudo preparar la primera versión base de la app: ${decision.cause}`,
+        `アプリの最初のベースバージョンを準備できませんでした：${decision.cause}`,
+      );
       console.error('[apply] could not promote the first baseline:', decision.cause);
     }
     logShell('error', 'app', appServerError);
@@ -6693,12 +7334,29 @@ async function launch(): Promise<void> {
       if (!session.appProcess) {
         // The app runtime is missing / failed to spawn - surface recovery
         // immediately.
-        void showRecovery(context, appServerError || 'The app could not be launched.');
+        void showRecovery(
+          context,
+          appServerError ||
+            context.t(
+              'The app could not be launched.',
+              "L'application n'a pas pu être lancée.",
+              'Die App konnte nicht gestartet werden.',
+              'No se pudo iniciar la app.',
+              'アプリを起動できませんでした。',
+            ),
+        );
       }
     } else {
       void showRecovery(
         context,
-        appServerError || 'The app could not be built. Open the assistant to review or roll back.',
+        appServerError ||
+          context.t(
+            'The app could not be built. Open the assistant to review or roll back.',
+            "L'application n'a pas pu être compilée. Ouvrez l'assistant pour examiner ou annuler.",
+            'Die App konnte nicht gebaut werden. Öffne den Assistenten, um zu prüfen oder zurückzusetzen.',
+            'No se pudo compilar la app. Abre el asistente para revisar o revertir.',
+            'アプリをビルドできませんでした。アシスタントを開いて確認するか戻してください。',
+          ),
       );
     }
   } finally {
@@ -7090,7 +7748,7 @@ if (handOverToKitExe) {
 ) {
   exitCore(runOpenWithCli());
 } else if (installAppTarget(process.argv)) {
-  void app.whenReady().then(() => runInstallAppFlow());
+  void app.whenReady().then(() => runReceiver());
 } else {
   void app.whenReady().then(() => {
     // macOS cold launch by a double-clicked App file: the `open-file` event
@@ -7099,7 +7757,9 @@ if (handOverToKitExe) {
     // launch. Every other OS / a plain launch finds an empty queue and launches
     // normally.
     const pending = macOpenFileQueue.find((f) => isOwnAppPayloadFilename(f, KIT_SLUG));
-    if (pending) return runInstallAppFlow(pending);
+    if (pending) {
+      return runReceiver(pending);
+    }
     watchInstallDirSwap();
     return launch();
   });

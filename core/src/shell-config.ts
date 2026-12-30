@@ -34,6 +34,7 @@ import type { StartAtLoginRecord } from './start-at-login';
 import type { TechLevel } from './tech-level';
 import type { ClaudePermissionMode } from './claude-code';
 import type { AiBilling } from './model-factory';
+import type { Lang } from './i18n';
 
 /**
  * A clone's user-owned metadata. The on-disk `<slug>` (the `user-apps/<slug>/`
@@ -298,10 +299,10 @@ export interface ShellConfig {
   assistantTheme?: 'system' | 'light' | 'dark';
   /**
    * Interface language: drives the assistant panel + its settings, applied
-   * locally by the assistant renderer ('en' | 'fr', default 'en'). The app
-   * keeps its own language.
+   * locally by the assistant renderer (an offered Lang, i18n.ts; default 'en').
+   * The app keeps its own language.
    */
-  assistantLang?: 'en' | 'fr';
+  assistantLang?: Lang;
   /**
    * The assistant's floating window placement (normal bounds + maximized).
    */

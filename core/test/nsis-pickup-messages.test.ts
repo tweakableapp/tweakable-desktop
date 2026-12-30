@@ -2,8 +2,9 @@
 // Copyright (c) Tweakable - https://tweakable.app/license
 //==============================================================================
 // Unit tests: the Windows Kit installer's messages about an app beside it come
-// in English and French, one LangString per language, with the two versions
-// left for NSIS to fill in, and the template shows them through their ids.
+// in English, French and German, one LangString per language, with the two
+// versions left for NSIS to fill in, and the template shows them through their
+// ids.
 //==============================================================================
 
 import assert from 'node:assert/strict';
@@ -22,19 +23,22 @@ const TEMPLATE = fs.readFileSync(
   'utf8',
 );
 
-test('pickupMessageLangStrings: French for French, English for the others, versions for NSIS', () => {
+test('pickupMessageLangStrings: our 5 languages, English for the others, versions for NSIS', () => {
   const lines = pickupMessageLangStrings({
-    langs: ['en_US', 'fr_FR', 'de_DE'],
-    lcid: { en_US: 1033, fr_FR: 1036, de_DE: 1031 },
+    langs: ['en_US', 'fr_FR', 'de_DE', 'es_ES', 'ja_JP', 'it_IT'],
+    lcid: { en_US: 1033, fr_FR: 1036, de_DE: 1031, es_ES: 1034, ja_JP: 1041, it_IT: 1040 },
     kitName: 'My "Kit" $1',
   });
   const ids = Object.keys(PICKUP_MESSAGES);
-  assert.equal(lines.length, ids.length * 3);
+  assert.equal(lines.length, ids.length * 6);
   const newer = (lcid: number) =>
     lines.find((l: string) => l.startsWith(`LangString tweakableKitNewer ${lcid} `)) ?? '';
   assert.match(newer(1036), /est déjà installé/);
-  assert.match(newer(1031), /is already installed/);
-  assert.equal(newer(1031), newer(1033).replace(' 1033 ', ' 1031 '));
+  assert.match(newer(1031), /ist auf diesem Computer bereits installiert/);
+  assert.match(newer(1031), /\(\$\{VERSION\}\)/);
+  assert.match(newer(1034), /ya está instalado/);
+  assert.match(newer(1041), /既にインストールされています/);
+  assert.equal(newer(1040), newer(1033).replace(' 1033 ', ' 1040 '));
   // The name is text (quotes escaped, `$` doubled); the versions are NSIS's.
   assert.match(newer(1033), /^LangString tweakableKitNewer 1033 "My \$\\"Kit\$\\" \$\$1 \$R0 /);
   assert.match(newer(1033), /\(\$\{VERSION\}\)/);

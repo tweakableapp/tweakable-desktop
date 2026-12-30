@@ -23,12 +23,17 @@ import {
   closedToContainers,
   parseChatRequest,
   requestToolNames,
+  flagsUnknown,
+  judgeCheck,
   runCheckLaunch,
   stringsIn,
   winItemsClosedToContainers,
 } from '../src/agent-check.ts';
 import { WIN_FORWARDER_FAILURE } from '../src/claude-code.ts';
+import { translator } from '../src/i18n.ts';
 import { removeDir } from './helpers.ts';
+
+const en = translator('en');
 
 test('runCheckLaunch: one run, cleaned up; a lost forwarder is launched again, three times at most', async () => {
   const cwd = os.tmpdir();
@@ -43,6 +48,7 @@ test('runCheckLaunch: one run, cleaned up; a lost forwarder is launched again, t
     }),
     cwd,
     timeoutMs: 20_000,
+    tr: en,
     prepare: (cmd) => ({ ...cmd, env: { ...cmd.env, DBG_MARK: 'prepared' } }),
   });
   assert.deepEqual(once, { code: 3, output: 'prepared\n' });
@@ -52,6 +58,7 @@ test('runCheckLaunch: one run, cleaned up; a lost forwarder is launched again, t
     launch: () => (launches++, node('process.exit(8)')),
     cwd,
     timeoutMs: 20_000,
+    tr: en,
   });
   assert.equal(plain.code, 8);
   assert.equal(launches, 1);
@@ -64,6 +71,7 @@ test('runCheckLaunch: one run, cleaned up; a lost forwarder is launched again, t
     }),
     cwd,
     timeoutMs: 20_000,
+    tr: en,
   });
   assert.deepEqual(second, { code: 0, output: 'up\n' });
   assert.deepEqual([launches, cleanups], [2, 2]);
@@ -72,6 +80,7 @@ test('runCheckLaunch: one run, cleaned up; a lost forwarder is launched again, t
     launch: () => (launches++, node(lost)),
     cwd,
     timeoutMs: 20_000,
+    tr: en,
   });
   assert.equal(never.code, 8);
   assert.equal(launches, 3);
@@ -81,6 +90,7 @@ test('runCheckLaunch: one run, cleaned up; a lost forwarder is launched again, t
     },
     cwd,
     timeoutMs: 20_000,
+    tr: en,
   });
   const why = 'could not prepare the sandbox: Error: no helper';
   assert.deepEqual(none, { code: null, output: why, error: why });
@@ -277,4 +287,25 @@ test('answerChatCompletion: streamed when asked, the usage on the last choice or
   assert.deepEqual(chunks[2].choices, []);
   assert.deepEqual(chunks[2].usage, USAGE);
   for (const c of chunks) assert.equal(c.id, 's2');
+});
+
+test('a failure text follows the language of its run (German, Japanese)', () => {
+  const run = {
+    code: 2,
+    output: 'boom',
+    bodies: [],
+    events: [],
+    prompts: [],
+    instructionsMarker: 'x',
+    instructionsVia: '--rules',
+    contextMarker: 'y',
+  };
+  assert.deepEqual(judgeCheck(run, translator('de')), {
+    ok: false,
+    detail: 'wurde mit Code 2 beendet: boom',
+  });
+  assert.equal(
+    flagsUnknown(translator('ja'), ['--a', '--b']),
+    'このバージョンが認識しないフラグ：--a、--b',
+  );
 });

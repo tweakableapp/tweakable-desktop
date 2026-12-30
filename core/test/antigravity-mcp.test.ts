@@ -395,7 +395,9 @@ test(
       );
       const missing = await s.run({ command: 'Get-Item C:\\no-such-thing-tw' });
       assert.equal(missing.isError, true);
-      assert.match(missing.text, /Cannot find path[\s\S]*\[exit code 1\]$/);
+      // PowerShell's error id, the same in every display language (its text
+      // follows the language: "Cannot find path", "Der Pfad ... kann nicht").
+      assert.match(missing.text, /PathNotFound[\s\S]*\[exit code 1\]$/);
       assert.match((await s.run({ command: '"unclosed' })).text, /\[exit code 1\]$/);
       assert.match((await s.run({ command: 'throw "boom"' })).text, /boom[\s\S]*\[exit code 1\]$/);
 

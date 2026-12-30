@@ -44,6 +44,7 @@ import {
 } from '../src/data-request-flow.ts';
 import type { DataChangePending, DataRequestsState } from '../src/shell-bridge.ts';
 import { plainProgram } from './helpers.ts';
+import { translator } from '../src/i18n.ts';
 
 function tmpDir(t: { after: (fn: () => void) => void }): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tw-data-change-'));
@@ -484,11 +485,39 @@ test('runner: a request cannot name the copy it is compared with, nor the notes 
   assert.ok(kept.equals(fs.readFileSync(beforePath)));
 });
 
+test('runner: a blob and an error in the job language', async (t) => {
+  const { dbPath } = appWithData(t);
+  const before = path.join(tmpDir(t), 'before.db');
+  await snapshot(dbPath, before);
+  const outcome = runChangeJob({
+    dbPath,
+    beforePath: before,
+    statements: ['UPDATE notes SET picture = zeroblob(3) WHERE id = 2'],
+    lang: 'ja',
+  });
+  const notes = (outcome as Extract<ChangeOutcome, { ok: true }>).tables.find(
+    (e) => e.table === 'notes',
+  )!;
+  assert.equal(notes.samples[0].after![3], '（バイナリ、3バイト）');
+  const before2 = path.join(tmpDir(t), 'before2.db');
+  await snapshot(dbPath, before2);
+  const refused = runChangeJob({
+    dbPath,
+    beforePath: before2,
+    statements: ['CREATE TABLE extra (id INTEGER)'],
+    lang: 'fr',
+  });
+  assert.equal(
+    (refused as { error: string }).error,
+    "la demande a modifié la structure des données de l'application",
+  );
+});
+
 test('runner: a function the app defines itself fails with words that say so', async (t) => {
   const { dbPath } = appWithData(t);
   const outcome = await change(t, dbPath, ['UPDATE notes SET body = lower_unicode(body)']);
   assert.equal(outcome.ok, false);
-  const text = failureText(outcome as Extract<ChangeOutcome, { ok: false }>);
+  const text = failureText(translator('en'), outcome as Extract<ChangeOutcome, { ok: false }>);
   assert.match(text, /^statement 1 failed: no such function: lower_unicode/);
   assert.match(text, /an SQL function the app defines on its own connection/);
 });
@@ -642,6 +671,11 @@ test('run then undo: the data saved first, then put back byte for byte', async (
   await assert.rejects(
     undoChange({ dbPath, storeDir, snapshot, now: new Date(now + 7000) }),
     /nothing to undo/,
+  );
+  // In the user's language.
+  await assert.rejects(
+    undoChange({ dbPath, storeDir, snapshot, now: new Date(now + 8000), lang: 'es' }),
+    /no hay nada que deshacer/,
   );
 });
 

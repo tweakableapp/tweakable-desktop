@@ -219,7 +219,11 @@ export function closeToast(id?: number): void {
 const SAVED_TOAST_MS = 6000;
 
 export function flashSaved(context: Context, text?: string): void {
-  showToast('ok', text || context.t('Saved', 'Enregistré'), SAVED_TOAST_MS);
+  showToast(
+    'ok',
+    text || context.t('Saved', 'Enregistré', 'Gespeichert', 'Guardado', '保存しました'),
+    SAVED_TOAST_MS,
+  );
 }
 
 /**

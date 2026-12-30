@@ -23,11 +23,18 @@ export const QUICK_START_PATH = '/kits/tweakable-desktop/quick-start';
 export const DOCS_PATH = '/kits/tweakable-desktop';
 
 /**
- * The full address of a website page, in the app's language (the French pages
- * live under /fr).
+ * The languages the website has pages in: English at its root, each other one
+ * under its `/<lang>` prefix.
+ */
+const SITE_LANGS = ['en', 'fr', 'de', 'es', 'ja'];
+
+/**
+ * The full address of a website page, in the app's language (a language the
+ * website does not have opens the English pages).
  */
 export function tweakableSiteUrl(path: string, lang: string): string {
-  return `${TWEAKABLE_URL}${lang === 'fr' ? '/fr' : ''}${path}`;
+  const prefix = lang !== 'en' && SITE_LANGS.includes(lang) ? `/${lang}` : '';
+  return `${TWEAKABLE_URL}${prefix}${path}`;
 }
 
 /**

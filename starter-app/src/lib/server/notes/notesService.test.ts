@@ -48,7 +48,7 @@ afterAll(() => {
 describe('notesService', () => {
   // Every db function takes a ContextServer FIRST (the "pass context first"
   // pattern). The context also carries the language, so service errors localize
-  // through context.t(en, fr).
+  // through context.t(en, fr, de, es, ja).
   const context = ContextServer.createBasic('en');
 
   // Start each test from an empty table so the tests do not depend on one

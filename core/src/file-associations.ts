@@ -31,6 +31,8 @@
 // so it unit-tests under node --test.
 //==============================================================================
 
+import { LANGS, translate } from './i18n';
+
 /**
  * At most this many extensions are registered per app (a real app opens a
  * handful).
@@ -207,6 +209,26 @@ export function linuxMimeTypesFor(
 }
 
 /**
+ * The file type's name (`.mine file`) as `<comment>` lines: the English one,
+ * then one `xml:lang` line per other language - the file manager shows the
+ * one of its locale, so no runtime language is needed.
+ */
+function mimeComments(ext: string): string {
+  return LANGS.map((l) => {
+    const text = translate(
+      l.code,
+      `.${ext} file`,
+      `Fichier .${ext}`,
+      `.${ext}-Datei`,
+      `Archivo .${ext}`,
+      `.${ext}ファイル`,
+    );
+    const lang = l.code === 'en' ? '' : ` xml:lang="${l.code}"`;
+    return `    <comment${lang}>${text}</comment>\n`;
+  }).join('');
+}
+
+/**
  * The shared-mime-info package (`<dataHome>/mime/packages/<name>.xml`) defining
  * our MIME type for each unknown extension in `custom`, or null when there is
  * none (= remove the package). The glob's low weight lets a real definition the
@@ -217,7 +239,7 @@ export function buildLinuxMimePackage(custom: readonly string[]): string | null 
   const types = custom.map(
     (ext) =>
       `  <mime-type type="${customMimeType(ext)}">\n` +
-      `    <comment>.${ext} file</comment>\n` +
+      mimeComments(ext) +
       `    <glob pattern="*.${ext}" weight="10"/>\n` +
       '  </mime-type>',
   );

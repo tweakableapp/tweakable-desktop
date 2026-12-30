@@ -18,6 +18,7 @@ import BetterSqlite3 from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { ContextServer } from './context-server';
+import type { ShellConfig } from './shell-config';
 
 let db: BetterSqlite3.Database | null = null;
 
@@ -73,9 +74,11 @@ const MIGRATIONS: { id: number; name: string; sql: string }[] = [
 /**
  * Open (or create) core.db, run pending migrations and seed the single config
  * row. Called once at launch, before any config read; a no-op when already
- * open.
+ * open. `firstConfig` is what the config row starts with when this call creates
+ * it - a brand-new core.db (first-config.ts openCoreDb: the assistant in the
+ * system's language); an existing row is never touched.
  */
-export function initDb(userDataDir: string): void {
+export function initDb(userDataDir: string, firstConfig: ShellConfig = {}): void {
   if (db) return;
   // The command-line modes (e.g. --reset-app) run before Electron's whenReady()
   // creates userData, so on a first-ever install the directory may not exist
@@ -89,7 +92,9 @@ export function initDb(userDataDir: string): void {
   // the connection is idle.
   db.pragma('foreign_keys = ON');
   runMigrations(db);
-  db.prepare('INSERT OR IGNORE INTO core_config (id, data) VALUES (1, ?)').run('{}');
+  db.prepare('INSERT OR IGNORE INTO core_config (id, data) VALUES (1, ?)').run(
+    JSON.stringify(firstConfig),
+  );
 }
 
 /**

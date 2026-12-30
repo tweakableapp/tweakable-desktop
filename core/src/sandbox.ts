@@ -40,6 +40,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn, spawnSync, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import type { ContainmentScope } from './containment';
+import type { Translate } from './i18n';
 
 export interface OsMechanism {
   id: 'landlock' | 'sandbox-exec' | 'appcontainer' | 'none';
@@ -1365,20 +1366,36 @@ export function winRunViaPowerShell(
 }
 
 /**
+ * "the AppContainer helper is missing" (a grant's failure detail, shown by
+ * the Claude Code terminal's admin card and a terminal start).
+ */
+function winHelperMissing(tr: Translate): string {
+  return tr.t(
+    'the AppContainer helper is missing',
+    'le programme d’aide AppContainer est introuvable',
+    'das AppContainer-Hilfsprogramm fehlt',
+    'falta el programa auxiliar de AppContainer',
+    'AppContainerのヘルパーが見つかりません',
+  );
+}
+
+/**
  * The one-time ELEVATED part of winGrantAncestors: for the folders it reported
  * under needsAdmin (C:\Users), re-run the helper's --grant-ancestors as
  * administrator - one UAC prompt per folder of `dirs` that lies below one of
- * them (normally just one). 'cancelled' = the user declined.
+ * them (normally just one). 'cancelled' = the user declined. A failure's
+ * detail is worded by `tr` when it is ours (the helper's own text as it is).
  */
 export async function winGrantAncestorsElevated(
   installDir: string,
   dirs: string[],
   needsAdmin: string[],
   capName: string,
+  tr: Translate,
 ): Promise<{ status: 'ok' | 'cancelled' | 'failed'; detail: string }> {
   const helper = winHelperPath(installDir);
   if (process.platform !== 'win32' || !helper || !fs.existsSync(helper)) {
-    return { status: 'failed', detail: 'the AppContainer helper is missing' };
+    return { status: 'failed', detail: winHelperMissing(tr) };
   }
   const below = (dir: string, folder: string) =>
     dir.toLowerCase().startsWith(folder.toLowerCase().replace(/\\+$/, '') + '\\');
@@ -1394,7 +1411,19 @@ export async function winGrantAncestorsElevated(
     const r = await winRunViaPowerShell(helper, winAncestorsArgs(dir, capName), true);
     if (r.code === 1223) return { status: 'cancelled', detail: '' };
     if (r.code !== 0) {
-      return { status: 'failed', detail: r.stderr || `the grant ended with code ${r.code}` };
+      const code = r.code;
+      return {
+        status: 'failed',
+        detail:
+          r.stderr ||
+          tr.t(
+            `the grant ended with code ${code}`,
+            `l’attribution de l’autorisation s’est terminée avec le code ${code}`,
+            `die Berechtigungsvergabe wurde mit Code ${code} beendet`,
+            `la concesión del permiso terminó con el código ${code}`,
+            `権限の付与が終了コード${code}で終了しました`,
+          ),
+      };
     }
   }
   return { status: 'ok', detail: '' };
@@ -1408,10 +1437,11 @@ export async function winGrantAncestors(
   installDir: string,
   dirs: string[],
   capName: string,
+  tr: Translate,
 ): Promise<WinAncestorGrant> {
   const helper = winHelperPath(installDir);
   if (process.platform !== 'win32' || !helper || !fs.existsSync(helper)) {
-    return { status: 'failed', needsAdmin: [], detail: 'the AppContainer helper is missing' };
+    return { status: 'failed', needsAdmin: [], detail: winHelperMissing(tr) };
   }
   const needsAdmin = new Set<string>();
   const details: string[] = [];

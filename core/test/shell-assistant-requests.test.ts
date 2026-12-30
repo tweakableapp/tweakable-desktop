@@ -18,9 +18,11 @@ import {
   typeCheckFixRequest,
   undoJustThisRequest,
 } from '../shell/src/assistant-requests.ts';
+import { translator } from '../src/i18n';
 
-const en = { t: (enLabel: string) => enLabel };
-const fr = { t: (_enLabel: string, frLabel: string) => frLabel };
+const en = translator('en');
+const fr = translator('fr');
+const ja = translator('ja');
 
 test('typeCheckFixRequest: the trimmed output in a fenced block between the ask and the limits', () => {
   const req = typeCheckFixRequest(en, '\n  src/a.ts:1 error  \n');
@@ -104,7 +106,7 @@ test('undoJustThisRequest: the shown label (custom name, original version, title
   const base = undoJustThisRequest(fr, { name: '', base: true, title: 'x' });
   assert.equal(
     base.text,
-    `Peux-tu annuler uniquement ce changement - "Version d'origine" - en gardant tous les changements faits depuis ?`,
+    `Peux-tu annuler uniquement ce changement - « Version d'origine » - en gardant tous les changements faits depuis ?`,
   );
   assert.equal(base.title, "Annulation : Version d'origine");
 });
@@ -158,6 +160,13 @@ test('officialUpdateRequest: one line per conflicted file, my changes, the rule,
   assert.ok(long.text.includes('- Tout (fichiers : `f0.ts`, '));
   assert.ok(long.text.includes('`f11.ts` et 3 autres)'));
   assert.ok(!long.text.includes('`f12.ts`'));
+  const longJa = officialUpdateRequest(ja, {
+    version: '2',
+    conflicts: [],
+    changes: [{ title: 'すべて', files: many }],
+  });
+  assert.ok(longJa.text.includes('- すべて（ファイル：`f0.ts`、`f1.ts`、'));
+  assert.ok(longJa.text.includes('`f11.ts`ほか3件）'));
 
   const none = officialUpdateRequest(fr, { version: null, conflicts: [], changes: [] });
   assert.ok(!none.text.includes('du plus récent'), 'no changes paragraph without changes');

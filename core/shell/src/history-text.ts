@@ -21,12 +21,30 @@ export function versionLabel(
 ): string {
   if (e.name && e.name.trim()) return e.name;
   if (e.official !== undefined) {
-    return context.t(`Official version ${e.official}`, `Version officielle ${e.official}`);
+    return context.t(
+      `Official version ${e.official}`,
+      `Version officielle ${e.official}`,
+      `Offizielle Version ${e.official}`,
+      `Versión oficial ${e.official}`,
+      `公式バージョン${e.official}`,
+    );
   }
   if (e.base) {
     return e.installedVersion !== undefined
-      ? context.t('First installed version', 'Première version installée')
-      : context.t('Original version', "Version d'origine");
+      ? context.t(
+          'First installed version',
+          'Première version installée',
+          'Erste installierte Version',
+          'Primera versión instalada',
+          '最初にインストールしたバージョン',
+        )
+      : context.t(
+          'Original version',
+          "Version d'origine",
+          'Originalversion',
+          'Versión original',
+          '元のバージョン',
+        );
   }
   return e.title;
 }

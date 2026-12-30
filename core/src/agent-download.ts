@@ -18,6 +18,7 @@ import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { ReadableStream as NodeReadableStream } from 'node:stream/web';
 import { errorText } from './error-text';
+import { translator, type Translate } from './i18n';
 
 /**
  * A download with no data for this long is aborted.
@@ -73,6 +74,15 @@ export function megabytes(bytes: number): number {
 }
 
 /**
+ * A name from an archive as a failure text shows it, between the language's
+ * quotes: its JSON form (control characters escaped) without JSON's own
+ * quotes.
+ */
+export function shownName(name: string): string {
+  return JSON.stringify(name).slice(1, -1);
+}
+
+/**
  * What a download gives its installer to judge.
  */
 export interface DownloadedFile {
@@ -101,6 +111,10 @@ export interface DownloadOptions {
    * its builds are compressed, its checksum is the binary's).
    */
   unpack?: () => Transform;
+  /**
+   * Words a failure (the install card shows it); default: English.
+   */
+  tr?: Translate;
 }
 
 /**
@@ -112,29 +126,62 @@ export async function downloadFile(
   file: string,
   opts: DownloadOptions,
 ): Promise<DownloadedFile | { error: string }> {
+  const tr = opts.tr ?? translator('en');
   const ac = new AbortController();
   let stall: ReturnType<typeof setTimeout> | undefined;
+  const seconds = Math.round(opts.stallMs / 1000);
+  const stalled = tr.t(
+    `no data for ${seconds} s`,
+    `aucune donnée depuis ${seconds} s`,
+    `seit ${seconds} s keine Daten`,
+    `sin datos durante ${seconds} s`,
+    `${seconds}秒間データがありません`,
+  );
   const kick = () => {
     clearTimeout(stall);
-    stall = setTimeout(
-      () => ac.abort(new Error(`no data for ${Math.round(opts.stallMs / 1000)} s`)),
-      opts.stallMs,
-    );
+    stall = setTimeout(() => ac.abort(new Error(stalled)), opts.stallMs);
   };
-  const tooLarge = `larger than ${megabytes(opts.maxBytes)} MB`;
+  const mb = megabytes(opts.maxBytes);
+  const tooLarge = tr.t(
+    `larger than ${mb} MB`,
+    `plus de ${mb} Mo`,
+    `größer als ${mb} MB`,
+    `más de ${mb} MB`,
+    `${mb} MBを超えています`,
+  );
   kick();
   try {
     const res = await opts.fetchImpl(url, { signal: ac.signal, redirect: 'follow' });
     if (!res.ok || !res.body) {
       await res.body?.cancel().catch(() => {});
-      return { error: `the server answered ${res.status}` };
+      const status = res.status;
+      return {
+        error: tr.t(
+          `the server answered ${status}`,
+          `le serveur a répondu ${status}`,
+          `der Server hat mit ${status} geantwortet`,
+          `el servidor respondió ${status}`,
+          `サーバーが${status}を返しました`,
+        ),
+      };
     }
     const total = Number(res.headers.get('content-length')) || 0;
     if (total > opts.maxBytes) {
       ac.abort();
       return { error: tooLarge };
     }
-    if (total) opts.onOutput(`  ${megabytes(total)} MB\n`);
+    if (total) {
+      const size = megabytes(total);
+      opts.onOutput(
+        tr.t(
+          `  ${size} MB\n`,
+          `  ${size} Mo\n`,
+          `  ${size} MB\n`,
+          `  ${size} MB\n`,
+          `  ${size} MB\n`,
+        ),
+      );
+    }
     let received = 0;
     let shownTenths = 0;
     const progress = new Transform({
@@ -176,4 +223,151 @@ export async function downloadFile(
   } finally {
     clearTimeout(stall);
   }
+}
+
+// ---- The texts every such install shares ------------------------------------
+// The install log under the panel's install card, and the failure it shows
+// ("The installation failed: <text>"), worded by the install's `tr`.
+
+/**
+ * The install log's line as a download starts.
+ */
+export function downloadingLine(tr: Translate, url: string): string {
+  return tr.t(
+    `Downloading ${url}\n`,
+    `Téléchargement de ${url}\n`,
+    `${url} wird heruntergeladen\n`,
+    `Descargando ${url}\n`,
+    `${url}をダウンロードしています\n`,
+  );
+}
+
+/**
+ * The install log's line once the checksum matched.
+ */
+export function checksumVerifiedLine(tr: Translate): string {
+  return tr.t(
+    '  checksum verified\n',
+    '  somme de contrôle vérifiée\n',
+    '  Prüfsumme verifiziert\n',
+    '  suma de comprobación verificada\n',
+    '  チェックサムを確認しました\n',
+  );
+}
+
+/**
+ * The install log's line once the code signature passed.
+ */
+export function signatureVerifiedLine(tr: Translate): string {
+  return tr.t(
+    '  signature verified\n',
+    '  signature vérifiée\n',
+    '  Signatur verifiziert\n',
+    '  firma verificada\n',
+    '  署名を確認しました\n',
+  );
+}
+
+/**
+ * The install log's line when a download failed (`why`).
+ */
+export function failedLine(tr: Translate, why: string): string {
+  return tr.t(
+    `  failed: ${why}\n`,
+    `  échec : ${why}\n`,
+    `  fehlgeschlagen: ${why}\n`,
+    `  falló: ${why}\n`,
+    `  失敗しました：${why}\n`,
+  );
+}
+
+/**
+ * "its checksum <got> is not the expected <expected>".
+ */
+export function checksumMismatch(tr: Translate, got: string, expected: string): string {
+  return tr.t(
+    `its checksum ${got} is not the expected ${expected}`,
+    `sa somme de contrôle ${got} n’est pas celle attendue, ${expected}`,
+    `die Prüfsumme ${got} entspricht nicht der erwarteten (${expected})`,
+    `su suma de comprobación ${got} no es la esperada, ${expected}`,
+    `チェックサム${got}が想定の${expected}と一致しません`,
+  );
+}
+
+/**
+ * "<name> is not an executable for this system".
+ */
+export function notAnExecutableHere(tr: Translate, name: string): string {
+  return tr.t(
+    `${name} is not an executable for this system`,
+    `${name} n’est pas un exécutable pour ce système`,
+    `${name} ist keine ausführbare Datei für dieses System`,
+    `${name} no es un ejecutable para este sistema`,
+    `${name}はこのシステム用の実行ファイルではありません`,
+  );
+}
+
+/**
+ * "could not prepare the download: <why>".
+ */
+export function downloadNotPrepared(tr: Translate, why: string): string {
+  return tr.t(
+    `could not prepare the download: ${why}`,
+    `impossible de préparer le téléchargement : ${why}`,
+    `der Download konnte nicht vorbereitet werden: ${why}`,
+    `no se pudo preparar la descarga: ${why}`,
+    `ダウンロードを準備できませんでした：${why}`,
+  );
+}
+
+/**
+ * "could not unpack the download: <why>".
+ */
+export function downloadNotUnpacked(tr: Translate, why: string): string {
+  return tr.t(
+    `could not unpack the download: ${why}`,
+    `impossible de décompresser le téléchargement : ${why}`,
+    `der Download konnte nicht entpackt werden: ${why}`,
+    `no se pudo descomprimir la descarga: ${why}`,
+    `ダウンロードを展開できませんでした：${why}`,
+  );
+}
+
+/**
+ * "no download is known for this version".
+ */
+export function noDownloadKnown(tr: Translate): string {
+  return tr.t(
+    'no download is known for this version',
+    'aucun téléchargement n’est connu pour cette version',
+    'für diese Version ist kein Download bekannt',
+    'no se conoce ninguna descarga para esta versión',
+    'このバージョンのダウンロード先がわかりません',
+  );
+}
+
+/**
+ * "<url> is not a <vendor> download".
+ */
+export function notAVendorDownload(tr: Translate, url: string, vendor: string): string {
+  return tr.t(
+    `${url} is not a ${vendor} download`,
+    `${url} n’est pas un téléchargement de ${vendor}`,
+    `${url} ist kein Download von ${vendor}`,
+    `${url} no es una descarga de ${vendor}`,
+    `${url}は${vendor}のダウンロードではありません`,
+  );
+}
+
+/**
+ * The fallback of a failed install that gave no reason.
+ */
+export function notInstalled(tr: Translate): string {
+  return tr.t(
+    'not installed',
+    'non installé',
+    'nicht installiert',
+    'no instalado',
+    '未インストール',
+  );
 }

@@ -46,6 +46,7 @@ import {
 import { startCallbackRelay, type CallbackRelay } from '../src/callback-relay.ts';
 import { removeDir } from './helpers.ts';
 import { computeScope } from '../src/containment.ts';
+import { translator } from '../src/i18n.ts';
 import { nodeInvocation, resolveNodeRuntime } from '../src/node-runtime.ts';
 import {
   cmdLauncherScript,
@@ -615,7 +616,7 @@ test('e2e (Windows): winGrantAncestors reports the folders that need admin (C:\\
   t.after(() => void spawnSync(helper, ['--revoke-ancestors', app, '--cap-name', TEST_CAP]));
   // The test-only capability has never been granted on C:\Users (that takes an
   // elevated run).
-  const g = await winGrantAncestors(coreRoot, [app], TEST_CAP);
+  const g = await winGrantAncestors(coreRoot, [app], TEST_CAP, translator('en'));
   assert.equal(g.status, 'needs-admin', g.detail);
   assert.deepEqual(g.needsAdmin, [path.join(process.env.SystemDrive ?? 'C:', '\\', 'Users')]);
   assert.match(g.detail, new RegExp(`grant ok: ${work.replace(/\\/g, '\\\\')}`));

@@ -41,8 +41,26 @@ import {
   type InstallResult,
   type SignerCheck,
 } from './agent-cli';
-import { DOWNLOAD_STALL_MS, downloadFile, isSha512Hex, megabytes } from './agent-download';
+import {
+  DOWNLOAD_STALL_MS,
+  checksumMismatch,
+  checksumVerifiedLine,
+  downloadFile,
+  downloadNotPrepared,
+  downloadNotUnpacked,
+  downloadingLine,
+  failedLine,
+  isSha512Hex,
+  megabytes,
+  noDownloadKnown,
+  notAVendorDownload,
+  notAnExecutableHere,
+  notInstalled,
+  shownName,
+  signatureVerifiedLine,
+} from './agent-download';
 import { errorText } from './error-text';
+import type { Translate } from './i18n';
 import {
   antigravityBinaryMagicOk,
   antigravityBinaryPath,
@@ -74,20 +92,47 @@ const DOWNLOAD_NAME = 'antigravity.download';
 
 /**
  * What a finished download must pass (pure, for the tests): the build's kind of
- * file, and the expected SHA-512. Null = it passed, else why not.
+ * file, and the expected SHA-512. Null = it passed, else why not (worded by
+ * `tr`).
  */
 export function judgeAntigravityDownload(
   plat: AntigravityPlatform,
   got: { head: Uint8Array; sha512: string },
   expectedSha512: string,
+  tr: Translate,
 ): string | null {
   if (!antigravityDownloadMagicOk(plat, got.head)) {
-    return plat.archive === 'tar.gz' ? 'not a gzip archive' : 'not a Windows executable';
+    return plat.archive === 'tar.gz'
+      ? tr.t(
+          'not a gzip archive',
+          'ce n’est pas une archive gzip',
+          'kein gzip-Archiv',
+          'no es un archivo gzip',
+          'gzipアーカイブではありません',
+        )
+      : tr.t(
+          'not a Windows executable',
+          'ce n’est pas un exécutable Windows',
+          'keine ausführbare Windows-Datei',
+          'no es un ejecutable de Windows',
+          'Windowsの実行ファイルではありません',
+        );
   }
-  if (got.sha512 !== expectedSha512) {
-    return `its checksum ${got.sha512} is not the expected ${expectedSha512}`;
-  }
+  if (got.sha512 !== expectedSha512) return checksumMismatch(tr, got.sha512, expectedSha512);
   return null;
+}
+
+/**
+ * "the archive ends in the middle of an entry".
+ */
+function archiveEndsEarly(tr: Translate): string {
+  return tr.t(
+    'the archive ends in the middle of an entry',
+    'l’archive se termine au milieu d’une entrée',
+    'das Archiv endet mitten in einem Eintrag',
+    'el archivo comprimido termina en medio de una entrada',
+    'アーカイブがエントリーの途中で終わっています',
+  );
 }
 
 // ---- The archive ------------------------------------------------------------
@@ -118,29 +163,68 @@ export interface TarHeader {
 
 /**
  * Parse one 512-byte tar header block: null for an all-zero block (the end of
- * the archive). Throws on a block whose checksum does not match (not a tar, or
- * a damaged one) or whose size is not plain octal.
+ * the archive). Throws (a text worded by `tr`) on a block whose checksum does
+ * not match (not a tar, or a damaged one) or whose size is not plain octal.
  */
-export function parseTarHeader(block: Uint8Array): TarHeader | null {
-  if (block.length !== TAR_BLOCK) throw new Error('a short tar header');
+export function parseTarHeader(block: Uint8Array, tr: Translate): TarHeader | null {
+  if (block.length !== TAR_BLOCK) {
+    throw new Error(
+      tr.t(
+        'a short tar header',
+        'un en-tête tar trop court',
+        'ein zu kurzer tar-Header',
+        'un encabezado tar demasiado corto',
+        'tarヘッダーが短すぎます',
+      ),
+    );
+  }
   if (block.every((b) => b === 0)) return null;
   const text = (from: number, to: number) => {
     const end = block.indexOf(0, from);
     return Buffer.from(block.subarray(from, end >= from && end < to ? end : to)).toString('utf8');
   };
-  const octal = (from: number, to: number, what: string) => {
+  // `unreadable`: the failure when the field is not plain octal.
+  const octal = (from: number, to: number, unreadable: () => string) => {
     const s = text(from, to).trim();
-    if (!/^[0-7]+$/.test(s)) throw new Error(`a tar header with an unreadable ${what}`);
+    if (!/^[0-7]+$/.test(s)) throw new Error(unreadable());
     return parseInt(s, 8);
   };
   // The checksum: every byte of the header, its own field counted as spaces.
   let sum = 0;
   for (let i = 0; i < TAR_BLOCK; i++) sum += i >= 148 && i < 156 ? 0x20 : block[i];
-  if (octal(148, 156, 'checksum') !== sum) throw new Error('a tar header with a wrong checksum');
+  const checksum = octal(148, 156, () =>
+    tr.t(
+      'a tar header with an unreadable checksum',
+      'un en-tête tar dont la somme de contrôle est illisible',
+      'ein tar-Header mit unlesbarer Prüfsumme',
+      'un encabezado tar con una suma de comprobación ilegible',
+      'tarヘッダーのチェックサムを読み取れません',
+    ),
+  );
+  if (checksum !== sum) {
+    throw new Error(
+      tr.t(
+        'a tar header with a wrong checksum',
+        'un en-tête tar avec une somme de contrôle erronée',
+        'ein tar-Header mit falscher Prüfsumme',
+        'un encabezado tar con una suma de comprobación incorrecta',
+        'tarヘッダーのチェックサムが正しくありません',
+      ),
+    );
+  }
   const prefix = text(257, 262) === 'ustar' ? text(345, 500) : '';
   const name = text(0, 100);
   const type = String.fromCharCode(block[156] || 0x30);
-  return { name: prefix ? `${prefix}/${name}` : name, size: octal(124, 136, 'size'), type };
+  const size = octal(124, 136, () =>
+    tr.t(
+      'a tar header with an unreadable size',
+      'un en-tête tar dont la taille est illisible',
+      'ein tar-Header mit unlesbarer Größe',
+      'un encabezado tar con un tamaño ilegible',
+      'tarヘッダーのサイズを読み取れません',
+    ),
+  );
+  return { name: prefix ? `${prefix}/${name}` : name, size, type };
 }
 
 /**
@@ -148,11 +232,13 @@ export function parseTarHeader(block: Uint8Array): TarHeader | null {
  */
 class ChunkReader {
   private readonly it: AsyncIterator<Buffer>;
+  private readonly tr: Translate;
   private buf: Buffer = Buffer.alloc(0);
   private ended = false;
 
-  constructor(source: AsyncIterable<Buffer>) {
+  constructor(source: AsyncIterable<Buffer>, tr: Translate) {
     this.it = source[Symbol.asyncIterator]();
+    this.tr = tr;
   }
 
   private async fill(): Promise<boolean> {
@@ -174,7 +260,7 @@ class ChunkReader {
     while (this.buf.length < n) {
       if (!(await this.fill())) {
         if (!this.buf.length) return null;
-        throw new Error('the archive ends in the middle of an entry');
+        throw new Error(archiveEndsEarly(this.tr));
       }
     }
     const out = this.buf.subarray(0, n);
@@ -188,9 +274,7 @@ class ChunkReader {
   async *take(n: number): AsyncGenerator<Buffer> {
     let left = n;
     while (left > 0) {
-      if (!this.buf.length && !(await this.fill())) {
-        throw new Error('the archive ends in the middle of an entry');
-      }
+      if (!this.buf.length && !(await this.fill())) throw new Error(archiveEndsEarly(this.tr));
       const chunk = this.buf.subarray(0, left);
       this.buf = this.buf.subarray(chunk.length);
       left -= chunk.length;
@@ -204,26 +288,57 @@ class ChunkReader {
  * (a leading "./" allowed) into `outFile`; returns its size and first bytes.
  * Throws - leaving a partial `outFile` for the caller to remove - on anything
  * else: another name, a link / folder / long-name / pax entry, a second
- * entry, a file over `maxBytes`, an empty or damaged archive. Strict on
- * purpose: a release packed another way is refused, not guessed at.
+ * entry, a file over `maxBytes`, an empty or damaged archive (the throw's text
+ * worded by `tr`). Strict on purpose: a release packed another way is
+ * refused, not guessed at.
  */
 export async function extractSingleFileTar(
   source: AsyncIterable<Buffer>,
   name: string,
   outFile: string,
   maxBytes: number,
+  tr: Translate,
 ): Promise<{ size: number; head: Uint8Array }> {
-  const reader = new ChunkReader(source);
+  const reader = new ChunkReader(source, tr);
   const block = await reader.read(TAR_BLOCK);
-  const header = block && parseTarHeader(block);
-  if (!header) throw new Error('the archive is empty');
-  const entry = header.name.replace(/^\.\//, '');
-  if (header.type !== '0' || entry !== name) {
+  const header = block && parseTarHeader(block, tr);
+  if (!header) {
     throw new Error(
-      `the archive holds ${JSON.stringify(header.name)} (type ${header.type}), not the one file ${name}`,
+      tr.t(
+        'the archive is empty',
+        'l’archive est vide',
+        'das Archiv ist leer',
+        'el archivo comprimido está vacío',
+        'アーカイブが空です',
+      ),
     );
   }
-  if (header.size > maxBytes) throw new Error(`${name} is larger than ${megabytes(maxBytes)} MB`);
+  const entry = header.name.replace(/^\.\//, '');
+  if (header.type !== '0' || entry !== name) {
+    const held = shownName(header.name);
+    const type = header.type;
+    throw new Error(
+      tr.t(
+        `the archive holds "${held}" (type ${type}), not the one file ${name}`,
+        `l’archive contient « ${held} » (type ${type}), et non le seul fichier ${name}`,
+        `das Archiv enthält „${held}“ (Typ ${type}), statt nur der Datei ${name}`,
+        `el archivo comprimido contiene “${held}” (tipo ${type}), en lugar de solo el archivo ${name}`,
+        `アーカイブに含まれているのは「${held}」（種類${type}）で、想定される唯一のファイル${name}ではありません`,
+      ),
+    );
+  }
+  if (header.size > maxBytes) {
+    const mb = megabytes(maxBytes);
+    throw new Error(
+      tr.t(
+        `${name} is larger than ${mb} MB`,
+        `${name} fait plus de ${mb} Mo`,
+        `${name} ist größer als ${mb} MB`,
+        `${name} ocupa más de ${mb} MB`,
+        `${name}が${mb} MBを超えています`,
+      ),
+    );
+  }
   const head = Buffer.alloc(4);
   let size = 0;
   const out = fs.createWriteStream(outFile);
@@ -251,8 +366,19 @@ export async function extractSingleFileTar(
   for (;;) {
     const rest = await reader.read(TAR_BLOCK);
     if (!rest) break;
-    const more = parseTarHeader(rest);
-    if (more) throw new Error(`the archive holds a second entry, ${JSON.stringify(more.name)}`);
+    const more = parseTarHeader(rest, tr);
+    if (more) {
+      const second = shownName(more.name);
+      throw new Error(
+        tr.t(
+          `the archive holds a second entry, "${second}"`,
+          `l’archive contient une seconde entrée, « ${second} »`,
+          `das Archiv enthält einen zweiten Eintrag, „${second}“`,
+          `el archivo comprimido contiene una segunda entrada, “${second}”`,
+          `アーカイブに2つ目のエントリー「${second}」が含まれています`,
+        ),
+      );
+    }
   }
   return { size, head: head.subarray(0, Math.min(size, head.length)) };
 }
@@ -274,12 +400,13 @@ function endStream(out: fs.WriteStream): Promise<void> {
 
 /**
  * Unpack the downloaded .tar.gz `archive` into `outFile` (extractSingleFileTar
- * behind gunzip).
+ * behind gunzip; its failures worded by `tr`).
  */
 export async function unpackAntigravityArchive(
   archive: string,
   name: string,
   outFile: string,
+  tr: Translate,
   maxBytes: number = ANTIGRAVITY_MAX_BINARY_BYTES,
 ): Promise<{ size: number; head: Uint8Array }> {
   const done: { result?: { size: number; head: Uint8Array } } = {};
@@ -289,9 +416,20 @@ export async function unpackAntigravityArchive(
       name,
       outFile,
       maxBytes,
+      tr,
     );
   });
-  if (!done.result) throw new Error('the archive could not be read');
+  if (!done.result) {
+    throw new Error(
+      tr.t(
+        'the archive could not be read',
+        'l’archive n’a pas pu être lue',
+        'das Archiv konnte nicht gelesen werden',
+        'no se pudo leer el archivo comprimido',
+        'アーカイブを読み取れませんでした',
+      ),
+    );
+  }
   return done.result;
 }
 
@@ -305,11 +443,12 @@ export const ANTIGRAVITY_MAC_TEAM_ID = 'EQHXZ8M8AV';
 
 /**
  * macOS: is `file` signed by Google (agent-cli.ts checkMacSigner)? Null = it
- * is, else why not. Google's 1.5.25 build passes in about 0.2 s; the same file
- * with one byte changed, or one signed by another team, is refused.
+ * is, else why not (worded by `tr`). Google's 1.5.25 build passes in about
+ * 0.2 s; the same file with one byte changed, or one signed by another team,
+ * is refused.
  */
-export function checkAntigravityMacSigner(file: string): Promise<string | null> {
-  return checkMacSigner(file, ANTIGRAVITY_MAC_TEAM_ID, 'Google');
+export function checkAntigravityMacSigner(file: string, tr: Translate): Promise<string | null> {
+  return checkMacSigner(file, ANTIGRAVITY_MAC_TEAM_ID, 'Google', tr);
 }
 
 /**
@@ -324,18 +463,18 @@ export const ANTIGRAVITY_WIN_SIGNER = 'Google LLC';
 
 /**
  * Judge an Authenticode answer for Google (pure, for the tests): null = a
- * valid signature by ANTIGRAVITY_WIN_SIGNER, else why not.
+ * valid signature by ANTIGRAVITY_WIN_SIGNER, else why not (worded by `tr`).
  */
-export function judgeAntigravityWinSignature(output: string): string | null {
-  return judgeWinSignature(output, ANTIGRAVITY_WIN_SIGNER, 'Google');
+export function judgeAntigravityWinSignature(output: string, tr: Translate): string | null {
+  return judgeWinSignature(output, ANTIGRAVITY_WIN_SIGNER, 'Google', tr);
 }
 
 /**
  * Windows: is `file` signed by Google (agent-cli.ts checkWinSigner)? Null =
- * it is, else why not.
+ * it is, else why not (worded by `tr`).
  */
-export function checkAntigravityWinSigner(file: string): Promise<string | null> {
-  return checkWinSigner(file, ANTIGRAVITY_WIN_SIGNER, 'Google');
+export function checkAntigravityWinSigner(file: string, tr: Translate): Promise<string | null> {
+  return checkWinSigner(file, ANTIGRAVITY_WIN_SIGNER, 'Google', tr);
 }
 
 // ---- The install ------------------------------------------------------------
@@ -353,6 +492,10 @@ export interface AntigravityInstallOptions {
    * Progress lines for the panel's consent card.
    */
   onOutput: (text: string) => void;
+  /**
+   * Words the progress lines and a failure (the install card shows both).
+   */
+  tr: Translate;
   /**
    * The file to fetch and its SHA-512; default: the pinned version's
    * (antigravityPinnedDownload). A version from the update channel passes what
@@ -379,22 +522,40 @@ export interface AntigravityInstallOptions {
  * Install `version` into `installDir` (a no-op when it is there already).
  */
 export async function installAntigravity(opts: AntigravityInstallOptions): Promise<InstallResult> {
-  const { installDir, plat, version, onOutput } = opts;
+  const { installDir, plat, version, onOutput, tr } = opts;
   const already = findAntigravityBinary(installDir, plat);
   if (already) return { ok: true, binary: already };
   const source =
     opts.download !== undefined ? opts.download : antigravityPinnedDownload(version, plat);
   const fail = (why: string): InstallResult => ({
     ok: false,
-    error: `could not install Antigravity ${version}: ${why}`,
+    error: tr.t(
+      `could not install Antigravity ${version}: ${why}`,
+      `impossible d’installer Antigravity ${version} : ${why}`,
+      `Antigravity ${version} konnte nicht installiert werden: ${why}`,
+      `no se pudo instalar Antigravity ${version}: ${why}`,
+      `Antigravity ${version}をインストールできませんでした：${why}`,
+    ),
   });
-  if (!source) return fail('no download is known for this version');
-  if (!isAntigravityDownloadUrl(source.url)) return fail(`${source.url} is not a Google download`);
-  if (!isSha512Hex(source.sha512)) return fail('its checksum is not a SHA-512');
+  if (!source) return fail(noDownloadKnown(tr));
+  if (!isAntigravityDownloadUrl(source.url)) {
+    return fail(notAVendorDownload(tr, source.url, 'Google'));
+  }
+  if (!isSha512Hex(source.sha512)) {
+    return fail(
+      tr.t(
+        'its checksum is not a SHA-512',
+        'sa somme de contrôle n’est pas un SHA-512',
+        'die Prüfsumme ist kein SHA-512',
+        'su suma de comprobación no es un SHA-512',
+        'チェックサムがSHA-512ではありません',
+      ),
+    );
+  }
 
   const staging = `${installDir}.partial-${process.pid}`;
   const giveUp = (why: string): InstallResult => {
-    onOutput(`  failed: ${why}\n`);
+    onOutput(failedLine(tr, why));
     fs.rmSync(staging, { recursive: true, force: true });
     return fail(why);
   };
@@ -403,39 +564,51 @@ export async function installAntigravity(opts: AntigravityInstallOptions): Promi
   const download = path.join(staging, DOWNLOAD_NAME);
   const binary = antigravityBinaryPath(staging, plat);
 
-  onOutput(`Downloading ${source.url}\n`);
+  onOutput(downloadingLine(tr, source.url));
   const got = await downloadFile(source.url, download, {
     fetchImpl: opts.fetchImpl ?? fetch,
     stallMs: opts.stallMs ?? DOWNLOAD_STALL_MS,
     onOutput,
     hash: 'sha512',
     maxBytes: ANTIGRAVITY_MAX_DOWNLOAD_BYTES,
+    tr,
   });
   if ('error' in got) return giveUp(got.error);
-  const why = judgeAntigravityDownload(plat, { head: got.head, sha512: got.digest }, source.sha512);
+  const why = judgeAntigravityDownload(
+    plat,
+    { head: got.head, sha512: got.digest },
+    source.sha512,
+    tr,
+  );
   if (why) return giveUp(why);
-  onOutput('  checksum verified\n');
+  onOutput(checksumVerifiedLine(tr));
 
   try {
     let head: Uint8Array;
     if (plat.archive === 'tar.gz') {
-      const unpacked = await unpackAntigravityArchive(download, plat.bin, binary);
+      const unpacked = await unpackAntigravityArchive(download, plat.bin, binary, tr);
       head = unpacked.head;
       fs.rmSync(download, { force: true });
       fs.chmodSync(binary, 0o755);
-      onOutput(`  unpacked (${megabytes(unpacked.size)} MB)\n`);
+      const mb = megabytes(unpacked.size);
+      onOutput(
+        tr.t(
+          `  unpacked (${mb} MB)\n`,
+          `  décompressé (${mb} Mo)\n`,
+          `  entpackt (${mb} MB)\n`,
+          `  descomprimido (${mb} MB)\n`,
+          `  展開しました（${mb} MB）\n`,
+        ),
+      );
     } else {
       fs.renameSync(download, binary);
       head = got.head;
     }
-    if (!antigravityBinaryMagicOk(plat, head)) {
-      return giveUp(`${plat.bin} is not an executable for this system`);
-    }
+    if (!antigravityBinaryMagicOk(plat, head)) return giveUp(notAnExecutableHere(tr, plat.bin));
   } catch (err) {
+    const detail = errorText(err);
     return giveUp(
-      plat.archive === 'tar.gz'
-        ? `could not unpack the download: ${errorText(err)}`
-        : `could not prepare the download: ${errorText(err)}`,
+      plat.archive === 'tar.gz' ? downloadNotUnpacked(tr, detail) : downloadNotPrepared(tr, detail),
     );
   }
   const checkSigner =
@@ -450,9 +623,9 @@ export async function installAntigravity(opts: AntigravityInstallOptions): Promi
           { mac: checkAntigravityMacSigner, win: checkAntigravityWinSigner },
         );
   if (checkSigner) {
-    const unsigned = await checkSigner(binary);
+    const unsigned = await checkSigner(binary, tr);
     if (unsigned) return giveUp(unsigned);
-    onOutput('  signature verified\n');
+    onOutput(signatureVerifiedLine(tr));
   }
 
   const installed = commitStagedInstall(
@@ -460,6 +633,7 @@ export async function installAntigravity(opts: AntigravityInstallOptions): Promi
     installDir,
     (dir) => findAntigravityBinary(dir, plat),
     plat.bin,
+    tr,
   );
-  return installed.ok ? installed : fail(installed.error ?? 'not installed');
+  return installed.ok ? installed : fail(installed.error ?? notInstalled(tr));
 }

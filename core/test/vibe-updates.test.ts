@@ -42,6 +42,9 @@ import {
   type VibeArchiveKind,
   type VibeBuildName,
 } from '../src/vibe.ts';
+import { translator } from '../src/i18n.ts';
+
+const en = translator('en');
 
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
@@ -329,44 +332,46 @@ function fakeGitHub(body: string, status = 200) {
 
 test("the fetch asks GitHub's API and refuses what is not a release list", async () => {
   const ok = fakeGitHub(JSON.stringify([release('3.2.7', T0)]));
-  const list = await fetchVibeReleases(ok.fetchImpl);
+  const list = await fetchVibeReleases(en, ok.fetchImpl);
   assert.equal(list.length, 1);
   assert.equal(ok.asked[0].url, VIBE_RELEASES_URL);
   assert.equal(ok.asked[0].headers.accept, 'application/vnd.github+json');
 
-  await assert.rejects(fetchVibeReleases(fakeGitHub('{}', 403).fetchImpl), /answered 403/);
+  await assert.rejects(fetchVibeReleases(en, fakeGitHub('{}', 403).fetchImpl), /answered 403/);
   await assert.rejects(
-    fetchVibeReleases(fakeGitHub('{"message":"API rate limit exceeded"}').fetchImpl),
+    fetchVibeReleases(en, fakeGitHub('{"message":"API rate limit exceeded"}').fetchImpl),
     /not a list of releases/,
   );
-  await assert.rejects(fetchVibeReleases(fakeGitHub('<html>').fetchImpl), /not a list/);
+  await assert.rejects(fetchVibeReleases(en, fakeGitHub('<html>').fetchImpl), /not a list/);
   await assert.rejects(
-    fetchVibeReleases(fakeGitHub(`[${' '.repeat(VIBE_RELEASES_MAX_CHARS)}]`).fetchImpl),
-    /far longer/,
+    fetchVibeReleases(en, fakeGitHub(`[${' '.repeat(VIBE_RELEASES_MAX_CHARS)}]`).fetchImpl),
+    /abnormally long/,
   );
 });
 
 test('one check records the channel release of this build and returns its version', async () => {
   const dir = tmp();
   const gh = fakeGitHub(JSON.stringify([release('9.9.9', T0), release('9.9.8', T0 - DAY)]));
-  assert.equal(await checkVibeChannel(dir, PLAT, gh.fetchImpl, T0 + 6 * DAY), VIBE_VERSION);
+  assert.equal(await checkVibeChannel(dir, PLAT, en, gh.fetchImpl, T0 + 6 * DAY), VIBE_VERSION);
   assert.deepEqual(readVibeChannel(dir), emptyVibeChannel(BUILD), 'nothing soaked yet');
 
-  assert.equal(await checkVibeChannel(dir, PLAT, gh.fetchImpl, T0 + 8 * DAY), '9.9.9');
+  assert.equal(await checkVibeChannel(dir, PLAT, en, gh.fetchImpl, T0 + 8 * DAY), '9.9.9');
   const record = readVibeChannel(dir);
   assert.equal(record.soaked?.version, '9.9.9');
   assert.equal(vibeChannelDownloads(record, '9.9.9', PLAT)?.acp.sha256, 'a'.repeat(64));
 
   // A failed check leaves the record as it was.
-  await assert.rejects(checkVibeChannel(dir, PLAT, fakeGitHub('', 500).fetchImpl, T0 + 9 * DAY));
+  await assert.rejects(
+    checkVibeChannel(dir, PLAT, en, fakeGitHub('', 500).fetchImpl, T0 + 9 * DAY),
+  );
   assert.equal(readVibeChannel(dir).soaked?.version, '9.9.9');
 
   // Mistral withdrew it (gone from the list): the next release out for a
   // week takes its place; with none listed, back to the pin.
   const gone = fakeGitHub(JSON.stringify([release('9.9.8', T0 - DAY)]));
-  assert.equal(await checkVibeChannel(dir, PLAT, gone.fetchImpl, T0 + 10 * DAY), '9.9.8');
+  assert.equal(await checkVibeChannel(dir, PLAT, en, gone.fetchImpl, T0 + 10 * DAY), '9.9.8');
   const none = fakeGitHub('[]');
-  assert.equal(await checkVibeChannel(dir, PLAT, none.fetchImpl, T0 + 10 * DAY), VIBE_VERSION);
+  assert.equal(await checkVibeChannel(dir, PLAT, en, none.fetchImpl, T0 + 10 * DAY), VIBE_VERSION);
   assert.equal(readVibeChannel(dir).soaked, null);
 });
 

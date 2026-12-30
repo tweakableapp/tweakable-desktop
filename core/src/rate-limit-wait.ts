@@ -166,11 +166,24 @@ function humanWait(context: ContextServer, ms: number): string {
   const min = Math.round(ms / 60_000);
   if (min >= 120) {
     const h = Math.round(min / 60);
-    return context.t(`about ${h} hours`, `environ ${h} heures`);
+    return context.t(
+      `about ${h} hours`,
+      `environ ${h} heures`,
+      `etwa ${h} Stunden`,
+      `unas ${h} horas`,
+      `約${h}時間`,
+    );
   }
-  if (min >= 2) return context.t(`about ${min} minutes`, `environ ${min} minutes`);
+  if (min >= 2)
+    return context.t(
+      `about ${min} minutes`,
+      `environ ${min} minutes`,
+      `etwa ${min} Minuten`,
+      `unos ${min} minutos`,
+      `約${min}分`,
+    );
   const s = Math.max(1, Math.round(ms / 1000));
-  return context.t(`${s} seconds`, `${s} secondes`);
+  return context.t(`${s} seconds`, `${s} secondes`, `${s} Sekunden`, `${s} segundos`, `${s}秒`);
 }
 
 export function rateLimitStopMessage(
@@ -179,30 +192,40 @@ export function rateLimitStopMessage(
   err: unknown,
   delayMs = 0,
 ): string {
-  const detail = errorText(err);
+  const detail = errorText(err, context);
   const stronger = context.t(
     'or connect a stronger AI in **Settings** > **AI**',
-    'ou connectez une IA plus puissante dans **Settings** > **AI**',
+    'ou connectez une IA plus puissante dans **Paramètres** > **IA**',
+    'oder verbinde eine stärkere KI unter **Einstellungen** > **KI**',
+    'o conecta una IA más potente en **Ajustes** > **IA**',
+    'または**設定** > **AI**でより高性能なAIを接続してください',
   );
-  let lead: string;
   if (reason === 'daily') {
-    lead = context.t(
-      `The AI service's daily limit for your plan is reached. Try again tomorrow, ${stronger}.`,
-      `La limite quotidienne de votre forfait auprès du service d'IA est atteinte. Réessayez demain, ${stronger}.`,
-    );
-  } else if (reason === 'too-long') {
-    const wait = humanWait(context, delayMs);
-    lead = context.t(
-      `The AI service's usage limit is reached and it asks to wait ${wait}. Try again then, ${stronger}.`,
-      `La limite d'utilisation du service d'IA est atteinte et il demande d'attendre ${wait}. Réessayez à ce moment-là, ${stronger}.`,
-    );
-  } else {
-    lead = context.t(
-      `The AI service's usage limit is still reached after waiting several times. Try again in a few minutes (a smaller request uses less), ${stronger}.`,
-      `La limite d'utilisation du service d'IA est toujours atteinte après plusieurs attentes. Réessayez dans quelques minutes (une demande plus petite en utilise moins), ${stronger}.`,
+    return context.t(
+      `The AI service's daily limit for your plan is reached. Try again tomorrow, ${stronger}. (${detail})`,
+      `La limite quotidienne de votre forfait auprès du service d'IA est atteinte. Réessayez demain, ${stronger}. (${detail})`,
+      `Das Tageslimit deines Abos beim KI-Dienst ist erreicht. Versuche es morgen erneut ${stronger}. (${detail})`,
+      `Se alcanzó el límite diario de tu plan en el servicio de IA. Vuelve a intentarlo mañana, ${stronger}. (${detail})`,
+      `ご利用のプランでのAIサービスの1日の上限に達しました。明日もう一度お試しください（${stronger}）。（${detail}）`,
     );
   }
-  return `${lead} (${detail})`;
+  if (reason === 'too-long') {
+    const wait = humanWait(context, delayMs);
+    return context.t(
+      `The AI service's usage limit is reached and it asks to wait ${wait}. Try again then, ${stronger}. (${detail})`,
+      `La limite d'utilisation du service d'IA est atteinte et il demande d'attendre ${wait}. Réessayez à ce moment-là, ${stronger}. (${detail})`,
+      `Das Nutzungslimit des KI-Dienstes ist erreicht, und er bittet, ${wait} zu warten. Versuche es dann erneut ${stronger}. (${detail})`,
+      `Se alcanzó el límite de uso del servicio de IA y pide esperar ${wait}. Vuelve a intentarlo entonces, ${stronger}. (${detail})`,
+      `AIサービスの利用上限に達し、${wait}待つよう求められています。その後にもう一度お試しください（${stronger}）。（${detail}）`,
+    );
+  }
+  return context.t(
+    `The AI service's usage limit is still reached after waiting several times. Try again in a few minutes (a smaller request uses less), ${stronger}. (${detail})`,
+    `La limite d'utilisation du service d'IA est toujours atteinte après plusieurs attentes. Réessayez dans quelques minutes (une demande plus petite en utilise moins), ${stronger}. (${detail})`,
+    `Das Nutzungslimit des KI-Dienstes ist auch nach mehrmaligem Warten noch erreicht. Versuche es in ein paar Minuten erneut (eine kleinere Anfrage verbraucht weniger) ${stronger}. (${detail})`,
+    `El límite de uso del servicio de IA sigue alcanzado tras esperar varias veces. Vuelve a intentarlo en unos minutos (una solicitud más pequeña usa menos), ${stronger}. (${detail})`,
+    `何度か待った後も、AIサービスの利用上限に達したままです。数分後にもう一度お試しください（${stronger}）。小さなリクエストほど使用量が少なくなります。（${detail}）`,
+  );
 }
 
 /**

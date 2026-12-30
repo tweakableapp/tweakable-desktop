@@ -67,6 +67,7 @@ import {
   windowsShortcutFileName,
   windowsShortcutNameWithSuffix,
 } from '../src/launcher-sync.ts';
+import { translator } from '../src/i18n.ts';
 import { desktopEntryKey } from '../src/desktop-entry.ts';
 import { macLauncherAppName } from '../src/install-app.ts';
 import { SYMLINK_TEST } from './helpers.ts';
@@ -1570,6 +1571,9 @@ test('assistantAppIdentity: the name is one clean, capped line; none declared = 
 });
 
 test('assistantWindowTitle: the app name first, the plain title when none is declared', () => {
-  assert.equal(assistantWindowTitle('Notes'), 'Notes - Tweakable assistant');
-  assert.equal(assistantWindowTitle(''), 'Tweakable assistant');
+  assert.equal(assistantWindowTitle('Notes', translator('en')), 'Notes - Tweakable assistant');
+  assert.equal(assistantWindowTitle('', translator('en')), 'Tweakable assistant');
+  // In the assistant's language.
+  assert.equal(assistantWindowTitle('Notes', translator('de')), 'Notes - Tweakable-Assistent');
+  assert.equal(assistantWindowTitle('Notes', translator('ja')), 'Notes：Tweakableアシスタント');
 });

@@ -608,8 +608,11 @@ export async function containmentPickFolder(
     title: context.t(
       'Share a folder with the assistant (read-only)',
       'Partager un dossier avec l’assistant (lecture seule)',
+      'Einen Ordner für den Assistenten freigeben (schreibgeschützt)',
+      'Compartir una carpeta con el asistente (de solo lectura)',
+      'フォルダーをアシスタントと共有（読み取り専用）',
     ),
-    buttonLabel: context.t('Share', 'Partager'),
+    buttonLabel: context.t('Share', 'Partager', 'Freigeben', 'Compartir', '共有'),
     properties: ['openDirectory' as const],
   };
   const picked =

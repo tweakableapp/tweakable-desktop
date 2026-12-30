@@ -56,6 +56,7 @@ import {
   type NodeRuntime,
 } from './node-runtime';
 import { scrubSecretEnv } from './env-scrub';
+import { quotedNames, type Translate, translator } from './i18n';
 import {
   missingToolchainPieces,
   resolveBuildToolchain,
@@ -93,6 +94,12 @@ export interface BuildDeps {
   toolCacheDir?: string;
   onLog: (level: BuildLogLevel, message: string) => void;
   /**
+   * The language of a failure's `reason` (shown to the user: the recovery
+   * dialog, the crash banner); the log line of the same failure stays
+   * English.
+   */
+  context: Translate;
+  /**
    * The dev-server runtime (runtime-mode.ts 'dev'): when true, only ensure
    * dependencies are installed (npm ci if the lockfile changed) and SKIP
    * `svelte-kit sync` + `vite build`. The app then runs on a `vite dev` server
@@ -111,7 +118,7 @@ export interface BuildResult {
    * Set when the dependency install failed because a package needed to COMPILE
    * native code on this machine (node-gyp) - the structured cause the shell
    * renders in the user's language (see explainNativeInstallFailure for the
-   * English text that goes into `reason`).
+   * text that goes into `reason`).
    */
   nativeBuild?: NativeBuildFailure;
 }
@@ -362,51 +369,113 @@ export function detectNativeInstallFailure(buildDir: string, npmOutput: string):
 }
 
 /**
- * The plain-language explanation (English - it becomes the build `reason`,
- * which the assistant receives verbatim on "Ask the assistant to fix it" and
- * finds in the app's log; the shell renders the same facts translated from the
- * structured NativeBuildFailure).
+ * The plain-language explanation, in `context`'s language: the build `reason`
+ * the recovery dialog shows (the user's language) and the build log reads
+ * (English - buildAppServer logs it with translator('en'), and the assistant
+ * receives the log on "Ask the assistant to fix it"); the shell renders the
+ * same facts from the structured NativeBuildFailure.
  */
-export function explainNativeInstallFailure(f: NativeBuildFailure): string {
-  const alternative =
-    'The usual fix: ask the assistant to replace it with a pure-JavaScript package (or a Node ' +
-    'built-in) that does the same job - no compiler needed and the app stays portable.';
+export function explainNativeInstallFailure(context: Translate, f: NativeBuildFailure): string {
+  const alternative = context.t(
+    'The usual fix: ask the assistant to replace it with a pure-JavaScript package (or a Node built-in) that does the same job - no compiler needed and the app stays portable.',
+    "La solution habituelle : demander à l'assistant de le remplacer par un paquet en pur JavaScript (ou un module intégré de Node) qui fait la même chose - aucun compilateur n'est nécessaire et l'application reste portable.",
+    'Die übliche Lösung: Bitte den Assistenten, es durch ein Paket in reinem JavaScript (oder ein eingebautes Node-Modul) zu ersetzen, das dasselbe leistet - kein Compiler nötig, und die App bleibt portabel.',
+    'La solución habitual: pedirle al asistente que lo reemplace por un paquete en JavaScript puro (o un módulo integrado de Node) que haga lo mismo - no hace falta compilador y la app sigue siendo portable.',
+    '通常の解決策：同じ機能を持つ純粋なJavaScriptのパッケージ（またはNodeの組み込みモジュール）に置き換えるよう、アシスタントに依頼してください。コンパイラーは不要で、アプリの移植性も保たれます。',
+  );
   if (f.glibcLinked && f.glibcLinked.length > 0) {
     // The NEEDED guard (Linux): the install worked, the result is unusable by
-    // design.
-    const list = f.glibcLinked
-      .map((g) => `"${g.package}" (${g.file}: ${g.sonames.join(', ')})`)
-      .join(', ');
-    return (
-      `The install succeeded, but it left native addon${f.glibcLinked.length > 1 ? 's' : ''} ` +
-      `linked against the system C library (glibc): ${list}. The app runs on the bundled Node, ` +
-      `which is musl-linked, so such an addon loads only by accident and can crash - the change ` +
-      `was not applied. ${alternative} A package that publishes musl prebuilds also works.`
+    // design. The addons as each language lists them (its own quotes).
+    const many = f.glibcLinked.length > 1;
+    const list = {
+      en: f.glibcLinked
+        .map((g) => `"${g.package}" (${g.file}: ${g.sonames.join(', ')})`)
+        .join(', '),
+      fr: f.glibcLinked
+        .map((g) => `« ${g.package} » (${g.file} : ${g.sonames.join(', ')})`)
+        .join(', '),
+      de: f.glibcLinked
+        .map((g) => `„${g.package}“ (${g.file}: ${g.sonames.join(', ')})`)
+        .join(', '),
+      es: f.glibcLinked
+        .map((g) => `“${g.package}” (${g.file}: ${g.sonames.join(', ')})`)
+        .join(', '),
+      ja: f.glibcLinked
+        .map((g) => `「${g.package}」（${g.file}：${g.sonames.join('、')}）`)
+        .join('、'),
+    };
+    return context.t(
+      `The install succeeded, but it left native addon${many ? 's' : ''} linked against the system C library (glibc): ${list.en}. The app runs on the bundled Node, which is musl-linked, so such an addon loads only by accident and can crash - the change was not applied. ${alternative} A package that publishes musl prebuilds also works.`,
+      `L'installation a réussi, mais elle a laissé ${many ? 'des modules natifs liés' : 'un module natif lié'} à la bibliothèque C du système (glibc) : ${list.fr}. L'application tourne sur le Node intégré, lié à musl, donc un tel module ne se charge que par accident et peut planter - le changement n'a pas été appliqué. ${alternative} Un paquet qui publie des versions précompilées pour musl fonctionne aussi.`,
+      `Die Installation war erfolgreich, hat aber ${many ? 'native Addons hinterlassen, die' : 'ein natives Addon hinterlassen, das'} gegen die C-Bibliothek des Systems (glibc) gelinkt ${many ? 'sind' : 'ist'}: ${list.de}. Die App läuft auf dem mitgelieferten Node, das gegen musl gelinkt ist, daher lädt ein solches Addon nur zufällig und kann abstürzen - die Änderung wurde nicht übernommen. ${alternative} Ein Paket, das vorkompilierte musl-Builds veröffentlicht, funktioniert ebenfalls.`,
+      `La instalación se completó, pero dejó ${many ? 'complementos nativos enlazados' : 'un complemento nativo enlazado'} con la biblioteca C del sistema (glibc): ${list.es}. La app se ejecuta en el Node incluido, que está enlazado con musl, así que un complemento así solo se carga por casualidad y puede fallar - el cambio no se aplicó. ${alternative} Un paquete que publique versiones precompiladas para musl también funciona.`,
+      `インストールは成功しましたが、システムのCライブラリ（glibc）にリンクされた${many ? '複数の' : ''}ネイティブアドオンが残りました：${list.ja}。アプリは同梱のNode（muslリンク）で動作するため、このようなアドオンは偶然にしか読み込まれず、クラッシュする可能性があります。そのため、変更は適用されませんでした。${alternative}musl向けのビルド済みバイナリを公開しているパッケージも使えます。`,
     );
   }
-  const what =
-    f.packages.length > 0
-      ? `The package${f.packages.length > 1 ? 's' : ''} ${f.packages.map((p) => `"${p}"`).join(', ')} need${f.packages.length > 1 ? '' : 's'}`
-      : 'A dependency needs';
+  const names = quotedNames(f.packages);
+  // What must be compiled: the sentence's start, which every case below goes
+  // on from.
+  const need =
+    f.packages.length > 1
+      ? context.t(
+          `The packages ${names.en} need to be compiled on this machine (node-gyp)`,
+          `Les paquets ${names.fr} doivent être compilés sur cet ordinateur (node-gyp)`,
+          `Die Pakete ${names.de} müssen auf diesem Computer kompiliert werden (node-gyp)`,
+          `Los paquetes ${names.es} deben compilarse en este equipo (node-gyp)`,
+          `パッケージ${names.ja}はこのコンピューターでのコンパイル（node-gyp）が必要です`,
+        )
+      : f.packages.length === 1
+        ? context.t(
+            `The package ${names.en} needs to be compiled on this machine (node-gyp)`,
+            `Le paquet ${names.fr} doit être compilé sur cet ordinateur (node-gyp)`,
+            `Das Paket ${names.de} muss auf diesem Computer kompiliert werden (node-gyp)`,
+            `El paquete ${names.es} debe compilarse en este equipo (node-gyp)`,
+            `パッケージ${names.ja}はこのコンピューターでのコンパイル（node-gyp）が必要です`,
+          )
+        : context.t(
+            'A dependency needs to be compiled on this machine (node-gyp)',
+            'Une dépendance doit être compilée sur cet ordinateur (node-gyp)',
+            'Eine Abhängigkeit muss auf diesem Computer kompiliert werden (node-gyp)',
+            'Una dependencia debe compilarse en este equipo (node-gyp)',
+            '依存関係の1つはこのコンピューターでのコンパイル（node-gyp）が必要です',
+          );
   if (f.platform === 'linux' && f.toolchain === 'bundled') {
-    return (
-      `${what} to be compiled on this machine (node-gyp), and that compile failed. It was ` +
-      `compiled with the bundled musl toolchain (zig + Python + make - nothing from this ` +
-      `machine is used), so this is a build error in the package's C/C++ code, or a package that ` +
-      `cannot build for musl - not a missing tool. ${alternative} Or ask the assistant to read ` +
-      `the compiler output and fix the build.`
+    return context.t(
+      `${need}, and that compile failed. It was compiled with the bundled musl toolchain (zig + Python + make - nothing from this machine is used), so this is a build error in the package's C/C++ code, or a package that cannot build for musl - not a missing tool. ${alternative} Or ask the assistant to read the compiler output and fix the build.`,
+      `${need}, et cette compilation a échoué. Elle a utilisé la chaîne d'outils musl intégrée (zig + Python + make - rien de cet ordinateur n'est utilisé) : c'est donc une erreur de compilation dans le code C/C++ du paquet, ou un paquet qui ne peut pas être compilé pour musl - pas un outil manquant. ${alternative} Ou demandez à l'assistant de lire la sortie du compilateur et de corriger la compilation.`,
+      `${need}, und diese Kompilierung ist fehlgeschlagen. Sie lief mit der mitgelieferten musl-Toolchain (zig + Python + make - nichts von diesem Computer wird verwendet), also ist dies ein Build-Fehler im C/C++-Code des Pakets oder ein Paket, das sich nicht für musl bauen lässt - kein fehlendes Werkzeug. ${alternative} Oder bitte den Assistenten, die Compiler-Ausgabe zu lesen und den Build zu reparieren.`,
+      `${need}, y esa compilación falló. Se usó la cadena de herramientas musl incluida (zig + Python + make - no se usa nada de este equipo), así que es un error de compilación en el código C/C++ del paquete, o un paquete que no se puede compilar para musl - no una herramienta que falte. ${alternative} O pide al asistente que lea la salida del compilador y arregle la compilación.`,
+      `${need}が、そのコンパイルに失敗しました。コンパイルには同梱のmuslツールチェーン（zig + Python + make。このコンピューターのものは何も使われません）が使われたため、これはツールの不足ではなく、パッケージのC/C++コードのビルドエラーか、musl向けにビルドできないパッケージです。${alternative}または、アシスタントにコンパイラーの出力を読んでビルドを修正するよう依頼してください。`,
     );
   }
   if (f.platform === 'linux' && f.toolchain === 'missing') {
-    return (
-      `${what} to be compiled on this machine (node-gyp), and nothing could compile it: this ` +
-      `Core has no bundled build toolchain extracted (a development checkout without ` +
-      `fetched native binaries - "npm run native:fetch", see native/toolchain/BUILD.md), and the system compiler is never used ` +
-      `for an app's native addons (the bundled Node is musl-linked). ${alternative}`
+    return context.t(
+      `${need}, and nothing could compile it: this Core has no bundled build toolchain extracted (a development checkout without fetched native binaries - "npm run native:fetch", see native/toolchain/BUILD.md), and the system compiler is never used for an app's native addons (the bundled Node is musl-linked). ${alternative}`,
+      `${need}, et aucune compilation n'a été possible : ce Core n'a pas de chaîne d'outils de compilation intégrée extraite (une copie de développement sans les binaires natifs récupérés - « npm run native:fetch », voir native/toolchain/BUILD.md), et le compilateur du système n'est jamais utilisé pour les modules natifs d'une application (le Node intégré est lié à musl). ${alternative}`,
+      `${need}, aber hier kann nichts kompiliert werden: In diesem Kern ist keine mitgelieferte Build-Toolchain entpackt (ein Entwicklungs-Checkout ohne abgerufene native Binärdateien - „npm run native:fetch“, siehe native/toolchain/BUILD.md), und der System-Compiler wird nie für die nativen Addons einer App verwendet (das mitgelieferte Node ist gegen musl gelinkt). ${alternative}`,
+      `${need}, y nada pudo compilarlo: este núcleo no tiene extraída ninguna cadena de herramientas de compilación incluida (una copia de desarrollo sin los binarios nativos descargados - “npm run native:fetch”, consulta native/toolchain/BUILD.md), y el compilador del sistema nunca se usa para los complementos nativos de una app (el Node incluido está enlazado con musl). ${alternative}`,
+      `${need}が、コンパイルできるものがありません：このコアには同梱のビルドツールチェーンが展開されておらず（ネイティブバイナリを取得していない開発用チェックアウト：「npm run native:fetch」、native/toolchain/BUILD.mdを参照）、アプリのネイティブアドオンにシステムのコンパイラーが使われることはありません（同梱のNodeはmuslリンクです）。${alternative}`,
     );
   }
-  const found = (v: string | null) => (v ? `found (${v})` : 'not found');
-  const probe = `On this machine: C compiler ${found(f.compiler)}; Python ${found(f.python)}.`;
+  const found = (v: string | null): string =>
+    v
+      ? context.t(
+          `found (${v})`,
+          `trouvé (${v})`,
+          `gefunden (${v})`,
+          `encontrado (${v})`,
+          `あり（${v}）`,
+        )
+      : context.t('not found', 'introuvable', 'nicht gefunden', 'no encontrado', 'なし');
+  const compiler = found(f.compiler);
+  const python = found(f.python);
+  const probe = context.t(
+    `On this machine: C compiler ${compiler}; Python ${python}.`,
+    `Sur cet ordinateur : compilateur C ${compiler} ; Python ${python}.`,
+    `Auf diesem Computer: C-Compiler ${compiler}; Python ${python}.`,
+    `En este equipo: compilador de C ${compiler}; Python ${python}.`,
+    `このコンピューターの検出結果（Cコンパイラー：${compiler}、Python：${python}）。`,
+  );
   let install: string;
   switch (f.platform) {
     case 'linux':
@@ -417,30 +486,47 @@ export function explainNativeInstallFailure(f: NativeBuildFailure): string {
       // symbol + struct layout happens to match and segfaults when one does not
       // (verified). Hence "fragile", and hence the host compiler is never
       // consulted.
-      install =
-        'Installing a C/C++ compiler plus Python 3 does not help here: the app runs on the ' +
-        'bundled Node, which is musl-linked, and an addon built with the system (glibc) ' +
-        'compiler loads only by accident - it can crash at load or corrupt silently - so the ' +
-        'system compiler is never used. The reliable fix is the pure-JavaScript alternative.';
+      install = context.t(
+        'Installing a C/C++ compiler plus Python 3 does not help here: the app runs on the bundled Node, which is musl-linked, and an addon built with the system (glibc) compiler loads only by accident - it can crash at load or corrupt silently - so the system compiler is never used. The reliable fix is the pure-JavaScript alternative.',
+        "Installer un compilateur C/C++ et Python 3 n'aide pas ici : l'application tourne sur le Node intégré, lié à musl, et un module compilé avec le compilateur du système (glibc) ne se charge que par accident - il peut planter au chargement ou corrompre des données sans le signaler - donc le compilateur du système n'est jamais utilisé. La solution fiable est l'alternative en pur JavaScript.",
+        'Einen C/C++-Compiler und Python 3 zu installieren hilft hier nicht: Die App läuft auf dem mitgelieferten Node, das gegen musl gelinkt ist, und ein mit dem System-Compiler (glibc) gebautes Addon lädt nur zufällig - es kann beim Laden abstürzen oder unbemerkt Daten beschädigen - daher wird der System-Compiler nie verwendet. Die verlässliche Lösung ist die Alternative in reinem JavaScript.',
+        'Instalar un compilador de C/C++ y Python 3 no ayuda aquí: la app se ejecuta en el Node incluido, que está enlazado con musl, y un complemento compilado con el compilador del sistema (glibc) solo se carga por casualidad - puede fallar al cargar o corromper datos sin avisar - así que el compilador del sistema nunca se usa. La solución fiable es la alternativa en JavaScript puro.',
+        'C/C++コンパイラーとPython 3をインストールしても、ここでは解決しません：アプリは同梱のNode（muslリンク）で動作するため、システムのコンパイラー（glibc）でビルドしたアドオンはたまたま読み込めるだけで、読み込み時にクラッシュしたり、気づかないうちにデータを壊したりする可能性があります。そのため、システムのコンパイラーは使用されません。確実な解決策は、純粋なJavaScriptの代替手段です。',
+      );
       break;
     case 'darwin':
-      install =
-        'Alternatively, install the Xcode Command Line Tools (run `xcode-select --install` in ' +
-        'Terminal) plus Python 3, then apply the change again.';
+      install = context.t(
+        'Alternatively, install the Xcode Command Line Tools (run `xcode-select --install` in Terminal) plus Python 3, then apply the change again.',
+        'Sinon, installez les Xcode Command Line Tools (lancez `xcode-select --install` dans le Terminal) et Python 3, puis appliquez de nouveau le changement.',
+        'Alternativ installiere die Xcode Command Line Tools (führe `xcode-select --install` im Terminal aus) und Python 3 und übernimm die Änderung dann erneut.',
+        'Como alternativa, instala las Xcode Command Line Tools (ejecuta `xcode-select --install` en Terminal) y Python 3, y luego vuelve a aplicar el cambio.',
+        'または、Xcode Command Line Tools（ターミナルで`xcode-select --install`を実行）とPython 3をインストールしてから、もう一度変更を適用してください。',
+      );
       break;
     case 'win32':
-      install =
-        'Alternatively, install Visual Studio Build Tools with the "Desktop development with C++" ' +
-        'workload (e.g. `winget install Microsoft.VisualStudio.2022.BuildTools`) plus Python 3 ' +
-        '(`winget install Python.Python.3.12`), then apply the change again.';
+      install = context.t(
+        'Alternatively, install Visual Studio Build Tools with the "Desktop development with C++" workload (e.g. `winget install Microsoft.VisualStudio.2022.BuildTools`) plus Python 3 (`winget install Python.Python.3.12`), then apply the change again.',
+        'Sinon, installez Visual Studio Build Tools avec la charge de travail « Développement Desktop en C++ » (par ex. `winget install Microsoft.VisualStudio.2022.BuildTools`) et Python 3 (`winget install Python.Python.3.12`), puis appliquez de nouveau le changement.',
+        'Alternativ installiere die Visual Studio Build Tools mit der Workload „Desktopentwicklung mit C++“ (z. B. `winget install Microsoft.VisualStudio.2022.BuildTools`) und Python 3 (`winget install Python.Python.3.12`) und übernimm die Änderung dann erneut.',
+        'Como alternativa, instala Visual Studio Build Tools con la carga de trabajo “Desarrollo para el escritorio con C++” (por ejemplo, `winget install Microsoft.VisualStudio.2022.BuildTools`) y Python 3 (`winget install Python.Python.3.12`), y luego vuelve a aplicar el cambio.',
+        'または、「C++によるデスクトップ開発」ワークロードを含むVisual Studio Build Tools（例：`winget install Microsoft.VisualStudio.2022.BuildTools`）とPython 3（`winget install Python.Python.3.12`）をインストールしてから、もう一度変更を適用してください。',
+      );
       break;
     default:
-      install =
-        'Alternatively, install a C/C++ compiler plus Python 3, then apply the change again.';
+      install = context.t(
+        'Alternatively, install a C/C++ compiler plus Python 3, then apply the change again.',
+        'Sinon, installez un compilateur C/C++ et Python 3, puis appliquez de nouveau le changement.',
+        'Alternativ installiere einen C/C++-Compiler und Python 3 und übernimm die Änderung dann erneut.',
+        'Como alternativa, instala un compilador de C/C++ y Python 3, y luego vuelve a aplicar el cambio.',
+        'または、C/C++コンパイラーとPython 3をインストールしてから、もう一度変更を適用してください。',
+      );
   }
-  return (
-    `${what} to be compiled on this machine (node-gyp), and that compile failed - the app has no ` +
-    `C/C++ build toolchain of its own. ${probe} ${alternative} ${install}`
+  return context.t(
+    `${need}, and that compile failed - the app has no C/C++ build toolchain of its own. ${probe} ${alternative} ${install}`,
+    `${need}, et cette compilation a échoué - l'application n'a pas sa propre chaîne d'outils de compilation C/C++. ${probe} ${alternative} ${install}`,
+    `${need}, und diese Kompilierung ist fehlgeschlagen - die App hat keine eigene C/C++-Build-Toolchain. ${probe} ${alternative} ${install}`,
+    `${need}, y esa compilación falló - la app no tiene su propia cadena de herramientas de compilación de C/C++. ${probe} ${alternative} ${install}`,
+    `${need}が、そのコンパイルに失敗しました（アプリには独自のC/C++ビルドツールチェーンがありません）。${probe}${alternative}${install}`,
   );
 }
 
@@ -477,7 +563,7 @@ function runProgram(
   rt: NodeRuntime,
   program: string,
   args: string[],
-  deps: BuildDeps,
+  deps: Omit<BuildDeps, 'context'>,
   shimDir: string,
   // The bundled build-toolchain env (Linux: CC/CXX/... -> the shims; see
   // build-toolchain.ts).
@@ -695,6 +781,15 @@ export function readBuildCommand(buildDir: string): string[] | null {
  * place (the supervisor reports the app as unavailable).
  */
 export async function buildAppServer(deps: BuildDeps): Promise<BuildResult> {
+  // A failure: its text logged in English (the build log, which the assistant
+  // receives), returned in the user's language.
+  const fail = (
+    text: (context: Translate) => string,
+    nativeBuild?: NativeBuildFailure,
+  ): BuildResult => {
+    deps.onLog('error', text(translator('en')));
+    return { ok: false, reason: text(deps.context), ...(nativeBuild ? { nativeBuild } : {}) };
+  };
   const rt = resolveNodeRuntime(deps.installDir);
   if (!rt) {
     const reason =
@@ -751,20 +846,28 @@ export async function buildAppServer(deps: BuildDeps): Promise<BuildResult> {
           ...probe,
           ...(toolchainState ? { toolchain: toolchainState } : {}),
         };
-        const reason = explainNativeInstallFailure(nativeBuild);
-        deps.onLog('error', reason);
-        return { ok: false, reason, nativeBuild };
+        return fail((context) => explainNativeInstallFailure(context, nativeBuild), nativeBuild);
       }
       // npm ci fails CLOSED when package.json and the lockfile disagree - the
       // secure outcome, but surface it as an actionable message rather than a
       // bare exit code.
-      const reason = lockfile
-        ? `npm ci failed (exit ${code}). If the app's package.json and package-lock.json are out ` +
-          `of sync, the assistant must update the lockfile (run npm install for the app) so the ` +
-          `dependency change is reviewed before it can be applied.`
-        : `npm install failed (exit ${code}).`;
-      deps.onLog('error', reason);
-      return { ok: false, reason };
+      return fail((context) =>
+        lockfile
+          ? context.t(
+              `npm ci failed (exit ${code}). If the app's package.json and package-lock.json are out of sync, the assistant must update the lockfile (run npm install for the app) so the dependency change is reviewed before it can be applied.`,
+              `npm ci a échoué (code ${code}). Si les fichiers package.json et package-lock.json de l'application ne sont plus synchronisés, l'assistant doit mettre à jour le fichier de verrouillage (lancer npm install pour l'application) afin que le changement de dépendances soit examiné avant de pouvoir être appliqué.`,
+              `npm ci ist fehlgeschlagen (Exit-Code ${code}). Wenn package.json und package-lock.json der App nicht übereinstimmen, muss der Assistent die Lock-Datei aktualisieren (npm install für die App ausführen), damit die Änderung der Abhängigkeiten geprüft wird, bevor sie übernommen werden kann.`,
+              `npm ci falló (código de salida ${code}). Si package.json y package-lock.json de la app no están sincronizados, el asistente debe actualizar el lockfile (ejecutar npm install para la app) para que el cambio de dependencias se revise antes de poder aplicarse.`,
+              `npm ciに失敗しました（終了コード${code}）。アプリのpackage.jsonとpackage-lock.jsonが一致していない場合は、依存関係の変更が適用前に確認されるよう、アシスタントがロックファイルを更新する（アプリに対してnpm installを実行する）必要があります。`,
+            )
+          : context.t(
+              `npm install failed (exit ${code}).`,
+              `npm install a échoué (code ${code}).`,
+              `npm install ist fehlgeschlagen (Exit-Code ${code}).`,
+              `npm install falló (código de salida ${code}).`,
+              `npm installに失敗しました（終了コード${code}）。`,
+            ),
+      );
     }
     if (process.platform === 'linux') {
       // The NEEDED guard: no addon linked against glibc may reach the musl
@@ -780,9 +883,7 @@ export async function buildAppServer(deps: BuildDeps): Promise<BuildResult> {
           ...(toolchainState ? { toolchain: toolchainState } : {}),
           glibcLinked,
         };
-        const reason = explainNativeInstallFailure(nativeBuild);
-        deps.onLog('error', reason);
-        return { ok: false, reason, nativeBuild };
+        return fail((context) => explainNativeInstallFailure(context, nativeBuild), nativeBuild);
       }
       const own = addons.filter((a) => !isForeignLibcPackage(a));
       const foreign = addons.filter(isForeignLibcPackage);
@@ -814,27 +915,43 @@ export async function buildAppServer(deps: BuildDeps): Promise<BuildResult> {
   // stays framework-neutral.
   const argv = readBuildCommand(deps.buildDir);
   if (!argv) {
-    const reason =
-      'The app\'s tweakable.json declares no build command (build.command, e.g. "npm run build").';
-    deps.onLog('error', reason);
-    return { ok: false, reason };
+    return fail((context) =>
+      context.t(
+        'The app\'s tweakable.json declares no build command (build.command, e.g. "npm run build").',
+        "Le fichier tweakable.json de l'application ne déclare aucune commande de compilation (build.command, par ex. « npm run build »).",
+        'Die tweakable.json der App deklariert keinen Build-Befehl (build.command, z. B. „npm run build“).',
+        'El tweakable.json de la app no declara ningún comando de compilación (build.command, por ejemplo, “npm run build”).',
+        'アプリのtweakable.jsonにビルドコマンド（build.command、例：「npm run build」）が宣言されていません。',
+      ),
+    );
   }
 
   const program = argv[0];
+  const command = argv.join(' ');
   if (!NODE_PROGRAMS.has(program)) {
-    const reason =
-      `The app's build command must start with node, npm, or npx (the bundled build runtimes); ` +
-      `got "${argv.join(' ')}". Fix build.command in the app's tweakable.json.`;
-    deps.onLog('error', reason);
-    return { ok: false, reason };
+    return fail((context) =>
+      context.t(
+        `The app's build command must start with node, npm, or npx (the bundled build runtimes); got "${command}". Fix build.command in the app's tweakable.json.`,
+        `La commande de compilation de l'application doit commencer par node, npm ou npx (les environnements de compilation intégrés) ; valeur actuelle : « ${command} ». Corrigez build.command dans le tweakable.json de l'application.`,
+        `Der Build-Befehl der App muss mit node, npm oder npx beginnen (die mitgelieferten Build-Laufzeiten); angegeben ist „${command}“. Korrigiere build.command in der tweakable.json der App.`,
+        `El comando de compilación de la app debe empezar por node, npm o npx (los entornos de compilación incluidos); se recibió “${command}”. Corrige build.command en el tweakable.json de la app.`,
+        `アプリのビルドコマンドは、node、npm、npx（同梱のビルド用ランタイム）のいずれかで始まる必要がありますが、「${command}」が指定されています。アプリのtweakable.jsonのbuild.commandを修正してください。`,
+      ),
+    );
   }
-  deps.onLog('info', `Building app (${argv.join(' ')})...`);
+  deps.onLog('info', `Building app (${command})...`);
   const t0 = Date.now();
   const code = await runProgram(rt, program, argv.slice(1), deps, shimDir, toolchainEnv);
   if (code !== 0) {
-    const reason = `app build failed: \`${argv.join(' ')}\` exited ${code}.`;
-    deps.onLog('error', reason);
-    return { ok: false, reason };
+    return fail((context) =>
+      context.t(
+        `The app build failed: \`${command}\` exited with code ${code}.`,
+        `La compilation de l'application a échoué : \`${command}\` s'est terminé avec le code ${code}.`,
+        `Der Build der App ist fehlgeschlagen: \`${command}\` wurde mit Code ${code} beendet.`,
+        `La compilación de la app falló: \`${command}\` terminó con el código ${code}.`,
+        `アプリのビルドに失敗しました：\`${command}\`が終了コード${code}で終了しました。`,
+      ),
+    );
   }
   deps.onLog('info', `App built in ${Date.now() - t0}ms.`);
   return { ok: true };
@@ -961,7 +1078,7 @@ export async function checkApp(deps: {
   const chunks: string[] = [];
   for (const name of scripts) {
     const lines: string[] = [];
-    const runDeps: BuildDeps = {
+    const runDeps: Omit<BuildDeps, 'context'> = {
       buildDir: deps.dir, // cwd = the approved dist tree (where node_modules + configs live)
       installDir: deps.installDir,
       scratchDir: deps.scratchDir,
@@ -1016,7 +1133,7 @@ export async function runAppTests(deps: {
 
   const shimDir = ensureNodeShimDir(rt, deps.scratchDir);
   const lines: string[] = [];
-  const runDeps: BuildDeps = {
+  const runDeps: Omit<BuildDeps, 'context'> = {
     buildDir: deps.dir, // cwd = the approved dist tree (where node_modules + configs live)
     installDir: deps.installDir,
     scratchDir: deps.scratchDir,

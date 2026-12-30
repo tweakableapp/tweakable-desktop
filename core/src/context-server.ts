@@ -4,7 +4,7 @@
 // context-server.ts - the core-side Context: one object PASSED AS THE FIRST
 // ARGUMENT to every core.db write (and the functions around it), carrying
 //   - the language of the core's own messages (the assistant's language), for
-//     `context.t(en, fr)`, and
+//     `context.t(en, fr, de, es, ja)` (i18n.ts), and
 //   - the transaction's connection while inside runInTransaction()
 //     (db-utils.ts).
 //
@@ -15,8 +15,7 @@
 
 import type BetterSqlite3 from 'better-sqlite3';
 import { getDbClient } from './db';
-
-export type Lang = 'en' | 'fr';
+import { type Lang, langFromLocale, normalizeLang, translate } from './i18n';
 
 export class ContextServer {
   private readonly lang: Lang;
@@ -45,7 +44,7 @@ export class ContextServer {
    * passed along).
    */
   public static createWithLang(lang: unknown): ContextServer {
-    return new ContextServer(lang === 'fr' ? 'fr' : 'en');
+    return new ContextServer(normalizeLang(lang));
   }
 
   /**
@@ -54,7 +53,7 @@ export class ContextServer {
    * configured core.
    */
   public static createForLocale(locale: string): ContextServer {
-    return new ContextServer(locale.toLowerCase().startsWith('fr') ? 'fr' : 'en');
+    return new ContextServer(langFromLocale(locale));
   }
 
   /**
@@ -78,26 +77,33 @@ export class ContextServer {
   }
 
   /**
-   * Inline translation, English first then French.
+   * Inline translation, one text per language (English, French, German,
+   * Spanish, Japanese: i18n.ts), each value inline in its text.
    */
-  public t(enLabel: string, frLabel: string): string {
-    return this.lang === 'fr' ? frLabel : enLabel;
+  public t(
+    enLabel: string,
+    frLabel: string,
+    deLabel: string,
+    esLabel: string,
+    jaLabel: string,
+  ): string {
+    return translate(this.lang, enLabel, frLabel, deLabel, esLabel, jaLabel);
   }
 }
 
 /**
  * The assistant language from the stored settings (shell-config.ts
  * ShellConfig.assistantLang), read here directly so this module does not depend
- * on shell-config (which depends on it). 'en' when unset or the DB is not open
- * yet.
+ * on shell-config (which depends on it). 'en' when unset, not an offered
+ * language or the DB is not open yet.
  */
 function storedAssistantLang(): Lang {
   try {
     const row = getDbClient().prepare('SELECT data FROM core_config WHERE id = 1').get() as
       { data: string } | undefined;
-    return row && (JSON.parse(row.data) as { assistantLang?: unknown }).assistantLang === 'fr'
-      ? 'fr'
-      : 'en';
+    return normalizeLang(
+      row && (JSON.parse(row.data) as { assistantLang?: unknown }).assistantLang,
+    );
   } catch {
     return 'en';
   }

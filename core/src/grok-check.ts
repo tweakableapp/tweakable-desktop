@@ -38,15 +38,21 @@ import type http from 'node:http';
 import {
   CHECK_PROMPT,
   answerChatCompletion,
+  callNeverCameBack,
+  commandExitedWithCode,
+  hookNeverFired,
   judgeCheck,
   missingBinaryNames,
+  offSwitchesUnknown,
   parseChatRequest,
   requestToolNames,
   runCheckLaunch,
   startFakeApi,
+  versionNotNamed,
   type CheckLaunch,
   type CheckResult,
 } from './agent-check';
+import { namesList, type Translate } from './i18n';
 import {
   GROK_CONTEXT_HOOK,
   GROK_DISALLOWED_TOOLS,
@@ -167,15 +173,33 @@ function turnBodies(bodies: string[]): string[] {
 /**
  * What the turn's requests must show beyond judgeCheck (pure): the tool was
  * offered and called (a second turn request carries its result), and none of
- * the tools we remove was offered. Null = fine, else why not.
+ * the tools we remove was offered. Null = fine, else why not (worded by
+ * `tr`).
  */
-export function judgeGrokTools(bodies: string[]): string | null {
+export function judgeGrokTools(bodies: string[], tr: Translate): string | null {
   const turn = turnBodies(bodies);
-  if (!turn.length) return `${GROK_CHECK_TOOL} was not offered to the model`;
-  if (turn.length < 2) return `the ${GROK_CHECK_TOOL} call never came back to the model`;
+  const tool = GROK_CHECK_TOOL;
+  if (!turn.length) {
+    return tr.t(
+      `${tool} was not offered to the model`,
+      `${tool} n’a pas été proposé au modèle`,
+      `${tool} wurde dem Modell nicht angeboten`,
+      `${tool} no se ofreció al modelo`,
+      `${tool}がモデルに提供されませんでした`,
+    );
+  }
+  if (turn.length < 2) return callNeverCameBack(tr, tool);
   const offered = new Set(turn.flatMap(requestToolNames));
   const kept = GROK_DISALLOWED_TOOLS.filter((t) => offered.has(t));
-  return kept.length ? `tools we remove were offered: ${kept.join(', ')}` : null;
+  if (!kept.length) return null;
+  const list = namesList(kept);
+  return tr.t(
+    `tools we remove were offered: ${list.comma}`,
+    `des outils que nous retirons ont été proposés : ${list.comma}`,
+    `Werkzeuge, die wir entfernen, wurden angeboten: ${list.comma}`,
+    `se ofrecieron herramientas que quitamos: ${list.comma}`,
+    `私たちが除外するツールが提供されました：${list.ja}`,
+  );
 }
 
 /**
@@ -203,9 +227,9 @@ export function grokInspectCell(name: string): { vendor: string; surface: string
  * Judge `inspect --json` (pure): every compatibility surface we switch off
  * that has a cell (grokInspectCell) reads `enabled false` from the env, and
  * our hook file is loaded on every event we register. Null = fine, else why
- * not.
+ * not (worded by `tr`).
  */
-export function judgeGrokInspect(stdout: string, hookDir: string): string | null {
+export function judgeGrokInspect(stdout: string, hookDir: string, tr: Translate): string | null {
   let doc: {
     externalCompat?: { cells?: { vendor?: unknown; surface?: unknown; enabled?: unknown }[] };
     hooks?: { event?: unknown; source?: { path?: unknown } }[];
@@ -216,7 +240,13 @@ export function judgeGrokInspect(stdout: string, hookDir: string): string | null
   try {
     doc = JSON.parse(json) as typeof doc;
   } catch {
-    return '`grok inspect --json` did not print JSON';
+    return tr.t(
+      '`grok inspect --json` did not print JSON',
+      '`grok inspect --json` n’a pas affiché de JSON',
+      '`grok inspect --json` hat kein JSON ausgegeben',
+      '`grok inspect --json` no mostró JSON',
+      '`grok inspect --json`がJSONを出力しませんでした',
+    );
   }
   const cells = doc.externalCompat?.cells ?? [];
   for (const name of Object.keys(GROK_OFF_ENV)) {
@@ -224,8 +254,24 @@ export function judgeGrokInspect(stdout: string, hookDir: string): string | null
     if (!want) continue;
     const { vendor, surface } = want;
     const cell = cells.find((c) => c?.vendor === vendor && c?.surface === surface);
-    if (!cell) return `Grok no longer reports its ${vendor} ${surface} compatibility`;
-    if (cell.enabled !== false) return `${name}=0 did not turn ${vendor} ${surface} off`;
+    if (!cell) {
+      return tr.t(
+        `Grok no longer reports its ${vendor} ${surface} compatibility`,
+        `Grok n’indique plus sa compatibilité avec ${vendor} ${surface}`,
+        `Grok meldet seine Kompatibilität mit ${vendor} ${surface} nicht mehr`,
+        `Grok ya no indica su compatibilidad con ${vendor} ${surface}`,
+        `Grokが${vendor} ${surface}の互換性を報告しなくなりました`,
+      );
+    }
+    if (cell.enabled !== false) {
+      return tr.t(
+        `${name}=0 did not turn ${vendor} ${surface} off`,
+        `${name}=0 n’a pas désactivé ${vendor} ${surface}`,
+        `${name}=0 hat ${vendor} ${surface} nicht ausgeschaltet`,
+        `${name}=0 no desactivó ${vendor} ${surface}`,
+        `${name}=0で${vendor} ${surface}が無効になりませんでした`,
+      );
+    }
   }
   const real = (p: string) => {
     try {
@@ -239,7 +285,13 @@ export function judgeGrokInspect(stdout: string, hookDir: string): string | null
   );
   for (const event of GROK_HOOK_EVENTS) {
     if (!ours.some((h) => h.event === snakeEvent(event))) {
-      return `our ${event} hook is not loaded`;
+      return tr.t(
+        `our ${event} hook is not loaded`,
+        `notre hook ${event} n’est pas chargé`,
+        `unser ${event}-Hook wird nicht geladen`,
+        `nuestro hook ${event} no está cargado`,
+        `私たちの${event}フックが読み込まれていません`,
+      );
     }
   }
   return null;
@@ -301,6 +353,10 @@ export interface GrokCheckOptions {
     apiPort: number,
   ) => CheckLaunch | Promise<CheckLaunch>;
   timeoutMs?: number;
+  /**
+   * Words a failure's detail (Settings > AI shows it).
+   */
+  tr: Translate;
 }
 
 /**
@@ -309,10 +365,9 @@ export interface GrokCheckOptions {
 const PROBE_TIMEOUT_MS = 20_000;
 
 export async function checkGrok(opts: GrokCheckOptions): Promise<CheckResult> {
+  const { tr } = opts;
   const missing = await missingOffSwitches(opts.binary).catch((err: unknown) => [String(err)]);
-  if (missing.length) {
-    return { ok: false, detail: `off switches unknown to this version: ${missing.join(', ')}` };
-  }
+  if (missing.length) return { ok: false, detail: offSwitchesUnknown(tr, missing) };
   const api = await startFakeChatApi();
   try {
     fs.mkdirSync(opts.configDir, { recursive: true });
@@ -329,6 +384,7 @@ export async function checkGrok(opts: GrokCheckOptions): Promise<CheckResult> {
         launch: () => opts.launch(opts.binary, args, env, api.port),
         cwd: opts.cwd,
         timeoutMs,
+        tr,
         prepare: (cmd) => {
           fs.writeFileSync(configFile, grokCheckConfigToml(cmd.apiPort ?? api.port));
           return cmd;
@@ -338,30 +394,33 @@ export async function checkGrok(opts: GrokCheckOptions): Promise<CheckResult> {
     const reported = version.code === 0 ? parseGrokVersion(version.output) : null;
     if (reported !== opts.version) {
       const said = version.output.trim().slice(0, 200);
-      return { ok: false, detail: `\`--version\` did not name ${opts.version}: ${said}` };
+      return { ok: false, detail: versionNotNamed(tr, opts.version, said) };
     }
     const turn = await run(grokCheckArgs(opts.instructions), opts.timeoutMs ?? 90_000);
-    const check = judgeCheck({
-      ...turn,
-      bodies: turnBodies(api.bodies).slice(-1),
-      events: opts.events(),
-      prompts: opts.prompts(),
-      instructionsMarker: opts.instructionsMarker,
-      instructionsVia: '--rules',
-      contextMarker: opts.contextMarker,
-      contextVia: GROK_CONTEXT_HOOK,
-    });
+    const check = judgeCheck(
+      {
+        ...turn,
+        bodies: turnBodies(api.bodies).slice(-1),
+        events: opts.events(),
+        prompts: opts.prompts(),
+        instructionsMarker: opts.instructionsMarker,
+        instructionsVia: '--rules',
+        contextMarker: opts.contextMarker,
+        contextVia: GROK_CONTEXT_HOOK,
+      },
+      tr,
+    );
     if (!check.ok) return check;
-    const tools = judgeGrokTools(api.bodies);
+    const tools = judgeGrokTools(api.bodies, tr);
     if (tools) return { ok: false, detail: tools };
     if (!opts.events().includes(GROK_CONTEXT_HOOK)) {
-      return { ok: false, detail: `the ${GROK_CONTEXT_HOOK} hook never fired` };
+      return { ok: false, detail: hookNeverFired(tr, GROK_CONTEXT_HOOK) };
     }
     const inspect = await run(GROK_INSPECT_ARGS, PROBE_TIMEOUT_MS);
     if (inspect.code !== 0) {
-      return { ok: false, detail: `\`grok inspect\` exited with code ${inspect.code}` };
+      return { ok: false, detail: commandExitedWithCode(tr, 'grok inspect', inspect.code) };
     }
-    const seen = judgeGrokInspect(inspect.output, path.dirname(hookFile));
+    const seen = judgeGrokInspect(inspect.output, path.dirname(hookFile), tr);
     if (seen) return { ok: false, detail: seen };
     return {
       ok: true,

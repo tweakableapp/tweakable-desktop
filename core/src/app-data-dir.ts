@@ -38,6 +38,7 @@ import BetterSqlite3 from 'better-sqlite3';
 import { quoteIdent } from './data-dump';
 import { APP_DATA_FILES, DB_SIDECARS, dataDbProblem } from './data-replace';
 import { errorText } from './error-text';
+import { translator } from './i18n';
 
 export const APP_DATA_DIRNAME = 'data';
 export const DATA_BEFORE_MOVE_DIRNAME = 'data-before-move';
@@ -184,7 +185,7 @@ function tableShape(file: string): TableShape {
  * Why the database copy `copy` is not a faithful copy of `src`, or null.
  */
 function copyProblem(src: string, copy: string): string | null {
-  const broken = dataDbProblem(copy);
+  const broken = dataDbProblem(copy, translator('en'));
   if (broken) return `the copy is not usable: ${broken}`;
   const a = tableShape(src);
   const b = tableShape(copy);

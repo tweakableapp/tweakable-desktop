@@ -37,13 +37,24 @@ import path from 'node:path';
 import { commitStagedInstall, type InstallResult } from './agent-cli';
 import {
   DOWNLOAD_STALL_MS,
+  checksumMismatch,
+  checksumVerifiedLine,
   downloadFile,
+  downloadNotUnpacked,
+  downloadingLine,
   executableMagicOk,
+  failedLine,
   isSha256Hex,
   isSha512Hex,
   megabytes,
+  noDownloadKnown,
+  notAVendorDownload,
+  notAnExecutableHere,
+  notInstalled,
+  shownName,
 } from './agent-download';
 import { errorText } from './error-text';
+import type { Translate } from './i18n';
 import {
   VIBE_APP_SERVER_DIR,
   VIBE_VERSION,
@@ -57,7 +68,7 @@ import {
   type VibeDownload,
   type VibePlatform,
 } from './vibe';
-import { unpackZip, type ZipMember } from './zip-reader';
+import { notAZipArchive, unpackZip, type ZipMember } from './zip-reader';
 
 /**
  * A download larger than this is not one of Vibe's (3.2.7: 97-155 MiB).
@@ -98,19 +109,18 @@ export function vibeDownloadChecksum(
 
 /**
  * What a finished download must pass (pure, for the tests): a zip, with the
- * expected checksum. Null = it passed, else why not.
+ * expected checksum. Null = it passed, else why not (worded by `tr`).
  */
 export function judgeVibeDownload(
   got: { head: Uint8Array; digest: string },
   expected: string,
+  tr: Translate,
 ): string | null {
   const h = got.head;
   if (!(h[0] === 0x50 && h[1] === 0x4b && h[2] === 0x03 && h[3] === 0x04)) {
-    return 'not a zip archive';
+    return notAZipArchive(tr);
   }
-  if (got.digest !== expected) {
-    return `its checksum ${got.digest} is not the expected ${expected}`;
-  }
+  if (got.digest !== expected) return checksumMismatch(tr, got.digest, expected);
   return null;
 }
 
@@ -129,14 +139,27 @@ export function vibeProgramMagicOk(plat: VibePlatform, head: Uint8Array): boolea
 /**
  * Which member of the back end's zip goes where (pure): its program and
  * everything under `_internal/`, at the same place below the app-server
- * folder; anything else throws (an archive packed another way).
+ * folder; anything else throws (an archive packed another way; the text
+ * worded by `tr`).
  */
-export function vibeAppServerPick(plat: VibePlatform): (m: ZipMember) => string | null {
+export function vibeAppServerPick(
+  plat: VibePlatform,
+  tr: Translate,
+): (m: ZipMember) => string | null {
   return (m) => {
     const rel = m.name.replace(/\/$/, '');
     if (rel === plat.appServer && m.kind === 'file') return rel;
     if (rel === '_internal' || rel.startsWith('_internal/')) return rel;
-    throw new Error(`the back end's archive holds an unexpected ${JSON.stringify(m.name)}`);
+    const n = shownName(m.name);
+    throw new Error(
+      tr.t(
+        `the back end's archive holds an unexpected "${n}"`,
+        `l’archive du back-end contient un élément inattendu, « ${n} »`,
+        `das Archiv des Backends enthält ein unerwartetes „${n}“`,
+        `el archivo zip del backend contiene un elemento inesperado, “${n}”`,
+        `バックエンドのアーカイブに想定外の「${n}」が含まれています`,
+      ),
+    );
   };
 }
 
@@ -154,6 +177,10 @@ export interface VibeInstallOptions {
    * Progress lines for the panel's consent card.
    */
   onOutput: (text: string) => void;
+  /**
+   * Words the progress lines and a failure (the install card shows both).
+   */
+  tr: Translate;
   /**
    * Both files to fetch, with their checksum; default: the pinned version's
    * (vibe.ts vibePinnedDownloads). A version from the update channel passes
@@ -186,12 +213,18 @@ function headOf(file: string, n = 4): Uint8Array {
  * Install `version` into `installDir` (a no-op when it is there already).
  */
 export async function installVibe(opts: VibeInstallOptions): Promise<InstallResult> {
-  const { installDir, plat, version, onOutput } = opts;
+  const { installDir, plat, version, onOutput, tr } = opts;
   const already = findVibeInstall(installDir, plat);
   if (already) return { ok: true, binary: already };
   const fail = (why: string): InstallResult => ({
     ok: false,
-    error: `could not install Vibe ${version}: ${why}`,
+    error: tr.t(
+      `could not install Vibe ${version}: ${why}`,
+      `impossible d’installer Vibe ${version} : ${why}`,
+      `Vibe ${version} konnte nicht installiert werden: ${why}`,
+      `no se pudo instalar Vibe ${version}: ${why}`,
+      `Vibe ${version}をインストールできませんでした：${why}`,
+    ),
   });
   const sources =
     opts.downloads !== undefined
@@ -199,16 +232,28 @@ export async function installVibe(opts: VibeInstallOptions): Promise<InstallResu
       : version === VIBE_VERSION
         ? vibePinnedDownloads(plat)
         : null;
-  if (!sources) return fail('no download is known for this version');
+  if (!sources) return fail(noDownloadKnown(tr));
   for (const kind of ['acp', 'appServer'] as const) {
     const s = sources[kind];
-    if (!s || !isVibeDownloadUrl(s.url)) return fail(`${s?.url} is not a Mistral download`);
-    if (!vibeDownloadChecksum(s)) return fail('its checksum is not a SHA-512 or a SHA-256');
+    if (!s || !isVibeDownloadUrl(s.url)) {
+      return fail(notAVendorDownload(tr, String(s?.url), 'Mistral'));
+    }
+    if (!vibeDownloadChecksum(s)) {
+      return fail(
+        tr.t(
+          'its checksum is not a SHA-512 or a SHA-256',
+          'sa somme de contrôle n’est ni un SHA-512 ni un SHA-256',
+          'die Prüfsumme ist weder ein SHA-512 noch ein SHA-256',
+          'su suma de comprobación no es un SHA-512 ni un SHA-256',
+          'チェックサムがSHA-512でもSHA-256でもありません',
+        ),
+      );
+    }
   }
 
   const staging = `${installDir}.partial-${process.pid}`;
   const giveUp = (why: string): InstallResult => {
-    onOutput(`  failed: ${why}\n`);
+    onOutput(failedLine(tr, why));
     fs.rmSync(staging, { recursive: true, force: true });
     return fail(why);
   };
@@ -221,18 +266,19 @@ export async function installVibe(opts: VibeInstallOptions): Promise<InstallResu
     const source = sources[kind];
     const sum = vibeDownloadChecksum(source)!;
     const file = path.join(staging, `${kind}.download`);
-    onOutput(`Downloading ${source.url}\n`);
+    onOutput(downloadingLine(tr, source.url));
     const got = await downloadFile(source.url, file, {
       fetchImpl: opts.fetchImpl ?? fetch,
       stallMs: opts.stallMs ?? DOWNLOAD_STALL_MS,
       onOutput,
       hash: sum.hash,
       maxBytes: VIBE_MAX_DOWNLOAD_BYTES,
+      tr,
     });
     if ('error' in got) return got;
-    const why = judgeVibeDownload(got, sum.hex);
+    const why = judgeVibeDownload(got, sum.hex, tr);
     if (why) return { error: why };
-    onOutput('  checksum verified\n');
+    onOutput(checksumVerifiedLine(tr));
     return file;
   };
 
@@ -246,32 +292,60 @@ export async function installVibe(opts: VibeInstallOptions): Promise<InstallResu
       pick: (m) => (m.name === inner && m.kind === 'file' ? plat.ui : null),
       maxMembers: VIBE_MAX_ZIP_MEMBERS,
       maxBytes: VIBE_MAX_UI_BYTES,
+      tr,
     });
     fs.rmSync(acp, { force: true });
-    if (unpackedUi.files !== 1) return giveUp(`the archive holds no ${inner}`);
-    onOutput(`  ${plat.ui} unpacked (${megabytes(unpackedUi.bytes)} MB)\n`);
+    if (unpackedUi.files !== 1) return giveUp(archiveLacks(tr, inner));
+    const uiName = plat.ui;
+    const uiMb = megabytes(unpackedUi.bytes);
+    onOutput(
+      tr.t(
+        `  ${uiName} unpacked (${uiMb} MB)\n`,
+        `  ${uiName} décompressé (${uiMb} Mo)\n`,
+        `  ${uiName} entpackt (${uiMb} MB)\n`,
+        `  ${uiName} descomprimido (${uiMb} MB)\n`,
+        `  ${uiName}を展開しました（${uiMb} MB）\n`,
+      ),
+    );
 
     const server = await fetchOne('appServer');
     if (typeof server !== 'string') return giveUp(server.error);
     const unpackedServer = await unpackZip(server, path.join(staging, VIBE_APP_SERVER_DIR), {
-      pick: vibeAppServerPick(plat),
+      pick: vibeAppServerPick(plat, tr),
       allowLinks: true,
       maxMembers: VIBE_MAX_ZIP_MEMBERS,
       maxBytes: VIBE_MAX_APP_SERVER_BYTES,
+      tr,
     });
     fs.rmSync(server, { force: true });
-    if (!fs.existsSync(appServer)) return giveUp(`the archive holds no ${plat.appServer}`);
+    if (!fs.existsSync(appServer)) return giveUp(archiveLacks(tr, plat.appServer));
+    const name = plat.appServer;
+    const files = unpackedServer.files;
+    const mb = megabytes(unpackedServer.bytes);
     onOutput(
-      `  ${plat.appServer} unpacked (${unpackedServer.files} files, ` +
-        `${megabytes(unpackedServer.bytes)} MB)\n`,
+      files === 1
+        ? tr.t(
+            `  ${name} unpacked (1 file, ${mb} MB)\n`,
+            `  ${name} décompressé (1 fichier, ${mb} Mo)\n`,
+            `  ${name} entpackt (1 Datei, ${mb} MB)\n`,
+            `  ${name} descomprimido (1 archivo, ${mb} MB)\n`,
+            `  ${name}を展開しました（1ファイル、${mb} MB）\n`,
+          )
+        : tr.t(
+            `  ${name} unpacked (${files} files, ${mb} MB)\n`,
+            `  ${name} décompressé (${files} fichiers, ${mb} Mo)\n`,
+            `  ${name} entpackt (${files} Dateien, ${mb} MB)\n`,
+            `  ${name} descomprimido (${files} archivos, ${mb} MB)\n`,
+            `  ${name}を展開しました（${files}ファイル、${mb} MB）\n`,
+          ),
     );
   } catch (err) {
-    return giveUp(`could not unpack the download: ${errorText(err)}`);
+    return giveUp(downloadNotUnpacked(tr, errorText(err)));
   }
 
   for (const program of [ui, appServer]) {
     if (!vibeProgramMagicOk(plat, headOf(program))) {
-      return giveUp(`${path.basename(program)} is not an executable for this system`);
+      return giveUp(notAnExecutableHere(tr, path.basename(program)));
     }
     if (!plat.build.startsWith('windows')) fs.chmodSync(program, 0o755);
   }
@@ -280,6 +354,20 @@ export async function installVibe(opts: VibeInstallOptions): Promise<InstallResu
     installDir,
     (dir) => findVibeInstall(dir, plat),
     plat.ui,
+    tr,
   );
-  return installed.ok ? installed : fail(installed.error ?? 'not installed');
+  return installed.ok ? installed : fail(installed.error ?? notInstalled(tr));
+}
+
+/**
+ * "the archive holds no <name>".
+ */
+function archiveLacks(tr: Translate, name: string): string {
+  return tr.t(
+    `the archive holds no ${name}`,
+    `l’archive ne contient pas ${name}`,
+    `das Archiv enthält ${name} nicht`,
+    `el archivo zip no contiene ${name}`,
+    `アーカイブに${name}が含まれていません`,
+  );
 }

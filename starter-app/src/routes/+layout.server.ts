@@ -1,7 +1,7 @@
 //==============================================================================
 // +layout.server.ts - seed the app's interface language for the first render.
 //
-// The app owns its language (Settings > General, persisted in the app's own
+// The app owns its language (in its Settings, persisted in the app's own
 // database). We read it on the SERVER so the very first paint - titlebar, page,
 // settings - is already in the right language (no flash, no client round-trip).
 // +layout.svelte hands it to the shared Context. Like the layout sizes, this is

@@ -15,14 +15,12 @@
   //============================================================================
 
   import { getAppContext } from '$lib/common/context.svelte';
+  import { langFromLocale } from '$lib/common/i18n';
 
   const { detail = '' }: { detail?: string } = $props();
 
   const tw = () => (typeof window !== 'undefined' ? window.tweakable : undefined);
-  const browserLang =
-    typeof navigator !== 'undefined' && String(navigator.language).toLowerCase().startsWith('fr')
-      ? 'fr'
-      : 'en';
+  const browserLang = langFromLocale(typeof navigator !== 'undefined' ? navigator.language : '');
   const context = getAppContext(browserLang);
 
   // Report to the app's own main process (it prints it on the output the core
@@ -67,11 +65,22 @@
 
 <div class="tw-recover">
   <div class="tw-recover-card">
-    <h1>{context.t('This app ran into an error', 'Cette application a rencontré une erreur')}</h1>
+    <h1>
+      {context.t(
+        'This app ran into an error',
+        'Cette application a rencontré une erreur',
+        'In dieser App ist ein Fehler aufgetreten',
+        'Esta app encontró un error',
+        'このアプリでエラーが発生しました',
+      )}
+    </h1>
     <p>
       {context.t(
         'Something in the app broke while showing this page. Your data is safe. You can reload, or open the assistant to fix it or restore the last working version.',
         "Une erreur s'est produite pendant l'affichage de cette page. Vos données sont intactes. Vous pouvez recharger, ou ouvrir l'assistant pour corriger le problème ou restaurer la dernière version fonctionnelle.",
+        'Beim Anzeigen dieser Seite ist in der App etwas schiefgelaufen. Deine Daten sind sicher. Du kannst neu laden oder den Assistenten öffnen, um es zu beheben oder die letzte funktionierende Version wiederherzustellen.',
+        'Algo en la app falló al mostrar esta página. Tus datos están a salvo. Puedes recargar, o abrir el asistente para arreglarlo o restaurar la última versión que funcionaba.',
+        'このページの表示中にアプリで問題が発生しました。データは安全です。再読み込みするか、アシスタントを開いて、修正するか最後に動作していたバージョンに戻すことができます。',
       )}
     </p>
     {#if detail}
@@ -79,19 +88,34 @@
     {/if}
     <div class="tw-recover-actions">
       <button type="button" class="primary" onclick={reload}>
-        {context.t('Reload', 'Recharger')}
+        {context.t('Reload', 'Recharger', 'Neu laden', 'Recargar', '再読み込み')}
       </button>
       <button type="button" class="secondary" onclick={askAssistant}>
-        {context.t('Ask the assistant to fix it', "Demander à l'assistant de corriger")}
+        {context.t(
+          'Ask the assistant to fix it',
+          "Demander à l'assistant de corriger",
+          'Vom Assistenten beheben lassen',
+          'Pedir al asistente que lo corrija',
+          'アシスタントに修正を依頼',
+        )}
       </button>
       <button type="button" class="secondary" onclick={copy}>
-        {context.t('Copy error', "Copier l'erreur")}
+        {context.t(
+          'Copy error',
+          "Copier l'erreur",
+          'Fehler kopieren',
+          'Copiar el error',
+          'エラーをコピー',
+        )}
       </button>
     </div>
     <p class="tw-recover-hint">
       {context.t(
-        'Opening the assistant copies the error to your clipboard - paste it and ask for a fix, or use its History to restore a working version.',
-        "Ouvrir l'assistant copie l'erreur dans le presse-papiers - collez-la et demandez une correction, ou utilisez son Historique pour restaurer une version fonctionnelle.",
+        'Opening the assistant copies the error to your clipboard - paste it and ask for a fix, or restore a working version in its Settings > Changes history.',
+        "L'ouverture de l'assistant copie l'erreur dans votre presse-papiers - collez-la et demandez une correction, ou restaurez une version fonctionnelle dans ses Paramètres > Historique des modifications.",
+        'Beim Öffnen des Assistenten wird der Fehler in deine Zwischenablage kopiert - füge ihn ein und bitte um eine Korrektur, oder stelle in den Einstellungen des Assistenten unter „Änderungsverlauf“ eine funktionierende Version wieder her.',
+        'Al abrir el asistente, el error se copia en tu portapapeles: pégalo y pide que lo arregle, o restaura una versión que funcione en Ajustes > Historial de cambios del asistente.',
+        'アシスタントを開くと、エラーがクリップボードにコピーされます。貼り付けて修正を依頼するか、アシスタントの設定 > 変更履歴から動作するバージョンを復元してください。',
       )}
     </p>
   </div>

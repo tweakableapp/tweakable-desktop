@@ -61,9 +61,12 @@
     license.info?.pro
       ? context.t(
           `Tweakable Pro - Registered to: ${license.info.pro.registeredName}`,
-          `Tweakable Pro - Enregistrée à\u00a0: ${license.info.pro.registeredName}`,
+          `Tweakable Pro - Enregistrée à : ${license.info.pro.registeredName}`,
+          `Tweakable Pro - Registriert für: ${license.info.pro.registeredName}`,
+          `Tweakable Pro - Registrado a nombre de: ${license.info.pro.registeredName}`,
+          `Tweakable Pro（登録者：${license.info.pro.registeredName}）`,
         )
-      : context.t('Tweakable - assistant', 'Tweakable - assistant'),
+      : context.t('Tweakable - assistant', 'Tweakable - assistant', 'Tweakable - Assistent', 'Tweakable - asistente', 'Tweakable：アシスタント'),
   );
   /**
    * The same title in parts (the words, the colon, the licensee's name), so the
@@ -72,7 +75,7 @@
    */
   let titleLead = $derived(
     license.info?.pro
-      ? context.t('Tweakable Pro - Registered to', 'Tweakable Pro - Enregistrée à')
+      ? context.t('Tweakable Pro - Registered to', 'Tweakable Pro - Enregistrée à', 'Tweakable Pro - Registriert für', 'Tweakable Pro - Registrado a nombre de', 'Tweakable Pro：登録者')
       : assistantTitle,
   );
 
@@ -83,7 +86,7 @@
    * out of view.
    */
   let appIdentity = $state<AssistantAppIdentity>({ name: '', icon: null, glyph: null });
-  let appName = $derived(appIdentity.name || context.t('This app', 'Cette application'));
+  let appName = $derived(appIdentity.name || context.t('This app', 'Cette application', 'Diese App', 'Esta app', 'このアプリ'));
 
   /**
    * The maximize state, so the custom max/restore button tracks the real
@@ -123,7 +126,13 @@
   <span class="a-brand">
     <!-- The app this assistant belongs to. no-drag so it gets the hover (a drag
          region swallows the mouse). -->
-    <span class="a-app" role="img" aria-label={context.t(`Assistant for ${appName}`, `Assistant de ${appName}`)}>
+    <span class="a-app" role="img" aria-label={context.t(
+      `Assistant for ${appName}`,
+      `Assistant de ${appName}`,
+      `Assistent für ${appName}`,
+      `Asistente de ${appName}`,
+      `${appName}のアシスタント`,
+    )}>
       {#snippet appIcon(size: 'chip' | 'card')}
         <span
           class="a-app-icon"
@@ -152,7 +161,13 @@
         {@render appIcon('card')}
         <span class="a-app-card-text">
           <span class="a-app-card-name">{appName}</span>
-          <span class="a-app-card-sub">{context.t('This assistant changes this app', 'Cet assistant modifie cette application')}</span>
+          <span class="a-app-card-sub">{context.t(
+            'This assistant changes this app',
+            'Cet assistant modifie cette application',
+            'Dieser Assistent ändert diese App',
+            'Este asistente modifica esta app',
+            'このアシスタントはこのアプリを変更します',
+          )}</span>
         </span>
       </span>
     </span>
@@ -166,7 +181,7 @@
     <span class="a-title" class:is-pro={!!license.info?.pro} title={assistantTitle}>
       <span class="a-title-lead">{titleLead}</span>
       {#if license.info?.pro}
-        <span class="a-title-colon">{context.t(':', '\u00a0:')}</span>
+        <span class="a-title-colon">{context.t(':', '\u00a0:', ':', ':', '：')}</span>
         <span class="a-title-name">{license.info.pro.registeredName}</span>
       {/if}
     </span>
@@ -181,6 +196,9 @@
         title={context.t(
           'This is a paid app on trial. Click to enter your serial.',
           "Ceci est une application payante en essai. Cliquez pour saisir votre numéro de série.",
+          'Das ist eine kostenpflichtige App in der Testphase. Klicke, um deine Seriennummer einzugeben.',
+          'Esta es una app de pago en prueba. Haz clic para escribir tu número de serie.',
+          'これは試用期間中の有料アプリです。クリックしてシリアル番号を入力してください。',
         )}>
         <svg
           viewBox="0 0 24 24"
@@ -197,10 +215,13 @@
         </svg>
         <span
           >{license.info.badge.kind === 'expired'
-            ? context.t('Trial ended', 'Essai terminé')
+            ? context.t('Trial ended', 'Essai terminé', 'Testphase abgelaufen', 'Prueba terminada', '試用期間終了')
             : context.t(
                 `Trial - ${license.info.badge.trialDaysLeft ?? 0}d`,
                 `Essai - ${license.info.badge.trialDaysLeft ?? 0}j`,
+                `Testphase - ${license.info.badge.trialDaysLeft ?? 0} T.`,
+                `Prueba - ${license.info.badge.trialDaysLeft ?? 0}d`,
+                `試用期間：残り${license.info.badge.trialDaysLeft ?? 0}日`,
               )}</span>
       </button>
     {/if}
@@ -219,7 +240,7 @@
           <path d="M12 9v4" />
           <path d="M12 16h.01" />
         </svg>
-        <span>{context.t('Careful mode', 'Mode prudent')}</span>
+        <span>{context.t('Careful mode', 'Mode prudent', 'Vorsichtsmodus', 'Modo prudente', '慎重モード')}</span>
       </button>
     {/if}
     {#if showNetPill && net.info}
@@ -232,20 +253,32 @@
           ? context.t(
               'The network bridge is unavailable on this machine, so the sandboxed Run tool’s outbound UDP is NOT blocked (TCP and HTTP still go only through the egress allow-list). Click to review.',
               'Le pont réseau est indisponible sur cette machine : l’UDP sortant de l’outil Run n’est PAS bloqué (le TCP et le HTTP passent toujours uniquement par la liste d’autorisation). Cliquez pour gérer.',
+              'Die Netzwerkbrücke ist auf diesem Rechner nicht verfügbar, daher wird ausgehendes UDP des Run-Werkzeugs in der Sandbox NICHT blockiert (TCP und HTTP laufen weiterhin nur über die Egress-Zulassungsliste). Klicke zum Prüfen.',
+              'El puente de red no está disponible en este equipo, así que el UDP saliente de la herramienta Run en el sandbox NO está bloqueado (TCP y HTTP siguen pasando solo por la lista de salida permitida). Haz clic para revisar.',
+              'このマシンではネットワークブリッジが使えないため、サンドボックス化されたRunツールの外向きUDPはブロックされません（TCPとHTTPは引き続き外部通信の許可リストだけを通ります）。クリックして確認してください。',
             )
           : net.info.mode === 'none'
             ? context.t(
                 'This kernel is too old to confine the assistant’s network, so the sandboxed Run tool has NO network. Click to review or allow it.',
                 'Ce noyau est trop ancien pour confiner le réseau de l’assistant : l’outil Run n’a AUCUN accès réseau. Cliquez pour gérer.',
+                'Dieser Kernel ist zu alt, um das Netzwerk des Assistenten zu isolieren, daher hat das Run-Werkzeug in der Sandbox KEIN Netzwerk. Klicke, um das zu prüfen oder es zu erlauben.',
+                'Este kernel es demasiado antiguo para aislar la red del asistente, así que la herramienta Run del sandbox NO tiene red. Haz clic para revisarlo o permitirla.',
+                'このカーネルは古すぎてアシスタントのネットワークを隔離できないため、サンドボックス化されたRunツールはネットワークを一切使えません。クリックして確認するか、許可してください。',
               )
             : net.info.mode === 'open'
               ? context.t(
                   'Network confinement is OFF: the sandboxed Run tool can reach any host (you approved this). Click to review.',
                   'Confinement réseau DÉSACTIVÉ : l’outil Run peut joindre n’importe quel hôte (approuvé). Cliquez pour gérer.',
+                  'Netzwerk-Isolierung ist AUS: Das Run-Werkzeug in der Sandbox kann jeden Host erreichen (du hast das genehmigt). Klicke zum Prüfen.',
+                  'El aislamiento de red está DESACTIVADO: la herramienta Run del sandbox puede conectarse a cualquier host (lo aprobaste tú). Haz clic para revisarlo.',
+                  'ネットワークの隔離がオフです：サンドボックス内のRunツールはどのホストにも接続できます（承認済み）。クリックして確認してください。',
                 )
               : context.t(
                   'The sandboxed Run tool is disabled: this kernel can neither confine nor cut its network. Click to review.',
                   'L’outil Run est désactivé : ce noyau ne peut ni confiner ni couper son réseau. Cliquez pour gérer.',
+                  'Das Run-Werkzeug in der Sandbox ist deaktiviert: Dieser Kernel kann es weder isolieren noch vom Netzwerk trennen. Klicke zum Prüfen.',
+                  'La herramienta Run del sandbox está desactivada: este kernel no puede aislarla ni cortar su red. Haz clic para revisarlo.',
+                  'サンドボックス化されたRunツールは無効です：このカーネルではそのネットワークを隔離することも遮断することもできません。クリックして確認してください。',
                 )}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z" />
@@ -254,19 +287,19 @@
         </svg>
         <span
           >{!net.info.udpContained
-            ? context.t('UDP not blocked', 'UDP non bloqué')
+            ? context.t('UDP not blocked', 'UDP non bloqué', 'UDP nicht blockiert', 'UDP no bloqueado', 'UDPはブロックされていません')
             : net.info.mode === 'none'
-              ? context.t('No network', 'Sans réseau')
+              ? context.t('No network', 'Sans réseau', 'Kein Netzwerk', 'Sin red', 'ネットワークなし')
               : net.info.mode === 'open'
-                ? context.t('Network unconfined', 'Réseau non confiné')
-                : context.t('Run disabled', 'Exécution désactivée')}</span>
+                ? context.t('Network unconfined', 'Réseau non confiné', 'Netzwerk nicht isoliert', 'Red sin aislar', 'ネットワークの隔離なし')
+                : context.t('Run disabled', 'Exécution désactivée', 'Run deaktiviert', 'Run desactivada', 'Runツール無効')}</span>
       </button>
     {/if}
     <button
       class="a-icon"
       type="button"
-      aria-label={context.t('Settings', 'Paramètres')}
-      title={context.t('Settings', 'Paramètres')}
+      aria-label={context.t('Settings', 'Paramètres', 'Einstellungen', 'Ajustes', '設定')}
+      title={context.t('Settings', 'Paramètres', 'Einstellungen', 'Ajustes', '設定')}
       onclick={onsettings}>
       <svg
         viewBox="0 0 24 24"
@@ -289,10 +322,10 @@
       class:a-icon-on={pinned}
       type="button"
       aria-pressed={pinned}
-      aria-label={context.t('Always in front', 'Toujours au premier plan')}
+      aria-label={context.t('Always in front', 'Toujours au premier plan', 'Immer im Vordergrund', 'Siempre encima', '常に手前に表示')}
       title={pinned
-        ? context.t('Always in front: on', 'Toujours au premier plan : activé')
-        : context.t('Always in front: off', 'Toujours au premier plan : désactivé')}
+        ? context.t('Always in front: on', 'Toujours au premier plan : activé', 'Immer im Vordergrund: an', 'Siempre encima: activado', '常に手前に表示：オン')
+        : context.t('Always in front: off', 'Toujours au premier plan : désactivé', 'Immer im Vordergrund: aus', 'Siempre encima: desactivado', '常に手前に表示：オフ')}
       onclick={togglePin}>
       <svg
         viewBox="0 0 24 24"
@@ -312,18 +345,18 @@
         <button
           class="a-zoom-btn"
           type="button"
-          aria-label={context.t('Zoom out', 'Zoom arrière')}
+          aria-label={context.t('Zoom out', 'Zoom arrière', 'Verkleinern', 'Alejar', '縮小')}
           disabled={panel.zoom <= ZOOM_MIN + 0.001}
           onclick={() => setZoom(panel.zoom - ZOOM_STEP)}>&minus;</button>
         <button
           class="a-zoom-pct"
           type="button"
-          aria-label={context.t('Reset zoom', 'Réinitialiser le zoom')}
+          aria-label={context.t('Reset zoom', 'Réinitialiser le zoom', 'Zoom zurücksetzen', 'Restablecer zoom', 'ズームをリセット')}
           onclick={() => setZoom(1)}>{Math.round(panel.zoom * 100)}%</button>
         <button
           class="a-zoom-btn"
           type="button"
-          aria-label={context.t('Zoom in', 'Zoom avant')}
+          aria-label={context.t('Zoom in', 'Zoom avant', 'Vergrößern', 'Acercar', '拡大')}
           disabled={panel.zoom >= ZOOM_MAX - 0.001}
           onclick={() => setZoom(panel.zoom + ZOOM_STEP)}>+</button>
       </div>
@@ -336,8 +369,8 @@
       <button
         class="a-win"
         type="button"
-        aria-label={context.t('Minimize', 'Réduire')}
-        title={context.t('Minimize', 'Réduire')}
+        aria-label={context.t('Minimize', 'Réduire', 'Minimieren', 'Minimizar', '最小化')}
+        title={context.t('Minimize', 'Réduire', 'Minimieren', 'Minimizar', '最小化')}
         onclick={() => window.shell.winMinimize()}>
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <line x1="6" y1="12" x2="18" y2="12" />
@@ -347,8 +380,8 @@
         class="a-win"
         type="button"
         aria-label={maximized
-          ? context.t('Restore', 'Restaurer')
-          : context.t('Maximize', 'Agrandir')}
+          ? context.t('Restore', 'Restaurer', 'Wiederherstellen', 'Restaurar', '復元')
+          : context.t('Maximize', 'Agrandir', 'Maximieren', 'Maximizar', '最大化')}
         onclick={() => window.shell.winToggleMaximize()}>
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <rect x="5" y="5" width="14" height="14" rx="1.5" />
@@ -361,8 +394,8 @@
       <button
         class="a-win"
         type="button"
-        aria-label={context.t('Close', 'Fermer')}
-        title={context.t('Close', 'Fermer')}
+        aria-label={context.t('Close', 'Fermer', 'Schließen', 'Cerrar', '閉じる')}
+        title={context.t('Close', 'Fermer', 'Schließen', 'Cerrar', '閉じる')}
         onclick={() => guardLeave(() => window.shell.hideAssistant())}>
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <line x1="6" y1="6" x2="18" y2="18" /><line x1="18" y1="6" x2="6" y2="18" />

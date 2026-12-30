@@ -23,9 +23,11 @@ import {
   toolRunning,
   withUniqueMessageIds,
 } from '../shell/src/chat-render.ts';
+import { translator } from '../src/i18n';
 
-const en = { t: (enLabel: string) => enLabel };
-const fr = { t: (_enLabel: string, frLabel: string) => frLabel };
+const en = translator('en');
+const fr = translator('fr');
+const ja = translator('ja');
 
 const msg = (m: Partial<UIMessage> & Pick<UIMessage, 'id' | 'role' | 'parts'>): UIMessage =>
   m as UIMessage;
@@ -69,6 +71,12 @@ test('toolLabel / toolIcon / toolRunning: what a tool chip reads', () => {
   assert.equal(toolLabel(en, 'list_files', { path: '.' }), 'Listing files');
   assert.equal(toolLabel(fr, 'read_file', { path: 'src/a.ts' }), 'Lecture src/a.ts');
   assert.equal(toolLabel(en, 'custom_tool', {}), 'custom_tool');
+  // Each language's own separator: a French space before the colon, a Japanese
+  // full-width colon with no space.
+  assert.equal(toolLabel(fr, 'search', { pattern: 'Globe' }), 'Recherche : Globe');
+  assert.equal(toolLabel(ja, 'search', { pattern: 'Globe' }), '検索しています：Globe');
+  assert.equal(toolLabel(ja, 'edit_file', { path: 'src/a.ts' }), '編集しています：src/a.ts');
+  assert.equal(toolLabel(ja, 'read_file', {}), '読んでいます');
   assert.equal(toolIcon('output-available'), '✓');
   assert.equal(toolIcon('output-error'), '✕');
   assert.equal(toolIcon('input-streaming'), '↻');
@@ -206,6 +214,21 @@ test('conversationToText + lastExchangeIndex: the transcript as on screen (a not
   );
   assert.equal(lastExchangeIndex(messages), 0);
   assert.equal(lastExchangeIndex(messages.slice(2)), -1);
+});
+
+test('conversationToText: the role and notice colons follow the language', () => {
+  const messages = [
+    msg({ id: 'u1', role: 'user', parts: [{ type: 'text', text: 'Vert' }] as UIMessage['parts'] }),
+    msg({ id: 'e1', role: 'user', metadata: { appEvent: 'restored', title: 'Un' }, parts: [] }),
+  ];
+  assert.equal(
+    conversationToText(fr, messages, 'developer'),
+    'Vous :\nVert\n\nVous avez restauré une version antérieure : Un',
+  );
+  assert.equal(
+    conversationToText(ja, messages, 'developer'),
+    'あなた：\nVert\n\n以前のバージョンを復元しました：Un',
+  );
 });
 
 test('titleFrom / stripAttachments / withUniqueMessageIds: the save and load helpers', () => {

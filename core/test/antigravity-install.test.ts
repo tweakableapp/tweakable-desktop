@@ -38,6 +38,9 @@ import {
   ANTIGRAVITY_VERSION,
   antigravityPlatform,
 } from '../src/antigravity.ts';
+import { translator } from '../src/i18n.ts';
+
+const en = translator('en');
 
 const LINUX = antigravityPlatform('linux', 'x64')!;
 const WINDOWS = antigravityPlatform('win32', 'x64')!;
@@ -130,18 +133,18 @@ test('a download passes on its kind of file + its SHA-512', () => {
   const gzip = new Uint8Array([0x1f, 0x8b, 0x08, 0x00]);
   const mz = new Uint8Array([0x4d, 0x5a, 0x00, 0x00]);
   const sum = 'a'.repeat(128);
-  assert.equal(judgeAntigravityDownload(LINUX, { head: gzip, sha512: sum }, sum), null);
-  assert.equal(judgeAntigravityDownload(WINDOWS, { head: mz, sha512: sum }, sum), null);
+  assert.equal(judgeAntigravityDownload(LINUX, { head: gzip, sha512: sum }, sum, en), null);
+  assert.equal(judgeAntigravityDownload(WINDOWS, { head: mz, sha512: sum }, sum, en), null);
   assert.match(
-    judgeAntigravityDownload(LINUX, { head: mz, sha512: sum }, sum) ?? '',
+    judgeAntigravityDownload(LINUX, { head: mz, sha512: sum }, sum, en) ?? '',
     /not a gzip archive/,
   );
   assert.match(
-    judgeAntigravityDownload(WINDOWS, { head: gzip, sha512: sum }, sum) ?? '',
+    judgeAntigravityDownload(WINDOWS, { head: gzip, sha512: sum }, sum, en) ?? '',
     /not a Windows executable/,
   );
   assert.match(
-    judgeAntigravityDownload(LINUX, { head: gzip, sha512: 'b'.repeat(128) }, sum) ?? '',
+    judgeAntigravityDownload(LINUX, { head: gzip, sha512: 'b'.repeat(128) }, sum, en) ?? '',
     /checksum b+ is not the expected a+/,
   );
   assert.ok(ANTIGRAVITY_MAX_DOWNLOAD_BYTES >= 512 * 1024 * 1024);
@@ -151,9 +154,9 @@ test('a download passes on its kind of file + its SHA-512', () => {
 test("tar headers: Google's own shape parses; the end block, a bad checksum, a bad size", () => {
   // As in the 1.5.25 archive: "antigravity", mode 0755, 318768104 bytes.
   const real = tarHeader('antigravity', 318_768_104);
-  assert.deepEqual(parseTarHeader(real), { name: 'antigravity', size: 318_768_104, type: '0' });
-  assert.equal(parseTarHeader(Buffer.alloc(512)), null, 'an all-zero block ends the archive');
-  assert.deepEqual(parseTarHeader(tarHeader('b', 1, '2', 'a')), {
+  assert.deepEqual(parseTarHeader(real, en), { name: 'antigravity', size: 318_768_104, type: '0' });
+  assert.equal(parseTarHeader(Buffer.alloc(512), en), null, 'an all-zero block ends the archive');
+  assert.deepEqual(parseTarHeader(tarHeader('b', 1, '2', 'a'), en), {
     name: 'a/b',
     size: 1,
     type: '2',
@@ -161,12 +164,12 @@ test("tar headers: Google's own shape parses; the end block, a bad checksum, a b
 
   const damaged = Buffer.from(real);
   damaged[0] ^= 1;
-  assert.throws(() => parseTarHeader(damaged), /wrong checksum/);
+  assert.throws(() => parseTarHeader(damaged, en), /wrong checksum/);
   assert.throws(
-    () => parseTarHeader(Buffer.from('<html>not a tar</html>'.padEnd(512))),
+    () => parseTarHeader(Buffer.from('<html>not a tar</html>'.padEnd(512)), en),
     /tar header/,
   );
-  assert.throws(() => parseTarHeader(Buffer.alloc(100)), /short tar header/);
+  assert.throws(() => parseTarHeader(Buffer.alloc(100), en), /short tar header/);
 
   // A size that is not plain octal (the base-256 form of very large files).
   const big = tarHeader('antigravity', 1);
@@ -174,7 +177,7 @@ test("tar headers: Google's own shape parses; the end block, a bad checksum, a b
   let sum = 0;
   for (let i = 0; i < 512; i++) sum += i >= 148 && i < 156 ? 0x20 : big[i];
   big.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148, 'latin1');
-  assert.throws(() => parseTarHeader(big), /unreadable size/);
+  assert.throws(() => parseTarHeader(big, en), /unreadable size/);
 });
 
 test('unpacking: exactly one regular file with the name asked for', async () => {
@@ -185,7 +188,7 @@ test('unpacking: exactly one regular file with the name asked for', async () => 
     const unpack = (tar: Buffer, max?: number) => {
       fs.writeFileSync(archive, zlib.gzipSync(tar));
       fs.rmSync(out, { force: true });
-      return unpackAntigravityArchive(archive, 'antigravity', out, max);
+      return unpackAntigravityArchive(archive, 'antigravity', out, en, max);
     };
 
     const got = await unpack(tarOf([{ name: 'antigravity', data: BINARY }]));
@@ -267,7 +270,7 @@ test('unpacking: exactly one regular file with the name asked for', async () => 
     assert.ok(!fs.existsSync(out));
 
     fs.writeFileSync(archive, 'not gzip at all');
-    await assert.rejects(unpackAntigravityArchive(archive, 'antigravity', out), /header|gzip/i);
+    await assert.rejects(unpackAntigravityArchive(archive, 'antigravity', out, en), /header|gzip/i);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -282,7 +285,7 @@ test('unpacking reads across any chunk boundaries', async () => {
       // 1-byte chunks over the whole file would be slow: a short file there.
       const small =
         size === 1 ? tarOf([{ name: 'antigravity', data: BINARY.subarray(0, 700) }]) : tar;
-      const got = await extractSingleFileTar(chunksOf(small, size), 'antigravity', out, 1e9);
+      const got = await extractSingleFileTar(chunksOf(small, size), 'antigravity', out, 1e9, en);
       assert.equal(got.size, size === 1 ? 700 : BINARY.length, `chunks of ${size}`);
       assert.ok(fs.readFileSync(out).equals(size === 1 ? BINARY.subarray(0, 700) : BINARY));
     }
@@ -298,6 +301,7 @@ test('install (Linux): downloaded, checked, unpacked, executable, staged into pl
     const { impl, hits } = fakeFetch({ [LINUX_URL]: send(ARCHIVE) });
     const lines: string[] = [];
     const res = await installAntigravity({
+      tr: en,
       installDir,
       plat: LINUX,
       version: '9.9.9',
@@ -321,6 +325,7 @@ test('install (Linux): downloaded, checked, unpacked, executable, staged into pl
 
     // Installed already: nothing is fetched again.
     const again = await installAntigravity({
+      tr: en,
       installDir,
       plat: LINUX,
       version: '9.9.9',
@@ -341,6 +346,7 @@ test('install (Windows build): the download IS the binary', async () => {
     const installDir = path.join(root, '9.9.9');
     const { impl } = fakeFetch({ [WINDOWS_URL]: send(EXE) });
     const res = await installAntigravity({
+      tr: en,
       installDir,
       plat: WINDOWS,
       version: '9.9.9',
@@ -367,6 +373,7 @@ test('install: the pinned version comes with its own download; another version n
     const pin = ANTIGRAVITY_PIN.linux_amd64;
     const { impl, hits } = fakeFetch({ [pin.url]: send(ARCHIVE) });
     const pinned = await installAntigravity({
+      tr: en,
       installDir: path.join(root, ANTIGRAVITY_VERSION),
       plat: LINUX,
       version: ANTIGRAVITY_VERSION,
@@ -378,6 +385,7 @@ test('install: the pinned version comes with its own download; another version n
     assert.ok(pinned.error?.includes(`is not the expected ${pin.sha512}`), pinned.error);
 
     const other = await installAntigravity({
+      tr: en,
       installDir: path.join(root, '9.9.9'),
       plat: LINUX,
       version: '9.9.9',
@@ -464,6 +472,7 @@ test('install refuses, and leaves nothing behind', async () => {
           c.status ? new Response('no', { status: c.status }) : send(c.body ?? ARCHIVE)(),
       });
       const res = await installAntigravity({
+        tr: en,
         installDir,
         plat: LINUX,
         version: '9.9.9',
@@ -498,6 +507,7 @@ test('install: a download that stalls is dropped', async () => {
         ),
     });
     const res = await installAntigravity({
+      tr: en,
       installDir: path.join(root, '9.9.9'),
       plat: LINUX,
       version: '9.9.9',
@@ -527,6 +537,7 @@ test('install: the signer check sees the unpacked binary and can refuse it', asy
     };
     const seen: string[] = [];
     const refused = await installAntigravity({
+      tr: en,
       ...base,
       fetchImpl: fakeFetch({ [LINUX_URL]: send(ARCHIVE) }).impl,
       checkSigner: (file) => {
@@ -542,6 +553,7 @@ test('install: the signer check sees the unpacked binary and can refuse it', asy
 
     const lines: string[] = [];
     const accepted = await installAntigravity({
+      tr: en,
       ...base,
       fetchImpl: fakeFetch({ [LINUX_URL]: send(ARCHIVE) }).impl,
       onOutput: (t) => lines.push(t),
@@ -591,7 +603,7 @@ test(
       const f = path.join(dir, 'antigravity');
       fs.writeFileSync(f, '#!/bin/sh\n', { mode: 0o755 });
       assert.match(
-        (await checkAntigravityMacSigner(f)) ?? '',
+        (await checkAntigravityMacSigner(f, en)) ?? '',
         /not signed by Google \(Developer ID EQHXZ8M8AV\)/,
       );
     } finally {
@@ -604,7 +616,7 @@ test(
   'checkAntigravityMacSigner (macOS): the real build passes',
   { skip: !realMacBinary },
   async () => {
-    assert.equal(await checkAntigravityMacSigner(realMacBinary), null);
+    assert.equal(await checkAntigravityMacSigner(realMacBinary, en), null);
   },
 );
 
@@ -632,6 +644,7 @@ test(
         onOutput: () => {},
       };
       const refused = await installAntigravity({
+        tr: en,
         ...base,
         fetchImpl: fakeFetch({ [url]: send(archive) }).impl,
       });
@@ -640,6 +653,7 @@ test(
       assert.deepEqual(listing(root), []);
       // `null` turns the check off (a test's own fake build).
       const accepted = await installAntigravity({
+        tr: en,
         ...base,
         fetchImpl: fakeFetch({ [url]: send(archive) }).impl,
         checkSigner: null,
@@ -657,6 +671,7 @@ test("install: another process's install of the same version is kept", async () 
     const installDir = path.join(root, '9.9.9');
     const theirs = Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46]), Buffer.from('theirs')]);
     const res = await installAntigravity({
+      tr: en,
       installDir,
       plat: LINUX,
       version: '9.9.9',
@@ -682,12 +697,15 @@ test('judgeAntigravityWinSignature: only a Valid signature by Google LLC (CN + O
   // Measured on the 1.5.25 x64 build.
   const google = 'CN=Google LLC, O=Google LLC, L=Mountain View, S=California, C=US';
   assert.equal(ANTIGRAVITY_WIN_SIGNER, 'Google LLC');
-  assert.equal(judgeAntigravityWinSignature(`Valid\r\n${google}\r\n`), null);
+  assert.equal(judgeAntigravityWinSignature(`Valid\r\n${google}\r\n`, en), null);
   assert.match(
-    judgeAntigravityWinSignature('NotSigned\r\n') ?? '',
+    judgeAntigravityWinSignature('NotSigned\r\n', en) ?? '',
     /signature is not valid \(NotSigned\)/,
   );
-  assert.match(judgeAntigravityWinSignature(`HashMismatch\r\n${google}\r\n`) ?? '', /not valid/);
+  assert.match(
+    judgeAntigravityWinSignature(`HashMismatch\r\n${google}\r\n`, en) ?? '',
+    /not valid/,
+  );
   for (const other of [
     'CN=X Corp., O=X Corp., C=US',
     'CN=Google LLC, O=Other, C=US',
@@ -696,7 +714,7 @@ test('judgeAntigravityWinSignature: only a Valid signature by Google LLC (CN + O
     'CN=Google, O=Google LLC',
   ]) {
     assert.match(
-      judgeAntigravityWinSignature(`Valid\r\n${other}\r\n`) ?? '',
+      judgeAntigravityWinSignature(`Valid\r\n${other}\r\n`, en) ?? '',
       /not signed by Google \(Google LLC\)/,
       other,
     );
@@ -714,7 +732,7 @@ test(
   'checkAntigravityWinSigner (Windows): the real build passes',
   { skip: !realWinBinary },
   async () => {
-    assert.equal(await checkAntigravityWinSigner(realWinBinary), null);
+    assert.equal(await checkAntigravityWinSigner(realWinBinary, en), null);
   },
 );
 
@@ -728,6 +746,7 @@ test(
       // nothing left behind.
       const installDir = path.join(root, '9.9.9');
       const refused = await installAntigravity({
+        tr: en,
         installDir,
         plat: WINDOWS,
         version: '9.9.9',

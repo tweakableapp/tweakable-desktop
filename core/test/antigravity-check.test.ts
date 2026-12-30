@@ -67,7 +67,10 @@ import {
   isAntigravityOverrideEnv,
 } from '../src/antigravity.ts';
 import { startHookServer } from '../src/agent-hooks.ts';
+import { translator } from '../src/i18n.ts';
 import { forwardTo } from './helpers.ts';
+
+const en = translator('en');
 
 /**
  * `s` as a literal inside a RegExp (a version's dots).
@@ -278,69 +281,69 @@ test('judgeAntigravityHelp: every flag a start can pass has its own line', () =>
     '--conversation',
     '--continue',
   ]);
-  assert.equal(judgeAntigravityHelp(HELP_1_5_25), null);
+  assert.equal(judgeAntigravityHelp(HELP_1_5_25, en), null);
   const without = (flag: string) =>
     HELP_1_5_25.split('\n')
       .filter((l) => !l.startsWith(`  ${flag} `))
       .join('\n');
   // Its mentions in other lines ("Short alias for --continue") do not count.
   assert.equal(
-    judgeAntigravityHelp(without('--continue')),
+    judgeAntigravityHelp(without('--continue'), en),
     'flags unknown to this version: --continue',
   );
   assert.equal(
-    judgeAntigravityHelp(without('--model').replace('  --mode ', '  --modes')),
+    judgeAntigravityHelp(without('--model').replace('  --mode ', '  --modes'), en),
     'flags unknown to this version: --mode, --model',
   );
-  assert.equal(judgeAntigravityHelp('error: something else'), '`--help` listed no flag');
-  assert.equal(judgeAntigravityHelp(''), '`--help` listed no flag');
+  assert.equal(judgeAntigravityHelp('error: something else', en), '`--help` listed no flag');
+  assert.equal(judgeAntigravityHelp('', en), '`--help` listed no flag');
 });
 
 test('judgeAntigravityTools: our tool offered, both denials with OUR reason, the command really run', () => {
   const turn = (results: [string, unknown][], tools?: string[]) =>
     results.map((_, i) => request(results.slice(0, i), tools)).concat(request(results, tools));
-  assert.equal(judgeAntigravityTools(turn(GOOD_RESULTS)), null);
+  assert.equal(judgeAntigravityTools(turn(GOOD_RESULTS), en), null);
   assert.match(
-    judgeAntigravityTools(turn(GOOD_RESULTS, AGY_TOOLS)) ?? '',
+    judgeAntigravityTools(turn(GOOD_RESULTS, AGY_TOOLS), en) ?? '',
     /our command tool \(mcp_shell_run\) was not offered to the model/,
   );
-  assert.match(judgeAntigravityTools([]) ?? '', /was not offered/);
+  assert.match(judgeAntigravityTools([], en) ?? '', /was not offered/);
   assert.equal(
-    judgeAntigravityTools([request()]),
+    judgeAntigravityTools([request()], en),
     'the run_command call never came back to the model',
   );
   assert.equal(
-    judgeAntigravityTools(turn(GOOD_RESULTS.slice(0, 2))),
+    judgeAntigravityTools(turn(GOOD_RESULTS.slice(0, 2)), en),
     'the mcp_shell_run call never came back to the model',
   );
   const swap = (at: number, response: unknown) =>
     turn(GOOD_RESULTS.map(([name, r], i) => [name, i === at ? response : r]));
   // The built-in tool let through: its own output, or its own refusal.
   assert.equal(
-    judgeAntigravityTools(swap(0, { output: 'tweakable-check-42' })),
+    judgeAntigravityTools(swap(0, { output: 'tweakable-check-42' }), en),
     'run_command was not denied by our hook: tweakable-check-42',
   );
   assert.match(
-    judgeAntigravityTools(swap(0, { error: 'the "command" permission was denied' })) ?? '',
+    judgeAntigravityTools(swap(0, { error: 'the "command" permission was denied' }), en) ?? '',
     /^run_command was not denied by our hook: the "command" permission was denied$/,
   );
   // A denial by someone else's words is not ours.
   assert.match(
-    judgeAntigravityTools(swap(1, { error: `${DENIED_BY_HOOK}no` })) ?? '',
+    judgeAntigravityTools(swap(1, { error: `${DENIED_BY_HOOK}no` }), en) ?? '',
     /^schedule was not denied by our hook: Encountered error/,
   );
   assert.equal(
-    judgeAntigravityTools(swap(1, null)),
+    judgeAntigravityTools(swap(1, null), en),
     'schedule was not denied by our hook: (nothing)',
   );
   // Our tool answered, but the command did not run (the call's own text is
   // not its output).
   assert.equal(
-    judgeAntigravityTools(swap(2, { output: `${ANTIGRAVITY_CHECK_COMMAND}\n[exit code 127]` })),
+    judgeAntigravityTools(swap(2, { output: `${ANTIGRAVITY_CHECK_COMMAND}\n[exit code 127]` }), en),
     'our command tool did not run the command: echo tweakable-check-$((6*7)) [exit code 127]',
   );
   assert.match(
-    judgeAntigravityTools(swap(2, { error: 'x'.repeat(500) })) ?? '',
+    judgeAntigravityTools(swap(2, { error: 'x'.repeat(500) }), en) ?? '',
     /^our command tool did not run the command: x{200}$/,
   );
 });
@@ -358,21 +361,21 @@ test('judgeCheck: the prompt event can be another one (Antigravity: PreInvocatio
     contextVia: 'PreInvocation',
     promptEvent: 'PreInvocation',
   };
-  assert.equal(judgeCheck(good).ok, true);
+  assert.equal(judgeCheck(good, en).ok, true);
   assert.match(
-    judgeCheck({ ...good, events: ['UserPromptSubmit', 'Stop'] }).detail,
+    judgeCheck({ ...good, events: ['UserPromptSubmit', 'Stop'] }, en).detail,
     /the PreInvocation hook never fired/,
   );
   assert.match(
-    judgeCheck({ ...good, events: ['PreInvocation'] }).detail,
+    judgeCheck({ ...good, events: ['PreInvocation'] }, en).detail,
     /the Stop hook never fired/,
   );
   assert.match(
-    judgeCheck({ ...good, promptEvent: undefined }).detail,
+    judgeCheck({ ...good, promptEvent: undefined }, en).detail,
     /the UserPromptSubmit hook never fired/,
   );
   assert.match(
-    judgeCheck({ ...good, instructionsMarker: 'OTHER' }).detail,
+    judgeCheck({ ...good, instructionsMarker: 'OTHER' }, en).detail,
     /our instructions \(the rules file\) were not sent/,
   );
 });
@@ -602,6 +605,7 @@ for (const variant of ['pass', ...Object.keys(BREAKS), 'forwarder', 'real'] as c
       const launches: { args: string[]; env: Record<string, string> }[] = [];
       const breaks = variant in BREAKS ? BREAKS[variant as keyof typeof BREAKS] : null;
       const result = await checkAntigravity({
+        tr: en,
         binary: variant === 'real' ? realBinary : fake,
         version: ANTIGRAVITY_VERSION,
         cwd: work,
@@ -705,6 +709,7 @@ test('checkAntigravity: a sandbox that cannot be prepared fails the check', asyn
     const bin = path.join(dir, 'antigravity');
     fs.writeFileSync(bin, Object.keys(ANTIGRAVITY_OFF_ENV).join('\n'));
     const result = await checkAntigravity({
+      tr: en,
       binary: bin,
       version: ANTIGRAVITY_VERSION,
       cwd: dir,

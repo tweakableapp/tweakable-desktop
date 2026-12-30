@@ -25,6 +25,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { type Translate, translator } from './i18n';
 
 /**
  * The slug length cap. Comfortably under app-location's CLONE_SLUG_RE 64-char
@@ -168,6 +169,11 @@ export interface CreateCloneOptions {
    * clones) for the dir name.
    */
   displayName: string;
+  /**
+   * The language of the errors when they reach the user (the launch's error
+   * box); English when absent (the installer's technical detail, a log).
+   */
+  context?: Translate;
 }
 
 export interface CloneCreation {
@@ -197,8 +203,17 @@ export interface CloneCreation {
  */
 export function createCloneFromTemplate(opts: CreateCloneOptions): CloneCreation {
   const { templateDir, userAppsRoot, displayName } = opts;
+  const context = opts.context ?? translator('en');
   if (!fs.existsSync(path.join(templateDir, 'tweakable.json'))) {
-    throw new Error(`Cannot create a clone: no template found at ${templateDir}`);
+    throw new Error(
+      context.t(
+        `Cannot create a clone: no template found at ${templateDir}`,
+        `Impossible de créer une copie : aucun modèle trouvé dans ${templateDir}`,
+        `Kopie kann nicht erstellt werden: keine Vorlage unter ${templateDir} gefunden`,
+        `No se puede crear una copia: no se encontró ninguna plantilla en ${templateDir}`,
+        `コピーを作成できません：${templateDir}にテンプレートが見つかりません`,
+      ),
+    );
   }
   const slug = uniquifySlug(slugifyDisplayName(displayName), listCloneSlugs(userAppsRoot));
   const cloneDir = path.join(userAppsRoot, slug);
@@ -206,7 +221,15 @@ export function createCloneFromTemplate(opts: CreateCloneOptions): CloneCreation
     // slug came from listCloneSlugs (tweakable.json-bearing dirs only), so this
     // only trips on a stray non-clone dir squatting the name - refuse rather
     // than overwrite it.
-    throw new Error(`Cannot create a clone: ${cloneDir} already exists`);
+    throw new Error(
+      context.t(
+        `Cannot create a clone: ${cloneDir} already exists`,
+        `Impossible de créer une copie : ${cloneDir} existe déjà`,
+        `Kopie kann nicht erstellt werden: ${cloneDir} existiert bereits`,
+        `No se puede crear una copia: ${cloneDir} ya existe`,
+        `コピーを作成できません：${cloneDir}はすでに存在します`,
+      ),
+    );
   }
   fs.mkdirSync(userAppsRoot, { recursive: true });
   // A template is pure source (no node_modules / build output), so a plain

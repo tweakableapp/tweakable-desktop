@@ -94,14 +94,60 @@ export interface NoteImportResult {
 
 /**
  * The note colors: an id (what the database stores), a light + a dark card
- * background, and the color's name (en, fr) for screen readers and tooltips.
+ * background, and the color's name in every language (en, fr, de, es, ja) for
+ * screen readers and tooltips.
  */
 export const NOTE_COLORS = [
-  { id: 'yellow', light: '#fff4b8', dark: '#5c5220', en: 'Yellow', fr: 'Jaune' },
-  { id: 'green', light: '#d6f5d6', dark: '#24482c', en: 'Green', fr: 'Vert' },
-  { id: 'blue', light: '#d6e8ff', dark: '#22395c', en: 'Blue', fr: 'Bleu' },
-  { id: 'pink', light: '#ffdbe8', dark: '#5c2639', en: 'Pink', fr: 'Rose' },
-  { id: 'purple', light: '#e8dcff', dark: '#3e2c5c', en: 'Purple', fr: 'Violet' },
+  {
+    id: 'yellow',
+    light: '#fff4b8',
+    dark: '#5c5220',
+    en: 'Yellow',
+    fr: 'Jaune',
+    de: 'Gelb',
+    es: 'Amarillo',
+    ja: '黄色',
+  },
+  {
+    id: 'green',
+    light: '#d6f5d6',
+    dark: '#24482c',
+    en: 'Green',
+    fr: 'Vert',
+    de: 'Grün',
+    es: 'Verde',
+    ja: '緑',
+  },
+  {
+    id: 'blue',
+    light: '#d6e8ff',
+    dark: '#22395c',
+    en: 'Blue',
+    fr: 'Bleu',
+    de: 'Blau',
+    es: 'Azul',
+    ja: '青',
+  },
+  {
+    id: 'pink',
+    light: '#ffdbe8',
+    dark: '#5c2639',
+    en: 'Pink',
+    fr: 'Rose',
+    de: 'Rosa',
+    es: 'Rosa',
+    ja: 'ピンク',
+  },
+  {
+    id: 'purple',
+    light: '#e8dcff',
+    dark: '#3e2c5c',
+    en: 'Purple',
+    fr: 'Violet',
+    de: 'Lila',
+    es: 'Morado',
+    ja: '紫',
+  },
 ] as const;
 
 export type NoteColor = (typeof NOTE_COLORS)[number]['id'];

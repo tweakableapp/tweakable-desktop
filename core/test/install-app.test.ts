@@ -34,6 +34,7 @@ import {
   exportDefaultDir,
   exportFileBaseName,
   extractPayload,
+  extractAppFile,
   extractPayloadBytes,
   findExportSourceCopy,
   isOwnAppPayloadFilename,
@@ -54,6 +55,7 @@ import {
   normalizeNewAppName,
   patchTemplateManifest,
   placeApp,
+  readAppFileJson,
   readKitEnvelopeJson,
   readPayloadAppJson,
   signatureRefusalText,
@@ -71,6 +73,7 @@ import {
   parseMacLauncherPlist,
 } from '../src/launcher-sync.ts';
 import { listCloneSlugs } from '../src/clones.ts';
+import { translator } from '../src/i18n.ts';
 import { CAN_SYMLINK } from './helpers.ts';
 
 /**
@@ -258,6 +261,41 @@ test('extractPayloadBytes: extracts from the pure head (a trailer would make nod
   const out = path.join(base, 'out');
   extractPayloadBytes(split!.head, out);
   assert.equal(readPayloadAppJson(path.join(out, '.tweakable')).slug, 'reactize');
+});
+
+test("extractAppFile / readAppFileJson: a file that is no app says so in the user's language, the parser's reason kept as the cause", (t) => {
+  const base = tmpDir(t);
+  const de = translator('de');
+  const ja = translator('ja');
+  // Not an archive at all (a renamed text file: node-tar's TAR_BAD_ARCHIVE).
+  assert.throws(
+    () => extractAppFile(Buffer.from('not a real app\n'), path.join(base, 'a'), de),
+    (err: Error) =>
+      err.message === 'Diese Datei ist keine Tweakable-App oder sie ist beschädigt.' &&
+      !err.message.includes('TAR_') &&
+      err.cause instanceof Error,
+  );
+  // A real archive without the app's descriptor.
+  const stage = path.join(base, 'stage');
+  writeSourceApp(path.join(stage, 'app'), '1.0.0');
+  const archive = path.join(base, 'no-descriptor.tgz');
+  tar.create({ gzip: true, file: archive, cwd: stage, portable: true, sync: true }, ['app']);
+  const out = path.join(base, 'out');
+  extractAppFile(fs.readFileSync(archive), out, ja);
+  assert.throws(
+    () => readAppFileJson(path.join(out, '.tweakable'), ja),
+    (err: Error) => err.message === 'このファイルはTweakableのアプリではないか、破損しています。',
+  );
+  // A valid descriptor reads as before.
+  assert.equal(readAppFileJson(writeEnvelope(tmpDir(t), VALID_APP_JSON), de).slug, 'reactize');
+  // A system error is no fault of the file: thrown as it is (here a folder
+  // that cannot be made, as a full disk or a refused write would be).
+  const blocker = path.join(base, 'a-file');
+  fs.writeFileSync(blocker, '');
+  assert.throws(
+    () => extractAppFile(fs.readFileSync(archive), path.join(blocker, 'out'), de),
+    (err: NodeJS.ErrnoException) => err.code === 'ENOTDIR' && err.syscall === 'mkdir',
+  );
 });
 
 test('appPayloadExtension / brandedKitExtension / isOwnAppPayloadFilename: the brand-prefixed naming rule', () => {
@@ -1649,8 +1687,8 @@ test('peekPayload: reads app.json + whether the app carries data, without extrac
 });
 
 test('signatureRefusalText: an untrusted key is not "tampered", --force only on the command line', () => {
-  const en = (e: string): string => e;
-  const fr = (_e: string, f: string): string => f;
+  const en = translator('en');
+  const fr = translator('fr');
   const untrusted = { reason: 'unknown-keyid', detail: 'dev-0471015c' };
   const gui = signatureRefusalText(untrusted, false, en);
   // The phrase the scripts + the Linux e2e key on stays first, with the reason.

@@ -131,9 +131,11 @@ describe('runInTransaction', () => {
     expect(await keys()).toEqual(['later', 'tx']);
   });
 
-  it('context.t follows the language; anything but fr is English', () => {
-    expect(ContextServer.createBasic('fr').t('Hello', 'Bonjour')).toBe('Bonjour');
-    expect(ContextServer.createBasic('de').t('Hello', 'Bonjour')).toBe('Hello');
+  it('context.t follows the language; one the app does not have is English', () => {
+    const hello = ['Hello', 'Bonjour', 'Hallo', 'Hola', 'こんにちは'] as const;
+    expect(ContextServer.createBasic('fr').t(...hello)).toBe('Bonjour');
+    expect(ContextServer.createBasic('ja').t(...hello)).toBe('こんにちは');
+    expect(ContextServer.createBasic('it').t(...hello)).toBe('Hello');
     expect(ContextServer.createBasic().getCurrentLang()).toBe('en');
   });
 });

@@ -42,14 +42,23 @@ import type http from 'node:http';
 import {
   CHECK_PROMPT,
   CHECK_REPLY,
+  answerSnippet,
+  callNeverCameBack,
+  commandExitedWithCode,
+  flagsUnknown,
+  helpListedNoFlag,
   judgeCheck,
   missingBinaryNames,
+  notDeniedByHook,
+  offSwitchesUnknown,
   runCheckLaunch,
   startFakeApi,
   stringsIn,
+  versionNotNamed,
   type CheckLaunch,
   type CheckResult,
 } from './agent-check';
+import type { Translate } from './i18n';
 import {
   ANTIGRAVITY_BUILTIN_COMMAND_TOOL,
   ANTIGRAVITY_COMMAND_TOOL,
@@ -282,41 +291,55 @@ export function antigravityLaunchFlags(): string[] {
 
 /**
  * Judge `--help` (pure): each of our flags has its own line (1.5.25:
- * "  --mode    Set the agent execution mode..."). Null = fine, else why not.
+ * "  --mode    Set the agent execution mode..."). Null = fine, else why not
+ * (worded by `tr`).
  */
-export function judgeAntigravityHelp(output: string): string | null {
+export function judgeAntigravityHelp(output: string, tr: Translate): string | null {
   const listed = new Set(
     output
       .split('\n')
       .map((line) => /^\s*(--[a-z][a-z-]*)(?=[\s,=]|$)/.exec(line)?.[1])
       .filter((f): f is string => !!f),
   );
-  if (!listed.size) return '`--help` listed no flag';
+  if (!listed.size) return helpListedNoFlag(tr);
   const missing = antigravityLaunchFlags().filter((f) => !listed.has(f));
-  return missing.length ? `flags unknown to this version: ${missing.join(', ')}` : null;
+  return missing.length ? flagsUnknown(tr, missing) : null;
 }
 
 /**
  * What the turn's requests must show beyond judgeCheck (pure): our command
  * tool was offered, and every scripted call came back with what it proves -
  * our hook's own reason for the two denied tools, the command's output for
- * ours. Null = fine, else why not.
+ * ours. Null = fine, else why not (worded by `tr`).
  */
-export function judgeAntigravityTools(bodies: string[]): string | null {
+export function judgeAntigravityTools(bodies: string[], tr: Translate): string | null {
   if (!bodies.some((b) => geminiToolNames(b).includes(ANTIGRAVITY_COMMAND_TOOL))) {
-    return `our command tool (${ANTIGRAVITY_COMMAND_TOOL}) was not offered to the model`;
+    const tool = ANTIGRAVITY_COMMAND_TOOL;
+    return tr.t(
+      `our command tool (${tool}) was not offered to the model`,
+      `notre outil de commandes (${tool}) n’a pas été proposé au modèle`,
+      `unser Befehlswerkzeug (${tool}) wurde dem Modell nicht angeboten`,
+      `nuestra herramienta de comandos (${tool}) no se ofreció al modelo`,
+      `私たちのコマンドツール（${tool}）がモデルに提供されませんでした`,
+    );
   }
   // The turn's last request carries every result so far.
   const results = bodies.map(toolResults).reduce((a, b) => (b.length >= a.length ? b : a), []);
   for (const step of antigravityCheckSteps()) {
     const result = results.find((r) => r.name === step.tool);
-    if (!result) return `the ${step.tool} call never came back to the model`;
+    if (!result) return callNeverCameBack(tr, step.tool);
     const said = stringsIn(result.response);
     if (said.includes(step.expect)) continue;
-    const got = said.trim().replace(/\s+/g, ' ').slice(0, 200) || '(nothing)';
+    const got = answerSnippet(tr, said);
     return step.proves === 'denied'
-      ? `${step.tool} was not denied by our hook: ${got}`
-      : `our command tool did not run the command: ${got}`;
+      ? notDeniedByHook(tr, step.tool, got)
+      : tr.t(
+          `our command tool did not run the command: ${got}`,
+          `notre outil de commandes n’a pas exécuté la commande : ${got}`,
+          `unser Befehlswerkzeug hat den Befehl nicht ausgeführt: ${got}`,
+          `nuestra herramienta de comandos no ejecutó el comando: ${got}`,
+          `私たちのコマンドツールがコマンドを実行しませんでした：${got}`,
+        );
   }
   return null;
 }
@@ -376,6 +399,10 @@ export interface AntigravityCheckOptions {
     apiPort: number,
   ) => CheckLaunch | Promise<CheckLaunch>;
   timeoutMs?: number;
+  /**
+   * Words a failure's detail (Settings > AI shows it).
+   */
+  tr: Translate;
 }
 
 /**
@@ -384,12 +411,11 @@ export interface AntigravityCheckOptions {
 const PROBE_TIMEOUT_MS = 20_000;
 
 export async function checkAntigravity(opts: AntigravityCheckOptions): Promise<CheckResult> {
+  const { tr } = opts;
   const missing = await missingBinaryNames(opts.binary, Object.keys(ANTIGRAVITY_OFF_ENV)).catch(
     (err: unknown) => [String(err)],
   );
-  if (missing.length) {
-    return { ok: false, detail: `off switches unknown to this version: ${missing.join(', ')}` };
-  }
+  if (missing.length) return { ok: false, detail: offSwitchesUnknown(tr, missing) };
   const api = await startFakeGeminiApi();
   try {
     writeAntigravityHookFile(opts.homeDir, opts.hookCommand);
@@ -409,35 +435,56 @@ export async function checkAntigravity(opts: AntigravityCheckOptions): Promise<C
         launch: () => opts.launch(opts.binary, args, env, api.port),
         cwd: opts.cwd,
         timeoutMs,
+        tr,
         prepare: (cmd) => ({ ...cmd, env: { ...cmd.env, ...endpoint(cmd.apiPort ?? api.port) } }),
       });
     const version = await run(ANTIGRAVITY_VERSION_ARGS, PROBE_TIMEOUT_MS);
     const reported = version.code === 0 ? parseAntigravityVersion(version.output) : null;
     if (reported !== opts.version) {
       const said = version.output.trim().slice(0, 200);
-      return { ok: false, detail: `\`--version\` did not name ${opts.version}: ${said}` };
+      return { ok: false, detail: versionNotNamed(tr, opts.version, said) };
     }
     const turn = await run(antigravityCheckArgs(opts.cwd), opts.timeoutMs ?? 90_000);
-    const check = judgeCheck({
-      ...turn,
-      bodies: api.bodies,
-      events: opts.events(),
-      prompts: opts.prompts(),
-      instructionsMarker: opts.instructionsMarker,
-      instructionsVia: 'the rules file',
-      contextMarker: opts.contextMarker,
-      contextVia: ANTIGRAVITY_CONTEXT_HOOK,
-      promptEvent: ANTIGRAVITY_CONTEXT_HOOK,
-    });
+    const check = judgeCheck(
+      {
+        ...turn,
+        bodies: api.bodies,
+        events: opts.events(),
+        prompts: opts.prompts(),
+        instructionsMarker: opts.instructionsMarker,
+        instructionsVia: tr.t(
+          'the rules file',
+          'le fichier de règles',
+          'die Regeldatei',
+          'el archivo de reglas',
+          'ルールファイル',
+        ),
+        contextMarker: opts.contextMarker,
+        contextVia: ANTIGRAVITY_CONTEXT_HOOK,
+        promptEvent: ANTIGRAVITY_CONTEXT_HOOK,
+      },
+      tr,
+    );
     if (!check.ok) return check;
     if (!api.bodies.some((b) => b.includes(CHECK_PROMPT) && b.includes(sessionMarker))) {
-      return { ok: false, detail: "this start's rules (the second rules file) were not sent" };
+      return {
+        ok: false,
+        detail: tr.t(
+          "this start's rules (the second rules file) were not sent",
+          'les règles de ce démarrage (le second fichier de règles) n’ont pas été envoyées',
+          'die Regeln dieses Starts (die zweite Regeldatei) wurden nicht gesendet',
+          'las reglas de este inicio (el segundo archivo de reglas) no se enviaron',
+          'この起動のルール（2つ目のルールファイル）が送信されませんでした',
+        ),
+      };
     }
-    const tools = judgeAntigravityTools(api.bodies);
+    const tools = judgeAntigravityTools(api.bodies, tr);
     if (tools) return { ok: false, detail: tools };
     const help = await run(ANTIGRAVITY_HELP_ARGS, PROBE_TIMEOUT_MS);
-    if (help.code !== 0) return { ok: false, detail: `\`--help\` exited with code ${help.code}` };
-    const flags = judgeAntigravityHelp(help.output);
+    if (help.code !== 0) {
+      return { ok: false, detail: commandExitedWithCode(tr, '--help', help.code) };
+    }
+    const flags = judgeAntigravityHelp(help.output, tr);
     if (flags) return { ok: false, detail: flags };
     return {
       ok: true,

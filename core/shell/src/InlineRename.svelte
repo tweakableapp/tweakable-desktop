@@ -55,6 +55,8 @@
   autocorrect="off"
   aria-label={label}
   onkeydown={(e) => {
+    // A key that confirms an IME composition (Japanese) is not a submit.
+    if (e.isComposing) return;
     if (e.key === 'Enter') {
       e.preventDefault();
       commit();

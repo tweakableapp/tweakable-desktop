@@ -10,6 +10,7 @@
 
 import { CLAUDE_CODE_PACKAGE } from './claude-code';
 import { isVersion, type AgentUpdateState } from './agent-updates';
+import type { Translate } from './i18n';
 import { compareVersions } from './version-compare';
 
 /**
@@ -18,9 +19,11 @@ import { compareVersions } from './version-compare';
 export const DIST_TAGS_URL = `https://registry.npmjs.org/-/package/${CLAUDE_CODE_PACKAGE}/dist-tags`;
 
 /**
- * Anthropic's current `stable` version from the npm registry.
+ * Anthropic's current `stable` version from the npm registry; a failure
+ * throws a text for Settings > AI, worded by `tr`.
  */
 export async function fetchStableVersion(
+  tr: Translate,
   fetchImpl: typeof fetch = fetch,
   timeoutMs = 15_000,
 ): Promise<string> {
@@ -28,10 +31,34 @@ export async function fetchStableVersion(
     signal: AbortSignal.timeout(timeoutMs),
     headers: { accept: 'application/json' },
   });
-  if (!res.ok) throw new Error(`the npm registry answered ${res.status}`);
+  if (!res.ok) throw new Error(npmRegistryAnswered(tr, res.status));
   const tags = (await res.json()) as { stable?: unknown };
-  if (!isVersion(tags.stable)) throw new Error('the npm registry has no valid "stable" version');
+  if (!isVersion(tags.stable)) {
+    throw new Error(
+      tr.t(
+        'the npm registry has no valid "stable" version',
+        'le registre npm n’a pas de version « stable » valide',
+        'die npm-Registry hat keine gültige „stable“-Version',
+        'el registro de npm no tiene una versión “stable” válida',
+        'npmレジストリに有効な「stable」バージョンがありません',
+      ),
+    );
+  }
   return tags.stable;
+}
+
+/**
+ * "the npm registry answered <status>" (an update check's failure, also
+ * codex-updates.ts's).
+ */
+export function npmRegistryAnswered(tr: Translate, status: number): string {
+  return tr.t(
+    `the npm registry answered ${status}`,
+    `le registre npm a répondu ${status}`,
+    `die npm-Registry hat mit ${status} geantwortet`,
+    `el registro de npm respondió ${status}`,
+    `npmレジストリが${status}を返しました`,
+  );
 }
 
 /**

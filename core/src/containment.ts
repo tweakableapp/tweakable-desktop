@@ -27,6 +27,8 @@
 // the home dir.
 //==============================================================================
 
+import { translator, type Translate } from './i18n';
+
 export type ContainmentLevel = 'confined' | 'extended' | 'unconfined';
 
 export const LEVELS: ContainmentLevel[] = ['confined', 'extended', 'unconfined'];
@@ -116,10 +118,21 @@ const dedupe = (a: string[]): string[] => [...new Set(a)];
  * in egress-broker.ts). Rejects empties, an embedded "*", bare TLDs, and
  * anything that is not a plausible dotted hostname. PURE - shared by the
  * settings UI (live preview) and the IPC write path (authoritative sanitizing),
- * so the two never drift.
+ * so the two never drift. The error is shown under the settings' host field,
+ * in `context`'s language (English when none is given: the write path drops
+ * the invalid entries without showing why).
  */
-export function normalizeHost(input: unknown): { host: string } | { error: string } {
-  const enterOne = 'Enter a host, e.g. example.com or *.example.com.';
+export function normalizeHost(
+  input: unknown,
+  context: Translate,
+): { host: string } | { error: string } {
+  const enterOne = context.t(
+    'Enter a host, e.g. example.com or *.example.com.',
+    'Saisissez un hôte, par ex. example.com ou *.example.com.',
+    'Gib einen Host ein, z. B. example.com oder *.example.com.',
+    'Escribe un host, p. ej., example.com o *.example.com.',
+    'ホストを入力してください（例：example.com、*.example.com）。',
+  );
   let s = String(input ?? '')
     .trim()
     .toLowerCase();
@@ -140,13 +153,27 @@ export function normalizeHost(input: unknown): { host: string } | { error: strin
   if (!s) return { error: enterOne };
   if (s.includes('*')) {
     return {
-      error: 'The "*" wildcard is only allowed as the leftmost label, e.g. *.example.com.',
+      error: context.t(
+        'The "*" wildcard is only allowed as the leftmost label, e.g. *.example.com.',
+        'Le caractère générique « * » n’est permis que comme étiquette la plus à gauche, par ex. *.example.com.',
+        'Der Platzhalter „*“ ist nur als ganz linker Namensteil erlaubt, z. B. *.example.com.',
+        'El comodín “*” solo se permite como la etiqueta de más a la izquierda, p. ej., *.example.com.',
+        'ワイルドカード「*」は一番左のラベルにのみ使えます（例：*.example.com）。',
+      ),
     };
   }
   const labels = s.split('.');
   const labelRe = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
   if (labels.length < 2 || !labels.every((l) => labelRe.test(l))) {
-    return { error: `"${s}" is not a valid host name.` };
+    return {
+      error: context.t(
+        `"${s}" is not a valid host name.`,
+        `« ${s} » n’est pas un nom d’hôte valide.`,
+        `„${s}“ ist kein gültiger Hostname.`,
+        `“${s}” no es un nombre de host válido.`,
+        `「${s}」は有効なホスト名ではありません。`,
+      ),
+    };
   }
   return { host: wildcard ? `*.${s}` : s };
 }
@@ -179,7 +206,8 @@ const hostList = (a: unknown): string[] => {
   if (!Array.isArray(a)) return [];
   const out: string[] = [];
   for (const raw of a) {
-    const r = normalizeHost(raw);
+    // Dropped without a word: the error's language does not matter here.
+    const r = normalizeHost(raw, translator('en'));
     if ('host' in r) out.push(r.host);
   }
   return dedupe(out);
