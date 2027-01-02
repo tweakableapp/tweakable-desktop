@@ -290,6 +290,11 @@ interface AgentDirs {
   toolsDir: string;
   installDir: string;
   configDir: string;
+  /**
+   * The version these folders are for (the one `dirs()` resolved: the active
+   * one by default), so a start reads it ONCE, with its binary.
+   */
+  version: string;
 }
 
 /**
@@ -303,7 +308,7 @@ interface AgentDirs {
 function agentVersions<P>(o: {
   pinned: string;
   platform: () => P | null;
-  paths: (dataRoot: string, version: string) => AgentDirs;
+  paths: (dataRoot: string, version: string) => Omit<AgentDirs, 'version'>;
   find: (installDir: string, plat: P | null) => string | null;
 }) {
   const findBinary = (installDir: string) => o.find(installDir, o.platform());
@@ -315,7 +320,10 @@ function agentVersions<P>(o: {
       o.pinned,
       installed,
     );
-  const dirs = (version: string = active()) => o.paths(agentsDataRoot(), version);
+  const dirs = (version: string = active()): AgentDirs => ({
+    ...o.paths(agentsDataRoot(), version),
+    version,
+  });
   return {
     platform: o.platform,
     dirs,
@@ -3134,6 +3142,13 @@ export interface TerminalStart {
    * The app has a database: the agent is told about `tweakable-data`.
    */
   dataAvailable: boolean;
+  /**
+   * The agent's version this start runs: the one whose binary was found
+   * (dirs().version), read once before any wait - an update or a rollback
+   * landing during the wait must not give this binary another version's
+   * flags (Antigravity: antigravityHasNoServerFlag).
+   */
+  version: string;
 }
 
 /**
@@ -3334,7 +3349,15 @@ function prepareAntigravityStart(start: TerminalStart): string[] {
   // of this project?" question - it is caged anyway), its off settings,
   // the Model / Effort; History = its own "continue", which resumes this
   // FOLDER's last conversation (antigravity.ts antigravityLaunchArgs).
-  return antigravityLaunchArgs({ appDir: trustFrom, model, effort, resume });
+  // The version whose binary this start runs, for the flags it has
+  // (antigravityHasNoServerFlag).
+  return antigravityLaunchArgs({
+    appDir: trustFrom,
+    model,
+    effort,
+    version: start.version,
+    resume,
+  });
 }
 
 /**
@@ -3412,7 +3435,7 @@ export interface TerminalAgent {
    * that wording.
    */
   notYet: boolean;
-  dirs: () => { installDir: string; configDir: string };
+  dirs: () => { installDir: string; configDir: string; version: string };
   findBinary: (installDir: string) => string | null;
   /**
    * The env it runs with: the terminal's base env minus its overrides, plus its

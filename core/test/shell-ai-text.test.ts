@@ -91,7 +91,7 @@ test('isLocalNoKey: only Ollama (local) and LM Studio need no key', () => {
 test('modelPlaceholder: a model id for every provider, Claude by default', () => {
   for (const p of PROVIDERS) assert.ok(modelPlaceholder(p), p);
   assert.equal(modelPlaceholder('openai-compatible'), 'model-id');
-  assert.equal(modelPlaceholder(undefined), 'claude-opus-5-5');
+  assert.equal(modelPlaceholder(undefined), 'claude-opus-5-6');
 });
 
 test('billingLabel / billingPhrase: the name, and the words inside "The assistant now uses ..."', () => {

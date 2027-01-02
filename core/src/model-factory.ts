@@ -337,7 +337,7 @@ export function anthropicModelId(sel: string | undefined): string {
     .toLowerCase()
     .replace(/\s*\[[^\]]*\]\s*$/, '')
     .trim();
-  if (lower === '' || lower === 'claude' || lower === 'anthropic') return 'claude-opus-5-5';
+  if (lower === '' || lower === 'claude' || lower === 'anthropic') return 'claude-opus-5-6';
   return lower;
 }
 
@@ -359,10 +359,10 @@ const CLAUDE_FAMILIES = ['opus', 'sonnet', 'haiku', 'fable'] as const;
  * when Anthropic ships a newer one.
  */
 export const CLAUDE_FAMILY_FALLBACK: Readonly<Record<string, string>> = {
-  opus: 'claude-opus-5-5',
-  sonnet: 'claude-sonnet-5-5',
+  opus: 'claude-opus-5-6',
+  sonnet: 'claude-sonnet-5-6',
   haiku: 'claude-haiku-5-5',
-  fable: 'claude-fable-5-1',
+  fable: 'claude-fable-5-2',
 };
 
 /**
@@ -816,6 +816,44 @@ export function dropBlankBaseUrlEnv(env: NodeJS.ProcessEnv = process.env): void 
 }
 
 /**
+ * Whether an Anthropic model has "preserved thinking": its thinking blocks,
+ * sent back in a later request, are checked against everything before them
+ * (the system prompt, the tools, every earlier message) - Anthropic's "prefix
+ * check". Opus / Sonnet / Haiku 5.5 and newer, Fable 5.1 and newer, Mythos
+ * (platform.claude.com, preserved-thinking/prefix-checks). A dated id
+ * ("claude-sonnet-5-6-20261221") counts as its version.
+ */
+export function anthropicHasPreservedThinking(modelId: string): boolean {
+  // The minor is at most two digits, so a date right after the major
+  // ("claude-opus-5-20261201") is not read as one; no minor = .0.
+  const m = /^claude-(opus|sonnet|haiku|fable|mythos)(?:-(\d+)(?:-(\d{1,2}))?)?(?:$|-)/.exec(
+    modelId,
+  );
+  if (!m) return false;
+  const [family, major, minor] = [m[1], Number(m[2] ?? 0), Number(m[3] ?? 0)];
+  if (family === 'mythos') return true;
+  const from = family === 'fable' ? 1 : 5;
+  return major > 5 || (major === 5 && minor >= from);
+}
+
+/**
+ * Anthropic's thinking option for those models: adaptive thinking (their
+ * default) and `drop_block` when a prefix check fails. Our conversation is not
+ * append-only: the system prompt is rebuilt each turn (AGENTS.md, apply mode,
+ * grants, language) and an old screenshot goes back as text (assistant.ts
+ * startChat). On Opus / Sonnet 5.6 and Fable 5.2 a failed check is a 400 ("The
+ * block is bound to a different conversation") - measured on Sonnet 5.6, a turn
+ * after a screenshot - on the 5.5 line it may be.
+ * `drop_block` makes the API drop the thinking that no longer matches, and the
+ * turn goes on (the newest @ai-sdk/anthropic does the same by default for Opus
+ * / Sonnet 5.6). The SDK adds the beta header it needs.
+ */
+const PRESERVED_THINKING_DROP = {
+  type: 'adaptive',
+  blockBinding: { prefixMismatchBehavior: 'drop_block' },
+} as const;
+
+/**
  * Build the AI SDK LanguageModel for the resolved provider + model. One place,
  * one branch per provider family - the extension point for every provider
  * option.
@@ -833,9 +871,14 @@ export async function createModel(
       baseURL: input.baseURL,
       apiKey: input.apiKey,
     });
+    const effort = effortUpToMax(input.effort ?? 'high');
     return {
       model: p(input.model),
-      providerOptions: { anthropic: { effort: effortUpToMax(input.effort ?? 'high') } },
+      providerOptions: {
+        anthropic: anthropicHasPreservedThinking(input.model)
+          ? { effort, thinking: PRESERVED_THINKING_DROP }
+          : { effort },
+      },
     };
   }
 
@@ -1087,8 +1130,9 @@ export function refineDiscoveredModels(provider: string, ids: string[]): string[
  * OpenAI's live `/v1/models` is noisy: it lists embeddings, audio (whisper /
  * tts / transcribe), image (dall-e / gpt-image), moderation, realtime,
  * web-search, and legacy completion models alongside the chat + reasoning
- * models the assistant can actually drive. Keep only the
- * families @ai-sdk/openai runs as a chat model - the `gpt-*` line, the
+ * models the assistant can actually drive, and the `gpt-live-*` voice models
+ * and the `-decision` models (classifiers, no chat). Keep only the families
+ * @ai-sdk/openai runs as a chat model - the `gpt-*` line, the
  * `o`-series reasoning models (o1 / o3 / o4 / ...), and the `chatgpt-*`
  * aliases - dropping the non-text-chat variants within them. Used on the OpenAI
  * hybrid path (assistant.listModels) before merging over the curated catalog;
@@ -1096,7 +1140,7 @@ export function refineDiscoveredModels(provider: string, ids: string[]): string[
  * gets wrong. Pure - unit-tested with no network.
  */
 const OPENAI_NON_CHAT =
-  /(embedding|whisper|tts|audio|transcribe|realtime|dall-e|image|moderation|search|codex|computer-use|instruct|babbage|davinci|curie)/;
+  /(embedding|whisper|tts|audio|transcribe|realtime|\blive\b|decision|dall-e|image|moderation|search|codex|computer-use|instruct|babbage|davinci|curie)/;
 
 export function filterOpenAiChatModels(ids: string[]): string[] {
   return ids.filter((id) => {
@@ -1112,8 +1156,9 @@ export function filterOpenAiChatModels(ids: string[]): string[] {
  * Gemini's live list is noisy too: even after the generateContent filter
  * (discoverGoogleModels) a free key's list holds dozens of ids - text-to-speech
  * (`-tts`), image generation (`-image`, imagen, "nano-banana"), audio / live /
- * native-audio dialog, robotics, computer-use, music (lyria), Gemma (open
- * models, weak at tool calls) and other families. Keep the `gemini-*` chat line
+ * native-audio dialog, robotics, computer-use, music (lyria), decision
+ * (classifier) models, Gemma (open models, weak at tool calls) and other
+ * families. Keep the `gemini-*` chat line
  * (incl. the `-latest` aliases and previews) minus the non-chat variants. Used
  * on the Google path of assistant.listModels; the free-text field remains the
  * override. Pure - unit-tested with no network.
@@ -1122,7 +1167,7 @@ export function filterOpenAiChatModels(ids: string[]): string[] {
  * not on the prefix alone.
  */
 const GEMINI_NON_CHAT =
-  /(tts|image|nano-banana|transcribe|audio|live|dialog|robotics|embedding|computer-use|lyria|music|veo|imagen|aqa|deep-research)/;
+  /(tts|image|nano-banana|transcribe|audio|live|dialog|robotics|embedding|computer-use|lyria|music|veo|imagen|aqa|deep-research|decision)/;
 
 export function filterGeminiChatModels(ids: string[]): string[] {
   return ids.filter((id) => {

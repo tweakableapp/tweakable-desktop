@@ -425,7 +425,7 @@ export function modelPlaceholder(provider: string | undefined): string {
   if (provider === 'moonshot') return 'kimi-latest';
   if (provider === 'opencode') return 'claude-sonnet-4';
   if (provider === 'openai-compatible') return 'model-id';
-  return 'claude-opus-5-5';
+  return 'claude-opus-5-6';
 }
 
 /**

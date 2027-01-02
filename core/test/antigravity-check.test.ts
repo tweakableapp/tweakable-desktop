@@ -224,8 +224,13 @@ test('the fake API over HTTP: a streamed call per request, then the streamed rep
 });
 
 test('antigravityCheckArgs: our terminal flags + the custom-endpoint setting, then -p with the prompt + JSON', () => {
-  const args = antigravityCheckArgs('/work');
-  const launch = antigravityLaunchArgs({ appDir: '/work', model: '', effort: 'low' });
+  const args = antigravityCheckArgs('/work', '1.5.25');
+  const launch = antigravityLaunchArgs({
+    appDir: '/work',
+    model: '',
+    effort: 'low',
+    version: '1.5.25',
+  });
   assert.deepEqual(args.slice(-4), ['-p', CHECK_PROMPT, '--output-format', 'json']);
   const ours = args.slice(0, -4);
   assert.equal(ours.length, launch.length);
@@ -273,7 +278,7 @@ Available subcommands:
 `;
 
 test('judgeAntigravityHelp: every flag a start can pass has its own line', () => {
-  assert.deepEqual(antigravityLaunchFlags(), [
+  assert.deepEqual(antigravityLaunchFlags('1.5.25'), [
     '--mode',
     '--settings',
     '--model',
@@ -281,22 +286,51 @@ test('judgeAntigravityHelp: every flag a start can pass has its own line', () =>
     '--conversation',
     '--continue',
   ]);
-  assert.equal(judgeAntigravityHelp(HELP_1_5_25, en), null);
+  assert.equal(judgeAntigravityHelp(HELP_1_5_25, en, '1.5.25'), null);
   const without = (flag: string) =>
     HELP_1_5_25.split('\n')
       .filter((l) => !l.startsWith(`  ${flag} `))
       .join('\n');
   // Its mentions in other lines ("Short alias for --continue") do not count.
   assert.equal(
-    judgeAntigravityHelp(without('--continue'), en),
+    judgeAntigravityHelp(without('--continue'), en, '1.5.25'),
     'flags unknown to this version: --continue',
   );
   assert.equal(
-    judgeAntigravityHelp(without('--model').replace('  --mode ', '  --modes'), en),
+    judgeAntigravityHelp(without('--model').replace('  --mode ', '  --modes'), en, '1.5.25'),
     'flags unknown to this version: --mode, --model',
   );
-  assert.equal(judgeAntigravityHelp('error: something else', en), '`--help` listed no flag');
-  assert.equal(judgeAntigravityHelp('', en), '`--help` listed no flag');
+  assert.equal(
+    judgeAntigravityHelp('error: something else', en, '1.5.25'),
+    '`--help` listed no flag',
+  );
+  assert.equal(judgeAntigravityHelp('', en, '1.5.25'), '`--help` listed no flag');
+});
+
+test('judgeAntigravityHelp: from 1.6.7 its --help must list --no-server too', () => {
+  assert.deepEqual(antigravityLaunchFlags('1.6.7'), [
+    '--mode',
+    '--no-server',
+    '--settings',
+    '--model',
+    '--effort',
+    '--conversation',
+    '--continue',
+  ]);
+  const help167 = HELP_1_5_25.replace(
+    '  --mode ',
+    '  --no-server                     Run with an embedded language server\n  --mode ',
+  );
+  assert.equal(judgeAntigravityHelp(help167, en, '1.6.7'), null);
+  assert.equal(
+    judgeAntigravityHelp(HELP_1_5_25, en, '1.6.7'),
+    'flags unknown to this version: --no-server',
+  );
+  assert.deepEqual(antigravityCheckArgs('/work', '1.6.7').slice(0, 3), [
+    '--mode',
+    'accept-edits',
+    '--no-server',
+  ]);
 });
 
 test('judgeAntigravityTools: our tool offered, both denials with OUR reason, the command really run', () => {
@@ -668,7 +702,7 @@ for (const variant of ['pass', ...Object.keys(BREAKS), 'forwarder', 'real'] as c
       if (variant === 'forwarder') assert.deepEqual(launches[0].args, ANTIGRAVITY_VERSION_ARGS);
       assert.deepEqual(runs, [
         ANTIGRAVITY_VERSION_ARGS,
-        antigravityCheckArgs(work),
+        antigravityCheckArgs(work, ANTIGRAVITY_VERSION),
         ANTIGRAVITY_HELP_ARGS,
       ]);
       // Every launch gets the dummy key and the fake API's address.

@@ -1,6 +1,6 @@
 {
   "name": "tweakable-desktop-core",
-  "version": "1.9.22",
+  "version": "1.9.27",
   "description": "The Tweakable Desktop core: the shared, immutable Electron host installed once per machine and reused by every Tweakable app. It runs a malleable full-stack app (its own Node backend on the bundled Node runtime, served to the app window over localhost; the app picks its web framework) and owns the AI assistant, the change review + history, the agent sandbox and the licensing. Keeps its own settings in core.db. See README.md.",
   "author": "Tweakable",
   "main": "dist/boot.js",
@@ -60,7 +60,7 @@
     "@xterm/xterm": "6.0.0",
     "@yusufceng1z/ding": "0.0.5",
     "diff2html": "^3.4.56",
-    "electron": "^45.2.1",
+    "electron": "^45.8.2",
     "electron-builder": "^26.18.0",
     "esbuild": "^0.28.2",
     "esbuild-svelte": "^0.9.5",

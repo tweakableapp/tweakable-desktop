@@ -200,13 +200,20 @@ test('codexLaunchArgs: no daemon, our cage instead of its own, settings as overr
     'apps',
     'remote_plugin',
     'plugin_sharing',
-    'plugin_discovery_prefetch',
     'daemon_auto_start',
+    'external_agent_memory_import',
   ]) {
     assert.ok(CODEX_OFF_FEATURES.includes(name), name);
     assert.ok(overrides.includes(`features.${name}=false`), name);
   }
-  for (const kept of ['image_generation', 'multi_agent', 'computer_use']) {
+  // Not passed: plugin_discovery_prefetch is `removed` since Codex 0.169.0,
+  // and the self-test refuses a removed switch.
+  for (const kept of [
+    'image_generation',
+    'multi_agent',
+    'computer_use',
+    'plugin_discovery_prefetch',
+  ]) {
     assert.ok(!overrides.some((o) => o.startsWith(`features.${kept}=`)), kept);
   }
   // No worktrees switch: Codex 0.166.0 has no such feature.

@@ -456,24 +456,29 @@ export const CODEX_PLACEHOLDER_MCP_SERVER = '{command="false",enabled=false}';
  *   apps: ChatGPT apps / connectors (the user's account services as tools,
  *     reached through chatgpt.com - an allowed host - so they would WORK in the
  *     cage, past the app; Claude Code's claude.ai connectors are off too);
- *   remote_plugin, plugin_sharing, plugin_discovery_prefetch: the remote plugin
- *     catalog, sharing, and its prefetch at start (0.166.0: only with plugins
- *     on - a second guard);
+ *   remote_plugin, plugin_sharing: the remote plugin catalog and sharing;
  *   daemon_auto_start: the shared local daemon - --no-daemon already keeps it
- *   off (a second guard).
+ *   off (a second guard);
+ *   external_agent_memory_import: brings other agents' memory files into
+ *     Codex's - it reads outside the app folder (0.166.0 lists it "under
+ *     development", off; 0.180.0 has it stable and ON).
  * NOT here: computer_use, browser_use*, in_app_* and browser_annotation_api -
  * permission gates of OpenAI's desktop apps, set by admin requirements, "not
  * user config" (Codex's source), unread by the CLI (0.166.0); image_generation
  * (kept: an OpenAI tool on paid plans, through the provider, its PNG saved
- * under CODEX_HOME); multi_agent (kept: Codex's subagents, as Claude Code's).
+ * under CODEX_HOME); multi_agent (kept: Codex's subagents, as Claude Code's);
+ * plugin_discovery_prefetch (the plugin catalog's prefetch at start, only
+ * with plugins on - it was a second guard here, then Codex 0.169.0 marked it
+ * `removed`, and the self-test refuses a removed switch, so every newer Codex
+ * failed it and users stayed on 0.168.0).
  */
 export const CODEX_OFF_FEATURES = [
   'plugins',
   'apps',
   'remote_plugin',
   'plugin_sharing',
-  'plugin_discovery_prefetch',
   'daemon_auto_start',
+  'external_agent_memory_import',
 ];
 
 /**

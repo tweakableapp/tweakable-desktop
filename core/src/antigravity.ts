@@ -59,6 +59,7 @@ import { agentHookCommand } from './agent-hooks';
 import { executableMagicOk, isAgentReleaseVersion, isSha512Hex } from './agent-download';
 import { stripTerminalEscapes } from './agent-prompts';
 import { CAGED_REALPATH_FLAGS, type NodeInvocation } from './node-runtime';
+import { compareVersions } from './version-compare';
 
 /**
  * The pinned Antigravity version: the first install and the fallback. Bump it
@@ -1353,6 +1354,27 @@ export function antigravityLaunchSettings(appDir: string): Record<string, unknow
 }
 
 /**
+ * The first Antigravity known to have `--no-server`. Since 1.6.7 (the first
+ * release seen after 1.5.25 - Google publishes only its newest) it starts a
+ * SHARED local CLI server by default, kept alive across sessions for its Agent
+ * View (`agy server start|status|stop|restart|run`, `--server` to attach):
+ * background work that outlives the panel, which our rule turns off (the Linux
+ * and Windows cages end it with the session anyway; macOS has no such
+ * containment). 1.5.25 refuses the flag ("flags provided but not defined"), so
+ * a version before this one gets none (measured). A version between 1.5.25 and
+ * this one keeps the start it had, and the channel moves it on.
+ */
+export const ANTIGRAVITY_NO_SERVER_FROM = '1.6.7';
+
+/**
+ * Whether Antigravity `version` takes `--no-server`
+ * (ANTIGRAVITY_NO_SERVER_FROM or newer).
+ */
+export function antigravityHasNoServerFlag(version: string): boolean {
+  return compareVersions(version, ANTIGRAVITY_NO_SERVER_FROM) >= 0;
+}
+
+/**
  * Antigravity's argv: the interactive TUI in the app folder, with what it
  * needs to run in our cage:
  *   --mode accept-edits: edits apply without asking (Tweakable's review +
@@ -1363,6 +1385,8 @@ export function antigravityLaunchSettings(appDir: string): Record<string, unknow
  *     level - antigravityModelNamesEffort);
  *   `resume` = the assistant's History button: --conversation <id> when the
  *     core knows the folder's last conversation, else --continue.
+ *   --no-server, from the version that has it (antigravityHasNoServerFlag):
+ *     its embedded language server, never the shared one it starts by default.
  * Not flags: our hooks, our command tool's server and our instructions are
  * files in its home (antigravityHookFilePath, antigravityMcpFilePath,
  * antigravityRulesFilePath).
@@ -1371,12 +1395,18 @@ export function antigravityLaunchArgs(opts: {
   appDir: string;
   model: string;
   effort: string;
+  /**
+   * The version that runs (terminal-agents.ts: the active one; the check: the
+   * one it tests).
+   */
+  version: string;
   resume?: boolean;
   resumeConversation?: string | null;
 }): string[] {
   const args = [
     '--mode',
     'accept-edits',
+    ...(antigravityHasNoServerFlag(opts.version) ? ['--no-server'] : []),
     '--settings',
     JSON.stringify(antigravityLaunchSettings(opts.appDir)),
   ];

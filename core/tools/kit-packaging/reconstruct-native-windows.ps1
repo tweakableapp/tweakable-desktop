@@ -69,11 +69,11 @@ $HOST_ARCH = switch ("$env:PROCESSOR_ARCHITEW6432$env:PROCESSOR_ARCHITECTURE") {
 $IsCross = ($Arch -ne $HOST_ARCH)
 
 # --- Pins (mirror native/*/BUILD.md; keep in sync there) -----------------------------------------
-$NODE_VER = '22.23.2'
-# Official nodejs.org SHASUMS256.txt for v22.23.2, node-v22.23.2-win-<arch>.zip (native/node/BUILD.md).
+$NODE_VER = '22.24.0'
+# Official nodejs.org SHASUMS256.txt for v22.24.0, node-v22.24.0-win-<arch>.zip (native/node/BUILD.md).
 $NODE_WIN_SHA = @{
-    'x64'   = '1177b4137ba5adaa56354ae40f1080c7450e8ae09cecb47da459d1c52ac99f97'
-    'arm64' = 'fec025a6da31757e3b6af84c5a1628e9d38442ca99a2161091d78f2fcfa35ef3'
+    'x64'   = '4263b6f719b291ceec663d4416100e745429f3981e76eb97d362409e635e3366'
+    'arm64' = '05f458a6f16a9f035b1ee8e007416892b081fc3e3ce89f8f60feba99a8efae61'
 }
 
 # toolbox pins (mirror native/toolbox/BUILD.md "Pinned build"). The five uutils tools are built from these

@@ -36,6 +36,7 @@ import {
   isProviderId,
   isLocalProvider,
   createModel,
+  anthropicHasPreservedThinking,
   mapEffortToOpenAI,
   mapEffortToGeminiThinkingLevel,
   geminiSupportsThinkingLevel,
@@ -60,7 +61,7 @@ const anthropicModel = (aiModel: string | undefined) => resolveProviderModel({ a
 
 test('the Anthropic model falls back to the default Claude model for empty / bare aliases', () => {
   for (const sel of ['', '   ', undefined, 'claude', 'Anthropic', ' CLAUDE ']) {
-    assert.deepEqual(anthropicModel(sel), { provider: 'anthropic', model: 'claude-opus-5-5' });
+    assert.deepEqual(anthropicModel(sel), { provider: 'anthropic', model: 'claude-opus-5-6' });
   }
 });
 
@@ -179,6 +180,51 @@ test('createModel passes the requested effort through for Anthropic', async () =
     apiKey: 'sk-test',
   });
   assert.deepEqual(built.providerOptions, { anthropic: { effort: 'low' } });
+});
+
+test('anthropicHasPreservedThinking: Opus / Sonnet / Haiku 5.5+, Fable 5.1+, Mythos; dated ids too', () => {
+  for (const id of [
+    'claude-opus-5-5',
+    'claude-opus-5-6',
+    'claude-sonnet-5-6',
+    'claude-sonnet-5-6-20261221',
+    'claude-haiku-5-5',
+    'claude-fable-5-1',
+    'claude-fable-5-2',
+    'claude-mythos-5-1',
+    'claude-mythos-preview',
+    'claude-opus-6-0',
+    'claude-opus-6',
+  ]) {
+    assert.ok(anthropicHasPreservedThinking(id), id);
+  }
+  for (const id of [
+    'claude-opus-5',
+    'claude-opus-5-20261201',
+    'claude-opus-5-4',
+    'claude-sonnet-4-5',
+    'claude-haiku-4-5-20251001',
+    'claude-3-7-sonnet-latest',
+    'fable',
+    '',
+  ]) {
+    assert.ok(!anthropicHasPreservedThinking(id), id);
+  }
+});
+
+test('createModel: a model with preserved thinking asks Anthropic to drop a thinking block that no longer matches', async () => {
+  const built = await createModel(en, {
+    provider: 'anthropic',
+    model: 'claude-sonnet-5-6',
+    baseURL: 'https://api.anthropic.com/v1',
+    apiKey: 'sk-test',
+  });
+  assert.deepEqual(built.providerOptions, {
+    anthropic: {
+      effort: 'high',
+      thinking: { type: 'adaptive', blockBinding: { prefixMismatchBehavior: 'drop_block' } },
+    },
+  });
 });
 
 test("createModel: Codex's ultra effort (one shared setting) reaches Anthropic as max", async () => {
@@ -414,7 +460,7 @@ test('resolveProviderModel applies the Claude default and falls back to legacy r
   // through.
   assert.deepEqual(resolveProviderModel({ aiProvider: 'anthropic' }), {
     provider: 'anthropic',
-    model: 'claude-opus-5-5',
+    model: 'claude-opus-5-6',
   });
   assert.deepEqual(resolveProviderModel({ aiProvider: 'anthropic', aiModel: 'claude-sonnet-5' }), {
     provider: 'anthropic',
@@ -425,7 +471,7 @@ test('resolveProviderModel applies the Claude default and falls back to legacy r
     provider: 'anthropic',
     model: 'claude-opus-5',
   });
-  assert.deepEqual(resolveProviderModel({}), { provider: 'anthropic', model: 'claude-opus-5-5' });
+  assert.deepEqual(resolveProviderModel({}), { provider: 'anthropic', model: 'claude-opus-5-6' });
 });
 
 test('resolveEndpoint returns preset endpoints and requires a URL for the custom provider', () => {
@@ -877,8 +923,12 @@ test('filterOpenAiChatModels keeps chat + reasoning families and drops the noise
     'davinci-002',
     'codex-mini-latest',
     'text-moderation-latest',
+    // Dropped since late 2026: the voice line and the decision (classifier)
+    // models.
+    'gpt-live-1.5',
+    'gpt-6-luna-decision',
   ];
-  assert.deepEqual(filterOpenAiChatModels(raw), [
+  assert.deepEqual(filterOpenAiChatModels([...raw, 'gpt-6.2-sol-delivery']), [
     'gpt-5.1',
     'gpt-5.6',
     'gpt-4.1-2025-04-14',
@@ -887,6 +937,8 @@ test('filterOpenAiChatModels keeps chat + reasoning families and drops the noise
     'o3',
     'o4-mini',
     'chatgpt-4o-latest',
+    // "live" is a whole name part only: a name merely containing it stays.
+    'gpt-6.2-sol-delivery',
   ]);
 });
 
@@ -1182,6 +1234,8 @@ test('filterGeminiChatModels keeps the gemini-* chat line and drops tts / image 
     'gemini-3.5-transcribe',
     'deep-research-pro-preview',
     'aqa',
+    // A decision (classifier) model, no chat.
+    'gemini-4-neon-decision',
   ];
   assert.deepEqual(filterGeminiChatModels(raw), [
     'gemini-3.8-flash',

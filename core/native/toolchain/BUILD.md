@@ -33,7 +33,7 @@ toolchain/
 ```
 
 The node HEADERS the addons compile against live next to the node they belong to:
-`../node/node-v22.23.2-headers.tar.gz` (a release asset, verbatim upstream), extracted to
+`../node/node-v22.24.0-headers.tar.gz` (a release asset, verbatim upstream), extracted to
 `../node/headers/include/node/` (node-gyp's `--nodedir`). **They MUST be bumped together with the node
 bundle** ([`../node/BUILD.md`](../node/BUILD.md)).
 
@@ -44,7 +44,7 @@ bundle** ([`../node/BUILD.md`](../node/BUILD.md)).
 | zig (`zig cc` / `zig c++` / `zig ar`) | **0.16.0** - the same pin as [`../toolbox/BUILD.md`](../toolbox/BUILD.md) + [`../sandbox-helper/BUILD.md`](../sandbox-helper/BUILD.md) | `https://ziglang.org/download/index.json` lists the tarball + `shasum` (also minisign-signed) | MIT |
 | python-build-standalone (CPython for node-gyp / gyp-next) | **3.12.14+20260901**, `*-unknown-linux-musl-install_only_stripped` | `https://github.com/astral-sh/python-build-standalone/releases/tag/20260901` + its `SHA256SUMS` | PSF-2.0 (CPython); bundled libs BSD/MIT - the `readline` module is **libedit** (BSD), not GNU readline |
 | GNU make (source) | **4.4.1** | `https://ftp.gnu.org/gnu/make/make-4.4.1.tar.gz` sha256 `dd16fb1d67bfab79a72f5e8390735c49e3e8e70b4945a15ab1f81ddb78658fb3` (+ `.sig`) | **GPLv3** |
-| node headers | **22.23.2** (= the bundled node) | `https://nodejs.org/dist/v22.23.2/SHASUMS256.txt` | MIT |
+| node headers | **22.24.0** (= the bundled node) | `https://nodejs.org/dist/v22.24.0/SHASUMS256.txt` | MIT |
 
 | Tarball | sha256 |
 |---|---|
@@ -52,7 +52,7 @@ bundle** ([`../node/BUILD.md`](../node/BUILD.md)).
 | `zig-aarch64-linux-0.16.0.tar.xz` | `ea4b09bfb22ec6f6c6ceac57ab63efb6b46e17ab08d21f69f3a48b38e1534f17` |
 | `cpython-3.12.14+20260901-x86_64-unknown-linux-musl-install_only_stripped.tar.gz` | `1f37044c8cdbd74d5ee112a753c65ef209fedd169c98f3e4e748a93e27eb27a4` |
 | `cpython-3.12.14+20260901-aarch64-unknown-linux-musl-install_only_stripped.tar.gz` | `a0ad6f01b9204eba573a08927097b78143c564f98bea68a41ea1e172f041da3a` |
-| `../node/node-v22.23.2-headers.tar.gz` | `daaf13ec5d45a38bbcfcff06d0723f72a6813b89ab27bb5af2ac8e1f6259dde0` |
+| `../node/node-v22.24.0-headers.tar.gz` | `f4a0e9f27df462f6a72eadc685fc5088fe2824191cdc8a370e1c24c3144a8e12` |
 
 Each hash is the upstream-published value (zig `index.json`, python-build-standalone `SHA256SUMS`,
 nodejs.org `SHASUMS256.txt`).

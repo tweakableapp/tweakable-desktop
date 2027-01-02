@@ -79,6 +79,7 @@ const FEATURES_OUTPUT = [
   'agent_message_board                      under development  false',
   'apps                                     stable             false',
   'daemon_auto_start                        stable             false',
+  'external_agent_memory_import             under development  false',
   'image_generation                         stable             true',
   'plugin_discovery_prefetch                stable             false',
   'plugin_sharing                           stable             false',
@@ -90,7 +91,7 @@ const FEATURES_OUTPUT = [
 
 test('parseCodexFeatures: name, stage (one or two words) and value; other lines skipped', () => {
   const f = parseCodexFeatures(FEATURES_OUTPUT);
-  assert.equal(f.size, 9);
+  assert.equal(f.size, 10);
   assert.deepEqual(f.get('agent_message_board'), { stage: 'under development', enabled: false });
   assert.deepEqual(f.get('image_generation'), { stage: 'stable', enabled: true });
   assert.deepEqual(f.get('worktrees'), { stage: 'removed', enabled: true });
@@ -100,6 +101,17 @@ test('parseCodexFeatures: name, stage (one or two words) and value; other lines 
 test('judgeOffFeatures: every switch must be listed, not removed, and off', () => {
   const ok = { code: 0, output: FEATURES_OUTPUT };
   assert.deepEqual(judgeOffFeatures(ok, en), {
+    ok: true,
+    detail: 'every feature we turn off is off',
+  });
+  // What 0.169.0 did to plugin_discovery_prefetch (once one of ours): removed.
+  // Not ours any more, so a Codex listing it removed passes.
+  const prefetchRemoved = FEATURES_OUTPUT.replace(
+    /^plugin_discovery_prefetch .*$/m,
+    'plugin_discovery_prefetch                removed            false',
+  );
+  assert.ok(!CODEX_OFF_FEATURES.includes('plugin_discovery_prefetch'));
+  assert.deepEqual(judgeOffFeatures({ code: 0, output: prefetchRemoved }, en), {
     ok: true,
     detail: 'every feature we turn off is off',
   });
@@ -172,7 +184,7 @@ for (let i = 0; i < argv.length; i++) if (argv[i] === '-c') overrides.push(argv[
 const get = (key) => { const o = overrides.find((x) => x.startsWith(key + '=')); return o && o.slice(key.length + 1); };
 const tomlStr = (s, field) => JSON.parse(s.match(new RegExp(field + '=("(?:[^"\\\\\\\\]|\\\\\\\\.)*")'))[1]);
 if (argv.slice(-2).join(' ') === 'features list') {
-  const inventory = ['plugins', 'apps', 'remote_plugin', 'plugin_sharing', 'plugin_discovery_prefetch', 'daemon_auto_start', 'image_generation'];
+  const inventory = ['plugins', 'apps', 'remote_plugin', 'plugin_sharing', 'plugin_discovery_prefetch', 'daemon_auto_start', 'external_agent_memory_import', 'image_generation'];
   for (const name of inventory) {
     if (name === process.env.DBG_FEATURE_MISSING) continue;
     const stage = name === process.env.DBG_FEATURE_REMOVED ? 'removed' : 'stable';

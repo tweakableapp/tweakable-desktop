@@ -120,8 +120,8 @@ test('each host fetches its own OS: node (both arches) + toolbox; the toolchain 
   const cases: [string, string, boolean][] = [
     ['node/node-linux-x86_64.tar.gz', 'linux', true],
     ['node/node-linux-arm64.tar.gz', 'linux', true],
-    ['node/node-v22.23.2-headers.tar.gz', 'linux', true],
-    ['node/node-v22.23.2-headers.tar.gz', 'darwin', false],
+    ['node/node-v22.24.0-headers.tar.gz', 'linux', true],
+    ['node/node-v22.24.0-headers.tar.gz', 'darwin', false],
     ['node/node-win-arm64.tar.gz', 'win32', true],
     ['node/node-win-arm64.tar.gz', 'linux', false],
     ['node/node-darwin-x64.tar.gz', 'darwin', true],

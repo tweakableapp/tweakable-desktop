@@ -165,6 +165,11 @@ test('a model the panel saves starts Antigravity with that model AND the chosen 
     { id: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)' },
     { id: 'gemini-4-hydrogen-low', label: 'Gemini 4 Hydrogen (Low)' },
   ]);
-  const args = antigravityLaunchArgs({ appDir: '/app', model: choice.id, effort: 'low' });
+  const args = antigravityLaunchArgs({
+    appDir: '/app',
+    model: choice.id,
+    effort: 'low',
+    version: '1.5.25',
+  });
   assert.deepEqual(args.slice(-4), ['--model', 'gemini-4-hydrogen', '--effort', 'low']);
 });

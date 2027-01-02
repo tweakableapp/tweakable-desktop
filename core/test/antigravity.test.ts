@@ -62,6 +62,8 @@ import {
   antigravityHooksWithOurs,
   antigravityHostLibc,
   antigravityLaunchArgs,
+  antigravityHasNoServerFlag,
+  ANTIGRAVITY_NO_SERVER_FROM,
   antigravityModelNamesEffort,
   antigravityLaunchSettings,
   antigravityMacCageScope,
@@ -530,15 +532,14 @@ test('launch settings: this launch only - folder trust, no nested sandbox, no cr
 
 test('launch args: accept-edits + the settings, then model, effort and History', () => {
   const settings = JSON.stringify(antigravityLaunchSettings('/apps/notes'));
-  assert.deepEqual(antigravityLaunchArgs({ appDir: '/apps/notes', model: '', effort: '' }), [
-    '--mode',
-    'accept-edits',
-    '--settings',
-    settings,
-  ]);
+  assert.deepEqual(
+    antigravityLaunchArgs({ appDir: '/apps/notes', model: '', effort: '', version: '1.5.25' }),
+    ['--mode', 'accept-edits', '--settings', settings],
+  );
   assert.deepEqual(
     antigravityLaunchArgs({
       appDir: '/apps/notes',
+      version: '1.5.25',
       model: ' gemini-4-hydrogen ',
       effort: 'ultra',
     }).slice(4),
@@ -552,17 +553,28 @@ test('launch args: accept-edits + the settings, then model, effort and History',
   assert.deepEqual(
     antigravityLaunchArgs({
       appDir: '/apps/notes',
+      version: '1.5.25',
       model: 'gemini-4-hydrogen-low',
       effort: 'high',
     }).slice(4),
     ['--model', 'gemini-4-hydrogen-low'],
   );
   assert.deepEqual(
-    antigravityLaunchArgs({ appDir: '/apps/notes', model: '', effort: 'low' }).slice(4),
+    antigravityLaunchArgs({
+      appDir: '/apps/notes',
+      model: '',
+      effort: 'low',
+      version: '1.5.25',
+    }).slice(4),
     ['--effort', 'low'],
   );
   assert.deepEqual(
-    antigravityLaunchArgs({ appDir: '/apps/notes', model: '--evil', effort: 'turbo' }).slice(4),
+    antigravityLaunchArgs({
+      appDir: '/apps/notes',
+      model: '--evil',
+      effort: 'turbo',
+      version: '1.5.25',
+    }).slice(4),
     [],
     'a model or effort it would not take is dropped',
   );
@@ -570,6 +582,7 @@ test('launch args: accept-edits + the settings, then model, effort and History',
   assert.deepEqual(
     antigravityLaunchArgs({
       appDir: '/apps/notes',
+      version: '1.5.25',
       model: '',
       effort: '',
       resume: true,
@@ -581,6 +594,7 @@ test('launch args: accept-edits + the settings, then model, effort and History',
     assert.deepEqual(
       antigravityLaunchArgs({
         appDir: '/apps/notes',
+        version: '1.5.25',
         model: '',
         effort: '',
         resume: true,
@@ -592,6 +606,7 @@ test('launch args: accept-edits + the settings, then model, effort and History',
   assert.ok(
     !antigravityLaunchArgs({
       appDir: '/apps/notes',
+      version: '1.5.25',
       model: '',
       effort: '',
       resumeConversation: id,
@@ -599,11 +614,36 @@ test('launch args: accept-edits + the settings, then model, effort and History',
     'only when History asked for it',
   );
   // An app folder with a quote or a space stays ONE argv element of JSON.
-  const odd = antigravityLaunchArgs({ appDir: '/apps/my "notes" app', model: '', effort: '' });
+  const odd = antigravityLaunchArgs({
+    appDir: '/apps/my "notes" app',
+    model: '',
+    effort: '',
+    version: '1.5.25',
+  });
   assert.deepEqual(JSON.parse(odd[3]).trustedWorkspaces, ['/apps/my "notes" app']);
   for (const never of ['--dangerously-skip-permissions', '--sandbox', '--remote-control']) {
     assert.ok(!odd.includes(never), never);
   }
+});
+
+test('launch args: --no-server from 1.6.7 (its shared CLI server), never before (1.5.25 refuses it)', () => {
+  assert.equal(ANTIGRAVITY_NO_SERVER_FROM, '1.6.7');
+  for (const v of ['1.6.7', '1.6.10', '1.7.0', '2.0.0'])
+    assert.ok(antigravityHasNoServerFlag(v), v);
+  for (const v of ['1.5.25', '1.6.6', '1.5.99']) assert.ok(!antigravityHasNoServerFlag(v), v);
+  const settings = JSON.stringify(antigravityLaunchSettings('/apps/notes'));
+  assert.deepEqual(
+    antigravityLaunchArgs({ appDir: '/apps/notes', model: '', effort: '', version: '1.6.7' }),
+    ['--mode', 'accept-edits', '--no-server', '--settings', settings],
+  );
+  assert.ok(
+    !antigravityLaunchArgs({
+      appDir: '/apps/notes',
+      model: '',
+      effort: '',
+      version: '1.5.25',
+    }).includes('--no-server'),
+  );
 });
 
 test('the cage: four hosts, its install read-only, its home written, ephemeral binds', () => {

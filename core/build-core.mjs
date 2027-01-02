@@ -32,17 +32,26 @@ import {
   readKitIdentity,
 } from './tools/kit-packaging/kit-identity.mjs';
 import { buildKitIcns, MAC_ICNS_RECIPE } from './tools/kit-packaging/mac-icns.mjs';
-import { ensureNativeAssets } from './tools/native-assets.mjs';
+import { ensureNativeAssets, parseSums, usedOnHost } from './tools/native-assets.mjs';
 
 const require = createRequire(import.meta.url);
 
 // 00. The large native binaries (the node runtimes + headers, the build
 //    toolchain, the toolbox programs) are not in git but release assets pinned
 //    by native/*/SHA256SUMS (tools/native-assets.mjs). Fetch the ones THIS host
-//    uses that are missing, each verified against its pin. Offline, the build
-//    goes on and warns below, as each missing piece is skipped.
+//    uses that are missing OR no longer match their pin, each verified against
+//    it. Re-hashing what is in place matters: the node bundles keep one name
+//    across versions (node-linux-x86_64.tar.gz), so after a runtime bump the
+//    OLD file would otherwise count as in place and be extracted under the new
+//    pin (about a second for the host's files). Offline, the build goes on and
+//    warns below as each MISSING piece is skipped; a file that no longer
+//    matches its pin stops the build at its extraction (verifyPinned), as it
+//    must: never the old runtime under the new pin.
 try {
-  await ensureNativeAssets({ coreDir: path.dirname(fileURLToPath(import.meta.url)) });
+  await ensureNativeAssets({
+    coreDir: path.dirname(fileURLToPath(import.meta.url)),
+    verify: true,
+  });
 } catch (err) {
   console.warn(
     `[build] could not fetch the native binaries (${err instanceof Error ? err.message : err}) - run "npm run native:fetch" once online.`,
@@ -50,21 +59,138 @@ try {
 }
 
 /**
+ * The pins of a native/ folder: file name -> sha256 (its SHA256SUMS).
+ */
+function readSums(file) {
+  return new Map(fs.existsSync(file) ? parseSums(fs.readFileSync(file, 'utf8')) : []);
+}
+
+/**
+ * Verify a pinned tarball; returns false (with a warning naming what is
+ * `unavailable` meanwhile) when it is missing or an old git-LFS pointer,
+ * throws on a mismatch.
+ */
+function verifyPinned(dir, name, unavailable) {
+  const file = path.join(dir, name);
+  if (!fs.existsSync(file)) {
+    console.warn(
+      `[build] ${file} is missing - run "npm run native:fetch" (${unavailable} until then).`,
+    );
+    return false;
+  }
+  if (fs.statSync(file).size < 4096) {
+    // A real tarball is MBs; a tiny file is an old git-LFS pointer.
+    console.warn(
+      `[build] ${name} is not fetched - run "npm run native:fetch", then rebuild. (${unavailable} until then.)`,
+    );
+    return false;
+  }
+  const expected = readSums(path.join(dir, 'SHA256SUMS')).get(name);
+  if (!expected) throw new Error(`[build] ${name} has no entry in ${dir}/SHA256SUMS`);
+  const actual = createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+  if (actual !== expected)
+    throw new Error(`[build] ${name}: sha256 ${actual} does not match the pinned ${expected}`);
+  return true;
+}
+
+/**
+ * Which pinned tarball each extracted native/ folder came from, by the hash
+ * its SHA256SUMS line names. A folder's mere presence is not enough: after a
+ * runtime bump (a new tarball, a new SHA256SUMS line) the old folder would
+ * otherwise stay, and the build would go on shipping the OLD runtime without a
+ * word. Kept outside native/ (node_modules/.cache), so nothing of it ships; a
+ * lost record only means one more extraction.
+ */
+const EXTRACTED_RECORD = 'node_modules/.cache/tweakable-native-extracted.json';
+
+function readExtracted() {
+  try {
+    return JSON.parse(fs.readFileSync(EXTRACTED_RECORD, 'utf8'));
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * A folder's key in the record: its path with "/" on every host.
+ */
+function recordKey(out) {
+  return out.split(path.sep).join('/');
+}
+
+function pinOf(dir, name) {
+  const sha = readSums(path.join(dir, 'SHA256SUMS')).get(name);
+  return sha ? `${name} ${sha}` : null;
+}
+
+function markExtracted(out, dir, name) {
+  const pin = pinOf(dir, name);
+  if (!pin) return;
+  const record = readExtracted();
+  record[recordKey(out)] = pin;
+  fs.mkdirSync(path.dirname(EXTRACTED_RECORD), { recursive: true });
+  fs.writeFileSync(EXTRACTED_RECORD, `${JSON.stringify(record, null, 2)}\n`);
+}
+
+/**
+ * Whether `out` needs (re-)extracting from the pinned `name`: not `present`,
+ * or extracted from another tarball (or from an unrecorded one).
+ */
+function needsExtract(out, present, dir, name) {
+  const pin = pinOf(dir, name);
+  return !(present && pin !== null && readExtracted()[recordKey(out)] === pin);
+}
+
+/**
+ * Remove a native/ folder. On Windows a running dev core holds the node it
+ * runs from: say so instead of a bare EPERM.
+ */
+function removeFolder(out) {
+  try {
+    fs.rmSync(out, { recursive: true, force: true });
+  } catch (err) {
+    if (err?.code === 'EPERM' || err?.code === 'EBUSY')
+      throw new Error(
+        `[build] cannot replace ${out} (${err.code}): close the core running from this folder, then build again`,
+        { cause: err },
+      );
+    throw err;
+  }
+}
+
+/**
+ * Extract into a CLEAN `out`: an extraction of an older tarball goes first, so
+ * no file of the old version stays beside the new one. Called only once the
+ * new tarball is verified, so a machine that has not fetched it yet keeps its
+ * working folder. A failed extraction removes its half folder, so the next
+ * build extracts again (its record still names the old extraction, or none).
+ */
+function extractTar(tarball, out, { tar = 'tar', args = ['xf'], extra = [] } = {}) {
+  removeFolder(out);
+  fs.mkdirSync(out, { recursive: true });
+  const r = spawnSync(tar, [...args, tarball, '-C', out, ...extra], { stdio: 'inherit' });
+  if (r.status !== 0) {
+    fs.rmSync(out, { recursive: true, force: true });
+    throw new Error(`failed to extract ${tarball} (tar exit ${r.status ?? r.error?.message})`);
+  }
+}
+
+/**
  * 0. Node runtime: the bundled node + npm that the app's backend runs on (and
  *    the assistant's confined `run` tool executes) ships as one tarball per
  *    platform + arch, native/node/node-<platform>-<arch>.tar.gz (a release
- *    asset, step 00). Extract each into native/node/<platform>-<arch>/, where
- *    node-runtime.ts resolves it. Idempotent, and skipped with a warning while
- *    a tarball is missing or still a git-LFS pointer. linux-*
- *    holds a musl node, win-* and darwin-* the official builds; the binary is
- *    `node`, or `node.exe` on Windows.
- *    A Windows host extracts only the win-* tarballs: nothing there uses
- *    another OS's runtime (node-runtime.ts resolves the host's own folder, the
- *    Windows Kit packs win-<arch> only), and the Linux / macOS tarballs carry
- *    symlinks (npm, npx, the musl loader) that a Windows user without the
- *    symlink privilege cannot create. Windows' own tar.exe (bsdtar) does the
- *    extraction: in a Git Bash PATH, GNU tar comes first and misreads backslash
- *    paths.
+ *    asset, step 00). Extract each of THIS host's into native/node/<platform>-
+ *    <arch>/, where node-runtime.ts resolves it. Again when its pin changes
+ *    (the extraction record above), and skipped with a warning while a tarball
+ *    is missing or still a git-LFS pointer. linux-* holds a musl node, win-*
+ *    and darwin-* the official builds; the binary is `node`, or `node.exe` on
+ *    Windows.
+ *    A host extracts only its own OS's tarballs: nothing uses another OS's
+ *    runtime (node-runtime.ts resolves the host's own folder, each Kit packs
+ *    its own OS's), and on Windows the Linux / macOS tarballs carry symlinks
+ *    (npm, npx, the musl loader) that a user without the symlink privilege
+ *    cannot create. Windows' own tar.exe (bsdtar) does the extraction: in a Git
+ *    Bash PATH, GNU tar comes first and misreads backslash paths.
  */
 const WIN_HOST = process.platform === 'win32';
 const hostTar = WIN_HOST
@@ -74,31 +200,20 @@ const nodeDir = 'native/node';
 if (fs.existsSync(nodeDir)) {
   for (const f of fs.readdirSync(nodeDir)) {
     const m = /^node-((?:linux|win|darwin)-[a-z0-9_]+)\.tar\.gz$/.exec(f);
-    if (!m) continue;
-    if (WIN_HOST && !m[1].startsWith('win-')) continue;
+    // Only this host's own bundles (tools/native-assets.mjs usedOnHost - the
+    // only ones step 00 keeps fetched and current).
+    if (!m || !usedOnHost(`node/${f}`, process.platform)) continue;
     const out = path.join(nodeDir, m[1]);
     const bin = path.join(out, 'bin');
-    if (fs.existsSync(path.join(bin, 'node')) || fs.existsSync(path.join(bin, 'node.exe')))
-      continue; // already extracted
-    const tarball = path.join(nodeDir, f);
-    if (fs.statSync(tarball).size < 4096) {
-      // A real bundle is tens of MB; a tiny file is an old git-LFS pointer,
-      // not the payload.
-      console.warn(
-        `[build] ${f} is not fetched - run "npm run native:fetch", then rebuild. (node/npm in the assistant's run tool will be unavailable until then.)`,
-      );
-      continue;
-    }
-    fs.mkdirSync(out, { recursive: true });
+    const present =
+      fs.existsSync(path.join(bin, 'node')) || fs.existsSync(path.join(bin, 'node.exe'));
+    if (!needsExtract(out, present, nodeDir, f)) continue; // already extracted
+    // Never extract a tarball that is not the pinned one (throws on a
+    // mismatch): its folder would then be recorded as the pin.
+    if (!verifyPinned(nodeDir, f, "node/npm in the assistant's run tool are unavailable")) continue;
     console.log(`[build] extracting node runtime ${f} -> ${out}/`);
-    const r = spawnSync(hostTar, ['xzf', tarball, '-C', out], { stdio: 'inherit' });
-    if (r.status !== 0) {
-      // A half-extracted folder may already hold bin/node, which the check
-      // above would take for a complete runtime on the next build - remove it
-      // so that build extracts again.
-      fs.rmSync(out, { recursive: true, force: true });
-      throw new Error(`failed to extract ${f} (tar exit ${r.status ?? r.error?.message})`);
-    }
+    extractTar(path.join(nodeDir, f), out, { tar: hostTar, args: ['xzf'] });
+    markExtracted(out, nodeDir, f);
   }
 }
 
@@ -126,7 +241,7 @@ const TOOLCHAIN = {
     python: 'cpython-3.12.14+20260901-aarch64-unknown-linux-musl-install_only_stripped.tar.gz',
   },
 };
-const NODE_HEADERS = 'node-v22.23.2-headers.tar.gz';
+const NODE_HEADERS = 'node-v22.24.0-headers.tar.gz';
 const ZIG_LIBC_KEEP = new Set([
   'any-linux-any',
   'generic-musl',
@@ -136,47 +251,6 @@ const ZIG_LIBC_KEEP = new Set([
   'aarch64-linux-musl',
 ]);
 
-function readSums(file) {
-  const sums = new Map();
-  if (!fs.existsSync(file)) return sums;
-  for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
-    const m = /^([0-9a-f]{64})\s+\*?(.+)$/.exec(line.trim());
-    if (m) sums.set(m[2], m[1]);
-  }
-  return sums;
-}
-
-/**
- * Verify a pinned tarball; returns false (with a warning) when it is missing
- * or an old git-LFS pointer, throws on a mismatch.
- */
-function verifyPinned(dir, name) {
-  const file = path.join(dir, name);
-  if (!fs.existsSync(file)) {
-    console.warn(
-      `[build] ${file} is missing - run "npm run native:fetch" (the build toolchain is unavailable until then).`,
-    );
-    return false;
-  }
-  if (fs.statSync(file).size < 4096) {
-    console.warn(
-      `[build] ${name} is not fetched - run "npm run native:fetch", then rebuild. (On-device native addon builds will be unavailable until then.)`,
-    );
-    return false;
-  }
-  const expected = readSums(path.join(dir, 'SHA256SUMS')).get(name);
-  if (!expected) throw new Error(`[build] ${name} has no entry in ${dir}/SHA256SUMS`);
-  const actual = createHash('sha256').update(fs.readFileSync(file)).digest('hex');
-  if (actual !== expected)
-    throw new Error(`[build] ${name}: sha256 ${actual} does not match the pinned ${expected}`);
-  return true;
-}
-
-function extractTar(tarball, out, extraArgs = []) {
-  fs.mkdirSync(out, { recursive: true });
-  const r = spawnSync('tar', ['xf', tarball, '-C', out, ...extraArgs], { stdio: 'inherit' });
-  if (r.status !== 0) throw new Error(`failed to extract ${tarball} (tar exit ${r.status})`);
-}
 if (process.platform === 'linux' && fs.existsSync(toolchainDir)) {
   const archDir =
     process.arch === 'x64' ? 'linux-x86_64' : process.arch === 'arm64' ? 'linux-arm64' : null;
@@ -184,11 +258,15 @@ if (process.platform === 'linux' && fs.existsSync(toolchainDir)) {
   if (pins) {
     const out = path.join(toolchainDir, archDir);
     const zigOut = path.join(out, 'zig');
-    if (!fs.existsSync(path.join(zigOut, 'zig')) && verifyPinned(toolchainDir, pins.zig)) {
+    if (
+      needsExtract(zigOut, fs.existsSync(path.join(zigOut, 'zig')), toolchainDir, pins.zig) &&
+      verifyPinned(toolchainDir, pins.zig, 'the build toolchain is unavailable')
+    ) {
       console.log(`[build] extracting build toolchain ${pins.zig} -> ${zigOut}/`);
-      extractTar(path.join(toolchainDir, pins.zig), zigOut, ['--strip-components=1']);
+      extractTar(path.join(toolchainDir, pins.zig), zigOut, { extra: ['--strip-components=1'] });
       // Prune to the musl targets we compile for (see
-      // native/toolchain/BUILD.md).
+      // native/toolchain/BUILD.md), THEN record it: a prune cut short is done
+      // again.
       const libc = path.join(zigOut, 'lib', 'libc');
       for (const d of ['glibc', 'mingw', 'darwin', 'wasi', 'freebsd', 'netbsd', 'openbsd'])
         fs.rmSync(path.join(libc, d), { recursive: true, force: true });
@@ -196,23 +274,36 @@ if (process.platform === 'linux' && fs.existsSync(toolchainDir)) {
       for (const d of fs.readdirSync(include))
         if (!ZIG_LIBC_KEEP.has(d))
           fs.rmSync(path.join(include, d), { recursive: true, force: true });
+      markExtracted(zigOut, toolchainDir, pins.zig);
     }
     const pyOut = path.join(out, 'python');
     if (
-      !fs.existsSync(path.join(pyOut, 'bin', 'python3')) &&
-      verifyPinned(toolchainDir, pins.python)
+      needsExtract(
+        pyOut,
+        fs.existsSync(path.join(pyOut, 'bin', 'python3')),
+        toolchainDir,
+        pins.python,
+      ) &&
+      verifyPinned(toolchainDir, pins.python, 'the build toolchain is unavailable')
     ) {
       console.log(`[build] extracting build toolchain ${pins.python} -> ${pyOut}/`);
       // The upstream tarball's top-level dir is `python/`.
-      extractTar(path.join(toolchainDir, pins.python), pyOut, ['--strip-components=1']);
+      extractTar(path.join(toolchainDir, pins.python), pyOut, { extra: ['--strip-components=1'] });
+      markExtracted(pyOut, toolchainDir, pins.python);
     }
     const headersOut = path.join(nodeDir, 'headers');
     if (
-      !fs.existsSync(path.join(headersOut, 'include', 'node', 'common.gypi')) &&
-      verifyPinned(nodeDir, NODE_HEADERS)
+      needsExtract(
+        headersOut,
+        fs.existsSync(path.join(headersOut, 'include', 'node', 'common.gypi')),
+        nodeDir,
+        NODE_HEADERS,
+      ) &&
+      verifyPinned(nodeDir, NODE_HEADERS, 'on-device native addon builds are unavailable')
     ) {
       console.log(`[build] extracting node headers ${NODE_HEADERS} -> ${headersOut}/`);
-      extractTar(path.join(nodeDir, NODE_HEADERS), headersOut, ['--strip-components=1']);
+      extractTar(path.join(nodeDir, NODE_HEADERS), headersOut, { extra: ['--strip-components=1'] });
+      markExtracted(headersOut, nodeDir, NODE_HEADERS);
     }
   }
 }

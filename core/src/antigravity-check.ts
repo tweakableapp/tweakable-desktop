@@ -262,8 +262,13 @@ export function antigravityCheckBaseUrl(apiPort: number): string {
  * settings + `modelProvider: "gemini"`, the one addition; our effort flag),
  * then its print mode with the check prompt and JSON output.
  */
-export function antigravityCheckArgs(appDir: string): string[] {
-  const args = antigravityLaunchArgs({ appDir, model: '', effort: ANTIGRAVITY_CHECK_EFFORT });
+export function antigravityCheckArgs(appDir: string, version: string): string[] {
+  const args = antigravityLaunchArgs({
+    appDir,
+    model: '',
+    effort: ANTIGRAVITY_CHECK_EFFORT,
+    version,
+  });
   const at = args.indexOf('--settings') + 1;
   const settings = JSON.parse(args[at]) as Record<string, unknown>;
   args[at] = JSON.stringify({ ...settings, modelProvider: 'gemini' });
@@ -274,11 +279,11 @@ export const ANTIGRAVITY_VERSION_ARGS = ['--version'];
 export const ANTIGRAVITY_HELP_ARGS = ['--help'];
 
 /**
- * Every flag a start can pass (antigravityLaunchArgs with each option used,
- * History in both its forms).
+ * Every flag a start of `version` can pass (antigravityLaunchArgs with each
+ * option used, History in both its forms).
  */
-export function antigravityLaunchFlags(): string[] {
-  const base = { appDir: '/app', model: 'a-model', effort: 'low', resume: true };
+export function antigravityLaunchFlags(version: string): string[] {
+  const base = { appDir: '/app', model: 'a-model', effort: 'low', version, resume: true };
   const args = [
     ...antigravityLaunchArgs({
       ...base,
@@ -294,7 +299,11 @@ export function antigravityLaunchFlags(): string[] {
  * "  --mode    Set the agent execution mode..."). Null = fine, else why not
  * (worded by `tr`).
  */
-export function judgeAntigravityHelp(output: string, tr: Translate): string | null {
+export function judgeAntigravityHelp(
+  output: string,
+  tr: Translate,
+  version: string,
+): string | null {
   const listed = new Set(
     output
       .split('\n')
@@ -302,7 +311,7 @@ export function judgeAntigravityHelp(output: string, tr: Translate): string | nu
       .filter((f): f is string => !!f),
   );
   if (!listed.size) return helpListedNoFlag(tr);
-  const missing = antigravityLaunchFlags().filter((f) => !listed.has(f));
+  const missing = antigravityLaunchFlags(version).filter((f) => !listed.has(f));
   return missing.length ? flagsUnknown(tr, missing) : null;
 }
 
@@ -444,7 +453,7 @@ export async function checkAntigravity(opts: AntigravityCheckOptions): Promise<C
       const said = version.output.trim().slice(0, 200);
       return { ok: false, detail: versionNotNamed(tr, opts.version, said) };
     }
-    const turn = await run(antigravityCheckArgs(opts.cwd), opts.timeoutMs ?? 90_000);
+    const turn = await run(antigravityCheckArgs(opts.cwd, opts.version), opts.timeoutMs ?? 90_000);
     const check = judgeCheck(
       {
         ...turn,
@@ -484,7 +493,7 @@ export async function checkAntigravity(opts: AntigravityCheckOptions): Promise<C
     if (help.code !== 0) {
       return { ok: false, detail: commandExitedWithCode(tr, '--help', help.code) };
     }
-    const flags = judgeAntigravityHelp(help.output, tr);
+    const flags = judgeAntigravityHelp(help.output, tr, opts.version);
     if (flags) return { ok: false, detail: flags };
     return {
       ok: true,

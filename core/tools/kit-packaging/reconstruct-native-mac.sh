@@ -29,7 +29,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CORE_ROOT="$(cd "$HERE/../.." && pwd)" # core
 NATIVE="$CORE_ROOT/native"
 
-NODE_VER=22.23.2
+NODE_VER=22.24.0
 
 # Guard: this recipe only runs on macOS (the toolbox build + ad-hoc signature need Apple's toolchain).
 [ "$(uname -s)" = "Darwin" ] || {
@@ -53,8 +53,8 @@ if [ -z "$ARCH" ]; then
 fi
 # The official nodejs.org darwin SHA-256 per arch (node/BUILD.md "Assemble - macOS").
 case "$ARCH" in
-arm64) NODE_SHA=61130f394c1630d211dd50aecc4353d379480f36d3ac913cd85dbba1aed585c6 ;;
-x64) NODE_SHA=58e99022c2ff89395576cc7fd4d98cea24bb68081475d5f88b801ee8729fb026 ;;
+arm64) NODE_SHA=3c50870c74752340f1413be9b5005f1b1d71dbbe8e1a890a9425568614a75b5b ;;
+x64) NODE_SHA=c31d8e8e0312aa534472f9bbc08745cc00df11ec32038a29a52c34a486478741 ;;
 *)
 	echo "reconstruct-native-mac: unknown arch '$ARCH' (use arm64 or x64)" >&2
 	exit 1

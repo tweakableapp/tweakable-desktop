@@ -69,24 +69,25 @@ verification uses node's **compiled-in** CA store, so no CA file is bundled.
 
 ## Pinned upstreams - Linux (musl)
 
-**node 22.23.2 (musl)** from unofficial-builds.nodejs.org (includes npm). The pin tracks the **latest
+**node 22.24.0 (musl)** from unofficial-builds.nodejs.org (includes npm). The pin tracks the **latest
 v22 LTS** that publishes *both* `x64-musl` and `arm64-musl` (arm64-musl is not published for every
 release).
 
 | Arch | node tarball | SHA-256 |
 |---|---|---|
-| x86_64 | `.../v22.23.2/node-v22.23.2-linux-x64-musl.tar.gz` | `396e11ee609eb2e5cb990f045c4d037aa47b2c247f3cecb01c5c162e33ffa9af` |
-| aarch64 | `.../v22.23.2/node-v22.23.2-linux-arm64-musl.tar.gz` | `b7a1a2b1c7c76e47550f17764676939840e0a64b4d04bdd375a4ac14bccaa8d8` |
+| x86_64 | `.../v22.24.0/node-v22.24.0-linux-x64-musl.tar.gz` | `4dc8f91eccdc680afdffcd17c3bd4e4cbc87c3790e2d92973f4dbbe0de06c069` |
+| aarch64 | `.../v22.24.0/node-v22.24.0-linux-arm64-musl.tar.gz` | `60bb95ef0d6f6af7335841377060ff4a2f100450620fc06dd61b2578de506903` |
 
-musl + gcc runtime libraries from **Alpine v3.21** (`musl-1.2.5-r11`, `libgcc-14.2.0-r4`,
-`libstdc++-14.2.0-r4`):
+musl + gcc runtime libraries from **Alpine v3.21** (`musl-1.2.5-r12`, `libgcc-14.2.0-r4`,
+`libstdc++-14.2.0-r4`). Alpine keeps only the newest revision of a package on its CDN: when a pinned
+one 404s, take the current revision and pin its new hashes:
 
 | Arch | Package | SHA-256 |
 |---|---|---|
-| x86_64 | musl.apk | `61e84757a8bfbc0d7fa8f4ce6de9cd4d791714369d78f6a08e5b03510fb2a623` |
+| x86_64 | musl.apk | `abfcfe822d37bb6fa621d7d682e26eba95152c642dc5619b768b4e4a9789133e` |
 | x86_64 | libgcc.apk | `8675867db77b5af11b88fd19186450333202d94cccd84a76a066dccd5b6e8cf1` |
 | x86_64 | libstdc++.apk | `5899f66390aba2ac908f0912fc62a49775830f523fa38fab406c1761821dfb07` |
-| aarch64 | musl.apk | `721010e6bff908878d9c527428598661be59dde0d9f013f8431d01fd4dd16652` |
+| aarch64 | musl.apk | `f37e73d41880bbc653b771c7d8962c8739bff773503f5155c14fab1bd7c4d52f` |
 | aarch64 | libgcc.apk | `7cfdc00f102d3b98fe563b31e7a59a7b7ab61850c1751915f34e419e83ef2653` |
 | aarch64 | libstdc++.apk | `93dded5af4e42ca59a2e981ffc5acc59c5d7110cec4adaeb15b84dc224526b63` |
 
@@ -95,27 +96,27 @@ Node is MIT; musl is MIT; libgcc / libstdc++ are GPLv3 **with the GCC Runtime Li
 
 ## Pinned upstreams - Windows
 
-**node 22.23.2 (official Windows build)** from `nodejs.org/dist` (includes npm). Same version as
+**node 22.24.0 (official Windows build)** from `nodejs.org/dist` (includes npm). Same version as
 Linux; the official dist publishes Windows builds for every release. No extra libraries to pin -
 `node.exe` is self-contained and loads only System32 DLLs.
 
 | Arch | node zip | SHA-256 |
 |---|---|---|
-| x64 | `.../v22.23.2/node-v22.23.2-win-x64.zip` | `1177b4137ba5adaa56354ae40f1080c7450e8ae09cecb47da459d1c52ac99f97` |
-| arm64 | `.../v22.23.2/node-v22.23.2-win-arm64.zip` | `fec025a6da31757e3b6af84c5a1628e9d38442ca99a2161091d78f2fcfa35ef3` |
+| x64 | `.../v22.24.0/node-v22.24.0-win-x64.zip` | `4263b6f719b291ceec663d4416100e745429f3981e76eb97d362409e635e3366` |
+| arm64 | `.../v22.24.0/node-v22.24.0-win-arm64.zip` | `05f458a6f16a9f035b1ee8e007416892b081fc3e3ce89f8f60feba99a8efae61` |
 
 Node is MIT. (The hashes are the official `SHASUMS256.txt` values for that release.)
 
 ## Pinned upstreams - macOS
 
-**node 22.23.2 (official darwin build)** from `nodejs.org/dist` (includes npm). Same version as
+**node 22.24.0 (official darwin build)** from `nodejs.org/dist` (includes npm). Same version as
 Linux / Windows; the official dist publishes darwin builds for every release. Both arches are
 bundled: arm64 (Apple Silicon) and x64 (Intel).
 
 | Arch | node tarball | SHA-256 |
 |---|---|---|
-| x64 | `.../v22.23.2/node-v22.23.2-darwin-x64.tar.gz` | `58e99022c2ff89395576cc7fd4d98cea24bb68081475d5f88b801ee8729fb026` |
-| arm64 | `.../v22.23.2/node-v22.23.2-darwin-arm64.tar.gz` | `61130f394c1630d211dd50aecc4353d379480f36d3ac913cd85dbba1aed585c6` |
+| x64 | `.../v22.24.0/node-v22.24.0-darwin-x64.tar.gz` | `c31d8e8e0312aa534472f9bbc08745cc00df11ec32038a29a52c34a486478741` |
+| arm64 | `.../v22.24.0/node-v22.24.0-darwin-arm64.tar.gz` | `3c50870c74752340f1413be9b5005f1b1d71dbbe8e1a890a9425568614a75b5b` |
 
 Node is MIT. (The hashes are the official `SHASUMS256.txt` values for that release.)
 
@@ -125,13 +126,13 @@ Run once per arch, from this `native/node/` directory. Three arch tokens are inv
 name for the arch, `MA` the musl / Alpine name, `DA` the bundle name the core resolves:
 
 ```sh
-ver=22.23.2; NA=x64; MA=x86_64; DA=x86_64   # or: NA=arm64 MA=aarch64 DA=arm64
+ver=22.24.0; NA=x64; MA=x86_64; DA=x86_64   # or: NA=arm64 MA=aarch64 DA=arm64
 curl -sO https://unofficial-builds.nodejs.org/download/release/v$ver/node-v$ver-linux-$NA-musl.tar.gz
 # verify each download against the pinned SHA-256s above before extracting
 tar xzf node-v$ver-linux-$NA-musl.tar.gz
 
 B=https://dl-cdn.alpinelinux.org/alpine/v3.21/main/$MA
-for p in musl-1.2.5-r11 libgcc-14.2.0-r4 libstdc++-14.2.0-r4; do curl -sO $B/$p.apk; tar xzf $p.apk; done
+for p in musl-1.2.5-r12 libgcc-14.2.0-r4 libstdc++-14.2.0-r4; do curl -sO $B/$p.apk; tar xzf $p.apk; done
 
 # lay out the bundle: node (stripped) + the 3 libs + the musl loader + empty openssl.cnf + npm
 mkdir -p slim/bin slim/lib/node_modules
@@ -162,7 +163,7 @@ machine is needed to assemble the Windows bundle. From this `native/node/` direc
 or `arm64`):
 
 ```sh
-ver=22.23.2; A=x64   # or: A=arm64
+ver=22.24.0; A=x64   # or: A=arm64
 curl -sO https://nodejs.org/dist/v$ver/node-v$ver-win-$A.zip
 # verify against the pinned SHA-256 above before extracting, then:
 unzip -q node-v$ver-win-$A.zip
@@ -192,10 +193,10 @@ is needed only to run / verify the result. From this `native/node/` directory (s
 `arm64`; the pinned SHA-256 per arch is in the table above):
 
 ```sh
-ver=22.23.2; A=arm64   # or: A=x64
+ver=22.24.0; A=arm64   # or: A=x64
 curl -sO https://nodejs.org/dist/v$ver/node-v$ver-darwin-$A.tar.gz
 # verify against the pinned SHA-256 above before extracting, e.g. for arm64:
-echo "61130f394c1630d211dd50aecc4353d379480f36d3ac913cd85dbba1aed585c6  node-v$ver-darwin-$A.tar.gz" | sha256sum -c -
+echo "3c50870c74752340f1413be9b5005f1b1d71dbbe8e1a890a9425568614a75b5b  node-v$ver-darwin-$A.tar.gz" | sha256sum -c -
 tar xzf node-v$ver-darwin-$A.tar.gz
 
 mkdir -p slim/bin slim/lib/node_modules
@@ -218,9 +219,18 @@ tar carries no `com.apple.quarantine` attribute, so Gatekeeper does not block it
 
 ```sh
 D=linux-x86_64; H=../sandbox-helper/prebuilt/linux-x86_64/sandbox-helper
+OPENSSL_CONF="$PWD/$D/bin/openssl.cnf" \
 "$H" --ro "$PWD/$D" --rw /tmp -- "$D/bin/ld-musl-x86_64.so.1" --library-path "$D/bin" \
-  "$D/bin/node" -e "console.log(process.version, typeof fetch)"   # -> v22.23.2 function
+  "$D/bin/node" -e "console.log(process.version, typeof fetch)"   # -> v22.24.0 function
 ```
+
+(Without `OPENSSL_CONF` - the core always sets it - node stops at once: "OpenSSL configuration error",
+`/etc/ssl/openssl.cnf` is outside the cage.)
+
+**A runtime bump on a machine that built before:** the core build records which tarball (by its pinned
+hash) each extracted folder came from, in `node_modules/.cache/tweakable-native-extracted.json`, and
+extracts again when the pin changed; it also re-fetches a bundle whose file no longer matches its pin (the
+bundles keep one name across versions), so an old folder never stays behind a new pin.
 
 `npm install` runs confined end to end, routed through the egress broker: the core wires `--deny-tcp`
 plus a single hole to the broker's port, and the broker's proxy env, around this invocation (see
@@ -230,8 +240,8 @@ the AppContainer cage, with the registry reachable only through the egress broke
 
 ## Node headers (on-device native addon builds)
 
-`node-v22.23.2-headers.tar.gz` is the OFFICIAL `nodejs.org/dist/v22.23.2/node-v22.23.2-headers.tar.gz`
-(sha256 `daaf13ec5d45a38bbcfcff06d0723f72a6813b89ab27bb5af2ac8e1f6259dde0`, the value in nodejs.org's
+`node-v22.24.0-headers.tar.gz` is the OFFICIAL `nodejs.org/dist/v22.24.0/node-v22.24.0-headers.tar.gz`
+(sha256 `f4a0e9f27df462f6a72eadc685fc5088fe2824191cdc8a370e1c24c3144a8e12`, the value in nodejs.org's
 `SHASUMS256.txt`), stored verbatim (a release asset, like the bundles). On a Linux host `build-core.mjs` verifies its hash, then
 extracts it into `headers/`, so `headers/include/node/common.gypi` exists. That is what node-gyp's
 `--nodedir` (`npm_config_nodedir`) needs, so a native addon build at Apply time never contacts

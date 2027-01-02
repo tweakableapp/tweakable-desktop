@@ -1317,6 +1317,7 @@ async function launchAppProcess(): Promise<void> {
     // correct from the first paint (a new process starts with an empty stdin
     // history, so the earlier notifyApplyState() writes never reached it).
     onWindowShown: () => {
+      console.log('[core] the app showed its window');
       // The app's own window is up now - the launch splash (if any) has done
       // its job. Close it so the app window takes over cleanly. No-op on Apply
       // restarts (no splash is showing then).
@@ -5469,6 +5470,7 @@ async function startTerminal(
       uploadsDir,
       reproAvailable: reproAvailable(),
       dataAvailable: dataRequestsAvailable(),
+      version: dirs.version,
     });
     const hookFolder = hooks ? [path.dirname(hooks.claudeSettingsFile)] : [];
     const hookSockets = hooks ? [hooks.server.dir] : [];
@@ -6729,6 +6731,7 @@ async function launch(): Promise<void> {
   fs.mkdirSync(session.appStoreDir, { recursive: true });
   // The files sent with this hand-over (a running copy).
   const sentOpenFiles = pendingOpenFiles.length;
+  console.log(`[core] launch: claiming the instance lock of "${session.storeKey}"`);
   try {
     const lock = await acquireInstanceLock(
       instanceLockPath(session.appStoreDir),
@@ -6771,6 +6774,7 @@ async function launch(): Promise<void> {
           `(pid ${lock.waitedForClosing.pid}) of "${session.storeKey}" to exit - launching.`,
       );
     }
+    console.log('[core] launch: instance lock claimed');
     instanceLock = lock;
   } catch (err) {
     console.warn(
@@ -7760,6 +7764,7 @@ if (handOverToKitExe) {
     if (pending) {
       return runReceiver(pending);
     }
+    console.log('[core] launch: Electron is ready');
     watchInstallDirSwap();
     return launch();
   });

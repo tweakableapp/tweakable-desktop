@@ -12,7 +12,7 @@ node/
   node-win-arm64.tar.gz      # release asset: same, for Windows arm64
   node-darwin-x64.tar.gz     # release asset: official darwin node + npm (no loader)
   node-darwin-arm64.tar.gz   # release asset: same, for Apple Silicon
-  node-v22.23.2-headers.tar.gz  # release asset: the OFFICIAL headers tarball (verbatim) for on-device native addon builds
+  node-v22.24.0-headers.tar.gz  # release asset: the OFFICIAL headers tarball (verbatim) for on-device native addon builds
   SHA256SUMS                 # checksums of the shipped tarballs (the headers' hash = nodejs.org's)
   BUILD.md                   # pinned upstreams + assemble/verify steps (per platform)
   linux-x86_64/              # extracted at build time (gitignored) - what runs
@@ -46,5 +46,5 @@ DLLs the AppContainer can already read, and on **macOS** the official node links
 `libSystem`, so both are launched directly - no loader, no bundled libraries. **"musl" is a Linux-only
 term; Windows and macOS use the official build.** See [`BUILD.md`](BUILD.md).
 
-Pinned to **node 22.23.2** on every platform: Linux (musl) + Alpine 3.21 musl / gcc libraries for
+Pinned to **node 22.24.0** on every platform: Linux (musl) + Alpine 3.21 musl / gcc libraries for
 **x86_64 and aarch64**, and the official builds for Windows and macOS, **x64 and arm64** each.
